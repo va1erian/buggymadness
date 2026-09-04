@@ -46,7 +46,7 @@ pub const FOG_FAR: f32 = 520.0;
 /// trips over its own outside wheels the moment it slides into a rut; dropping
 /// the mass towards axle height is the standard fix, and it is why real off-road
 /// cars put the engine and the driver as low as the bodywork allows.
-pub const CHASSIS_CENTRE: Vec3 = Vec3::new(0.0, 0.15, 0.0);
+pub const CHASSIS_CENTRE: Vec3 = Vec3::new(0.0, 0.30, 0.0);
 
 /// Half extents of the chassis collision box (x = right, y = up, z = forward).
 ///
@@ -65,6 +65,13 @@ pub const WHEEL_WIDTH: f32 = 0.30;
 
 /// Seconds mostly submerged before the buggy is fished out onto dry land.
 pub const DROWNING_GRACE: f32 = 5.0;
+
+/// Steepest ground that may be remembered as a safe spot, as `1 - normal.y`.
+///
+/// This measure is more sensitive than it looks - 0.03 is about 14 degrees.
+/// Without it the buggy will happily record a spot part way up a side slope,
+/// and recovering there simply rolls it over again, and again.
+pub const SAFE_GROUND_STEEPNESS: f32 = 0.03;
 
 /// Height above the water plane that ground must have before it is remembered
 /// as somewhere safe to be put back.

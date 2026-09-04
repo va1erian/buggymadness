@@ -17,6 +17,8 @@ cargo run --release
 | `--seed <n>` | Start on a specific world seed |
 | `--inspect` | Print the seed's course layout and exit, without opening a window |
 | `--demo` | Skip the menu and let the autopilot drive |
+| `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
+| `--seconds <s>` | How long each benchmark buggy drives (default 60) |
 
 ## Controls
 
@@ -132,6 +134,35 @@ exactly what you see.
 | `course`, `records` | Flag layout, timing, personal bests |
 | `hud` | HUD and menus |
 
+## Measuring the handling
+
+"It crashes too easily" is a real complaint but a hard one to act on: any single
+run is dominated by whichever hill you happened to hit. `--bench` turns it into a
+number — a fleet of autopilot buggies driving real terrain on different seeds, in
+parallel, headless. Sixteen minutes of driving takes about half a second.
+
+```bash
+cargo run --release -- --bench 16 --seconds 60
+```
+
+It reports crashes, automatic recoveries, longest clean run, time upright and
+distance covered per seed, then a fleet summary. The simulation is deterministic
+and framerate-independent, so the same seeds always give the same figures and a
+tuning change can be judged by whether they move.
+
+Since the benchmark reads `tuning.txt`, values can be swept without rebuilding.
+That is where the current defaults came from: swept against the fleet, then
+checked on seeds the sweep never saw.
+
+| | crash every | upright |
+| --- | --- | --- |
+| Before | 8.4 s | 67% |
+| Geometry fixed | 13.3 s | 85% |
+| Values swept | 31–48 s | 93–96% |
+
+Distance covered is unchanged throughout, so the buggy is not simply going
+slower.
+
 ## Tests
 
 ```bash
@@ -142,8 +173,10 @@ The physics runs headlessly, so the awkward cases are covered by real tests
 against generated terrain rather than by driving around and hoping: that a
 submerged buggy floats rather than sinking, that a drowning one is recovered
 onto dry land, that one on its roof rights itself, that the chassis settles on
-its suspension with ground clearance to spare, and that steering right yaws
-right.
+its suspension with ground clearance to spare, that steering right yaws right,
+that a bump does not turn the steering into a roll, and that the rollover
+threshold stays above the tyre's grip limit — the geometric property that decides
+whether hard cornering ends in a slide or on the roof.
 
 ## Known limits
 

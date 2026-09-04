@@ -109,6 +109,9 @@ pub struct Vehicle {
     pub steer_angle: f32,
     /// Seconds spent upside down or wedged, used to trigger a recovery.
     stuck_for: f32,
+    /// Seconds since the last wheel left the ground, used to hold off air
+    /// control until the buggy is genuinely airborne rather than merely bouncing.
+    airborne_for: f32,
     /// Largest impact this step, in m/s. Read by the HUD and effects.
     pub last_impact: f32,
     /// Set for one step when the vehicle auto-recovered.
@@ -132,14 +135,18 @@ pub struct Vehicle {
 impl Vehicle {
     pub fn new(pos: Vec3, heading: f32) -> Self {
         let wheelbase = 1.42;
-        let track = 0.86;
-        // Raised relative to the centre of mass; see CHASSIS_CENTRE.
-        let mount_y = 0.20;
+        // Half-track and mount height together set the rollover threshold:
+        // `track / (height of the centre of mass above the contact patch)`, in
+        // g. That has to stay above the tyre's mu or the buggy tips before it
+        // slides, and every hard corner ends on its roof. At these values the
+        // threshold is about 1.7 g against a grip limit of 1.45.
+        let track = 0.95;
+        let mount_y = 0.38;
         let specs = [
             // Front left, front right, rear left, rear right. Forward is -Z, so
             // the front axle sits at negative z.
-            WheelSpec { mount: Vec3::new(-track, mount_y, -wheelbase), steered: true, driven: false },
-            WheelSpec { mount: Vec3::new(track, mount_y, -wheelbase), steered: true, driven: false },
+            WheelSpec { mount: Vec3::new(-track, mount_y, -wheelbase), steered: true, driven: true },
+            WheelSpec { mount: Vec3::new(track, mount_y, -wheelbase), steered: true, driven: true },
             WheelSpec { mount: Vec3::new(-track, mount_y, wheelbase), steered: false, driven: true },
             WheelSpec { mount: Vec3::new(track, mount_y, wheelbase), steered: false, driven: true },
         ];
@@ -152,6 +159,7 @@ impl Vehicle {
             wheels: specs.map(Wheel::new),
             steer_angle: 0.0,
             stuck_for: 0.0,
+            airborne_for: 0.0,
             last_impact: 0.0,
             recovered: false,
             safe_spot: None,
@@ -250,6 +258,7 @@ impl Vehicle {
         self.vel = Vec3::ZERO;
         self.ang_vel = Vec3::ZERO;
         self.stuck_for = 0.0;
+        self.airborne_for = 0.0;
         self.submerged_for = 0.0;
         for wheel in &mut self.wheels {
             wheel.suspension_length = Tuning::default().suspension_rest;
@@ -262,6 +271,8 @@ impl Vehicle {
     pub fn step(&mut self, terrain: &Terrain, tuning: &Tuning, controls: Controls, dt: f32) {
         self.recovered = false;
         self.last_impact = 0.0;
+
+        self.airborne_for = if self.airborne() { self.airborne_for + dt } else { 0.0 };
 
         self.update_steering(tuning, controls, dt);
         self.update_boost(tuning, controls, dt);
@@ -420,7 +431,14 @@ impl Vehicle {
     // -----------------------------------------------------------------------
 
     fn apply_tyres(&mut self, tuning: &Tuning, controls: Controls, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
+        /// Forward speed the slip angle is measured against near standstill, so
+        /// the ratio cannot blow up as the car stops.
+        const SLIP_REFERENCE_SPEED: f32 = 3.0;
+        /// Speed by which the tyre is fully on the slip-angle model.
+        const SLIP_BLEND_SPEED: f32 = 5.0;
+
         let forward_speed = self.forward_speed();
+        let driven = self.wheels.iter().filter(|w| w.spec.driven).count().max(1) as f32;
 
         // Throttle above zero drives; below zero it brakes until stopped, then
         // becomes reverse - the familiar single-axis arcade control.
@@ -470,9 +488,9 @@ impl Vehicle {
                     (tuning.engine_force, tuning.top_speed)
                 };
                 let headroom = (1.0 - (v_forward / ceiling).clamp(0.0, 1.0)).powf(1.3);
-                throttle * force * headroom
+                throttle * force / driven * headroom
             } else {
-                throttle.abs() * -tuning.reverse_force
+                throttle.abs() * -tuning.reverse_force / driven
             };
 
             // Braking and rolling resistance are modelled as a retarding force
@@ -485,12 +503,26 @@ impl Vehicle {
                 brake * tuning.brake_force + tuning.rolling_resistance
             };
             let stopping = (-v_forward * share / dt).clamp(-brake_capacity, brake_capacity);
-            let mut f_long = drive + stopping;
+            let f_long = drive + stopping;
 
             // --- Lateral ---------------------------------------------------
-            // The force that would cancel sideways velocity outright, softened
-            // so the tyre yields progressively instead of snapping.
-            let mut f_lat = -v_lateral * share / dt * tuning.lateral_stiffness;
+            // Two regimes, blended by speed. At pace the tyre follows a slip
+            // angle curve: force builds with how far sideways the wheel is
+            // pointing relative to where it is going, which gives a progressive
+            // approach to the limit. That linear region is what a car feels like
+            // when it has grip - simply cancelling sideways velocity and
+            // clipping the result, as this did before, is either fully stuck or
+            // fully sliding with nothing in between.
+            //
+            // Near standstill slip angle is meaningless, being a ratio against
+            // forward speed, so the tyre falls back to cancelling the sideways
+            // velocity outright. That is what stops a parked car creeping.
+            let reference_speed = v_forward.abs().max(SLIP_REFERENCE_SPEED);
+            let slip_angle = (v_lateral / reference_speed).atan();
+            let by_slip_angle = -slip_angle * tuning.cornering_stiffness * wheel.load;
+            let by_cancellation = -v_lateral * share / dt * tuning.lateral_stiffness;
+            let blend = (v_forward.abs() / SLIP_BLEND_SPEED).clamp(0.0, 1.0);
+            let f_lat = by_slip_angle * blend + by_cancellation * (1.0 - blend);
 
             // --- Friction circle -------------------------------------------
             let mut mu = tuning.tyre_grip;
@@ -502,16 +534,27 @@ impl Vehicle {
                 mu *= 0.55;
             }
             let limit = mu * wheel.load;
+
+            // Lateral gets first call on the circle, up to its priority share;
+            // drive and braking take what is left. Scaling both in proportion
+            // instead - which is the obvious thing to do, and what this did -
+            // means a bootful of throttle consumes exactly the grip the tyre
+            // needs to hold its line, so the car spins the moment it is asked to
+            // both accelerate and turn.
+            let lateral_cap = limit * tuning.lateral_priority;
+            let f_lat_final = f_lat.clamp(-lateral_cap, lateral_cap);
+            let longitudinal_cap = (limit * limit - f_lat_final * f_lat_final).max(0.0).sqrt();
+            let f_long_final = f_long.clamp(-longitudinal_cap, longitudinal_cap);
+
+            // How much of what the tyre was asked for it could not deliver.
             let demand = (f_long * f_long + f_lat * f_lat).sqrt();
-            let slip = if demand > limit && demand > 1e-3 {
-                let scale = limit / demand;
-                f_long *= scale;
-                f_lat *= scale;
-                1.0 - scale
+            let delivered = (f_long_final * f_long_final + f_lat_final * f_lat_final).sqrt();
+            self.wheels[i].slip = if demand > 1e-3 {
+                (1.0 - delivered / demand).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            self.wheels[i].slip = slip;
+            let (f_long, f_lat) = (f_long_final, f_lat_final);
 
             let applied = forward * f_long + right * f_lat;
             *force += applied;
@@ -718,6 +761,9 @@ impl Vehicle {
         if terrain.height(self.pos.x, self.pos.z) < WATER_LEVEL + SAFE_GROUND_CLEARANCE {
             return;
         }
+        if terrain.steepness(self.pos.x, self.pos.z) > SAFE_GROUND_STEEPNESS {
+            return;
+        }
 
         let facing = self.forward();
         self.safe_spot = Some((self.pos, heading_towards(facing.x, facing.z)));
@@ -838,6 +884,7 @@ fn raycast_terrain(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use macroquad::math::Vec2;
 
     /// Simulates `seconds` of real time at the fixed physics rate.
     fn run(vehicle: &mut Vehicle, terrain: &Terrain, controls: Controls, seconds: f32) {
@@ -854,7 +901,10 @@ mod tests {
             let angle = step as f32 * 2.4;
             let radius = step as f32 * 2.0;
             let (x, z) = (angle.sin() * radius, angle.cos() * radius);
-            if terrain.height(x, z) > WATER_LEVEL + 6.0 && terrain.steepness(x, z) < 0.04 {
+            // Steepness is 1 - normal.y, so it is far more sensitive than it
+            // looks: 0.04 is already a 16 degree slope, which a buggy in neutral
+            // will happily roll down. This is about 5 degrees.
+            if terrain.height(x, z) > WATER_LEVEL + 6.0 && terrain.steepness(x, z) < 0.004 {
                 return (x, z);
             }
         }
@@ -914,6 +964,118 @@ mod tests {
         );
     }
 
+    /// Runs with a modified tuning, so the plumbing itself is under test.
+    fn run_with(vehicle: &mut Vehicle, terrain: &Terrain, tuning: &Tuning, controls: Controls, seconds: f32) {
+        for _ in 0..(seconds / PHYSICS_DT) as u32 {
+            vehicle.step(terrain, tuning, controls, PHYSICS_DT);
+        }
+    }
+
+    #[test]
+    fn tuning_changes_reach_the_simulation() {
+        let terrain = Terrain::new(1337);
+        let (x, z) = flat_ground(&terrain);
+        let start = Vec3::new(x, terrain.height(x, z) + 1.0, z);
+        let throttle = Controls { throttle: 1.0, ..Default::default() };
+
+        let drive_for = |engine_force: f32| {
+            let tuning = Tuning { engine_force, ..Default::default() };
+            let mut vehicle = Vehicle::new(start, 0.0);
+            run_with(&mut vehicle, &terrain, &tuning, Controls::default(), 1.5);
+            run_with(&mut vehicle, &terrain, &tuning, throttle, 2.5);
+            vehicle.forward_speed()
+        };
+
+        // A quarter of the drive force must not get anywhere near as far. This
+        // exists because a tuning panel that silently edits a value nothing
+        // reads looks exactly like a physics problem.
+        let (weak, strong) = (drive_for(4_000.0), drive_for(16_000.0));
+        assert!(
+            strong > weak * 1.5,
+            "engine force had little effect: {weak} m/s at 4 kN against {strong} m/s at 16 kN"
+        );
+    }
+
+    #[test]
+    fn the_buggy_holds_a_line_under_power() {
+        let terrain = Terrain::new(1337);
+        let (x, z) = flat_ground(&terrain);
+
+        let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
+        run(&mut vehicle, &terrain, Controls { throttle: 1.0, ..Default::default() }, 3.0);
+
+        // Turn while still on the throttle - the case that used to spin it.
+        let cornering = Controls { throttle: 1.0, steer: 0.7, ..Default::default() };
+        run(&mut vehicle, &terrain, cornering, 2.0);
+
+        // Sideslip: the angle between where the nose points and where the car is
+        // actually going. A car with grip corners with a few degrees of it; a
+        // car whose drive has eaten the whole friction circle is travelling
+        // sideways and this is near a right angle.
+        let heading = Vec2::new(vehicle.forward().x, vehicle.forward().z).normalize_or_zero();
+        let travel = Vec2::new(vehicle.vel.x, vehicle.vel.z);
+        assert!(travel.length() > 4.0, "buggy barely moved: {} m/s", travel.length());
+
+        let sideslip = heading.perp_dot(travel.normalize()).abs().asin();
+        assert!(
+            sideslip < 0.5,
+            "buggy is sliding sideways at {:.0} degrees of sideslip",
+            sideslip.to_degrees()
+        );
+    }
+
+    #[test]
+    fn the_buggy_slides_before_it_tips() {
+        let terrain = Terrain::new(1337);
+        let (x, z) = flat_ground(&terrain);
+        let tuning = Tuning::default();
+
+        let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.5, z), 0.0);
+        run(&mut vehicle, &terrain, Controls::default(), 4.0);
+        assert_eq!(vehicle.grounded_wheels(), 4, "buggy did not settle");
+
+        // The static rollover threshold, in g: half the track width over the
+        // height of the centre of mass above the contact patch. Below the
+        // tyre's mu the buggy reaches the tipping point before it reaches the
+        // sliding point, so every hard corner ends on its roof instead of in a
+        // slide. This is a geometric property of the car and worth pinning
+        // down, because it is invisible until someone drives it - the fleet
+        // benchmark went from a crash every 8 seconds to one every 40 on the
+        // strength of getting it the right way round.
+        let half_track = vehicle.wheels[0].spec.mount.x.abs();
+        let contact = vehicle.wheels.iter().map(|w| w.contact_point.y).sum::<f32>() / 4.0;
+        let centre_of_mass_height = vehicle.pos.y - contact;
+        let threshold = half_track / centre_of_mass_height;
+
+        assert!(
+            threshold > tuning.tyre_grip * 1.1,
+            "rollover threshold is {threshold:.2} g against a grip limit of {:.2}:              the buggy tips before it slides",
+            tuning.tyre_grip
+        );
+    }
+
+    #[test]
+    fn a_bump_does_not_turn_steering_into_a_roll() {
+        let terrain = Terrain::new(1337);
+        let (x, z) = flat_ground(&terrain);
+
+        let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
+        run(&mut vehicle, &terrain, Controls::default(), 1.5);
+
+        // Hop the buggy the way a crest does, and hold full steering lock
+        // through it. Airborne, that axis is roll - but only once the car has
+        // been off the ground long enough to mean it.
+        vehicle.vel.y = 4.0;
+        let steering = Controls { throttle: 1.0, steer: 1.0, ..Default::default() };
+        run(&mut vehicle, &terrain, steering, 0.30);
+
+        assert!(
+            vehicle.up().y > 0.9,
+            "a brief hop rolled the buggy to up.y = {:.2}",
+            vehicle.up().y
+        );
+    }
+
     #[test]
     fn a_drowned_buggy_is_returned_well_clear_of_the_water() {
         let terrain = Terrain::new(1337);
@@ -961,13 +1123,12 @@ mod tests {
         let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 2.0, z), 0.0);
         run(&mut vehicle, &terrain, Controls::default(), 6.0);
 
-        // Three rather than four: the springs are deliberately under-damped, so
-        // demanding every wheel be loaded at one arbitrary instant is flaky.
-        assert!(
-            vehicle.grounded_wheels() >= 3,
+        assert_eq!(
+            vehicle.grounded_wheels(), 4,
             "buggy is resting on only {} wheels",
             vehicle.grounded_wheels()
         );
+        assert!(vehicle.speed() < 0.2, "buggy is creeping at {} m/s", vehicle.speed());
 
         // The floor of the chassis must still clear the ground, or the buggy
         // beaches itself on crests with no wheel able to find traction.

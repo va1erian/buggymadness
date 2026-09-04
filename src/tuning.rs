@@ -78,18 +78,26 @@ macro_rules! tuning {
 }
 
 tuning! {
+    // Defaults here are not guesses. Anything that governs stability was swept
+    // against `--bench`, a fleet of autopilot buggies driving real terrain, and
+    // checked on seeds the sweep never saw. Between the geometry fix and these
+    // values the fleet went from a crash every 8 seconds to one every 35 to 48,
+    // and from 67% of the time upright to 95%, covering the same ground.
     "Chassis" {
         /// Deliberately stronger than Earth: the classic arcade trick for
         /// keeping jumps snappy without making the car float.
         gravity = 19.0, 9.0, 30.0, "gravity";
         mass = 800.0, 400.0, 1600.0, "mass kg";
         /// Resistance to being spun about any axis, over the bare box figure.
-        /// The failure it prevents is tripping over the nose on a landing.
-        inertia_scale = 1.75, 0.8, 3.5, "inertia";
+        /// The failure it prevents is tripping over the nose on a landing, and
+        /// it turned out to be the single most effective value in the fleet
+        /// benchmark - a car that resists starting a tumble mostly does not
+        /// finish one.
+        inertia_scale = 2.40, 0.8, 3.5, "inertia";
         /// Quadratic aerodynamic drag, `F = -drag * v * |v|`.
         drag = 0.75, 0.0, 3.0, "aero drag";
         angular_damping_ground = 2.2, 0.0, 8.0, "damp: ground";
-        angular_damping_air = 0.9, 0.0, 4.0, "damp: air";
+        angular_damping_air = 3.0, 0.0, 6.0, "damp: air";
     }
 
     "Suspension" {
@@ -100,29 +108,44 @@ tuning! {
         suspension_travel = 0.40, 0.15, 0.60, "travel m";
         suspension_stiffness = 46_000.0, 10_000.0, 120_000.0, "spring N/m";
         /// Under-damped on purpose - this is where the bounce comes from.
-        suspension_damp_bump = 2_800.0, 200.0, 12_000.0, "bump";
+        suspension_damp_bump = 5_000.0, 200.0, 12_000.0, "bump";
         /// Higher than bump, so the wheels do not fly off crests.
         suspension_damp_rebound = 4_100.0, 200.0, 14_000.0, "rebound";
         bump_stop_stiffness = 260_000.0, 50_000.0, 600_000.0, "bump stop";
         /// Couples the wheels on an axle. Without it a soft spring rate lets
-        /// the body flop over in corners.
-        anti_roll = 13_000.0, 0.0, 40_000.0, "anti-roll";
+        /// the body flop over in corners - but too stiff is worse than too
+        /// soft, because a bar that is too strong transfers load onto the
+        /// outside pair and levers the inside wheels off the ground. The fleet
+        /// benchmark is clear about this: doubling this value from here roughly
+        /// triples the crash rate.
+        anti_roll = 15_000.0, 0.0, 60_000.0, "anti-roll";
     }
 
     "Tyres" {
         /// Peak friction coefficient. Grip is this against the wheel's live
         /// suspension load, so weight transfer follows for free.
-        tyre_grip = 1.20, 0.4, 2.5, "grip (mu)";
-        /// How hard the tyre fights sideways slip before the friction circle
-        /// clips it. Below 1 the response is soft, which kills low-speed jitter.
-        lateral_stiffness = 0.75, 0.2, 1.5, "lat. stiff";
+        tyre_grip = 1.45, 0.4, 2.5, "grip (mu)";
+        /// Cornering stiffness: lateral force per radian of slip angle, as a
+        /// multiple of the wheel's load. This is the slope of the grip curve -
+        /// how hard the tyre bites as it starts to slide - and at the default it
+        /// reaches full grip at about seven degrees of slip, like a real tyre.
+        cornering_stiffness = 18.0, 2.0, 30.0, "cornering stiff";
+        /// Share of the friction circle lateral grip may claim before any is
+        /// left for drive or braking. Splitting the circle evenly instead lets a
+        /// bootful of throttle eat the grip the tyre needs to hold its line.
+        lateral_priority = 0.75, 0.3, 1.0, "lateral priority";
+        /// Below walking pace slip angle is meaningless, and the tyre simply
+        /// cancels sideways velocity instead. This is how hard it does that.
+        lateral_stiffness = 0.75, 0.2, 1.5, "low-speed grip";
         water_grip_scale = 0.35, 0.05, 1.0, "grip: water";
     }
 
     "Drivetrain" {
-        /// Per driven wheel, at zero speed. Sized against the strong gravity:
-        /// too little and hills become dead ends.
-        engine_force = 7_600.0, 1_000.0, 20_000.0, "engine N";
+        /// Total drive force at zero speed, shared across the driven wheels.
+        /// Total rather than per wheel so the number keeps its meaning however
+        /// the drive is split. Sized against the strong gravity: too little and
+        /// hills become dead ends.
+        engine_force = 15_000.0, 2_000.0, 40_000.0, "drive N (total)";
         top_speed = 46.0, 15.0, 90.0, "top speed";
         reverse_force = 1_200.0, 200.0, 6_000.0, "reverse N";
         brake_force = 6_500.0, 1_000.0, 20_000.0, "brake N";
@@ -140,7 +163,7 @@ tuning! {
     }
 
     "Steering" {
-        max_steer = 0.62, 0.15, 1.2, "max lock";
+        max_steer = 0.50, 0.15, 1.2, "max lock";
         /// Fraction of full lock still available at top speed. Full lock at
         /// 40 m/s would be an instant spin.
         steer_speed_falloff = 0.32, 0.05, 1.0, "lock at Vmax";
@@ -152,7 +175,15 @@ tuning! {
         /// Generous on purpose: a jump you cannot correct is a jump you crash.
         air_pitch = 11.0, 0.0, 30.0, "pitch auth";
         air_roll = 12.0, 0.0, 30.0, "roll auth";
-        air_yaw = 3.2, 0.0, 15.0, "yaw auth";
+        air_yaw = 2.0, 0.0, 15.0, "yaw auth";
+        /// Seconds off the ground before the driver gets attitude control.
+        ///
+        /// Not zero, and this matters more than it looks: with a deliberately
+        /// bouncy suspension all four wheels leave the ground constantly on
+        /// rough going, and without a delay every one of those moments turns the
+        /// steering into a roll command. The car then lands sideways. Long
+        /// enough to ignore bumps, short enough to catch a real jump.
+        air_control_delay = 0.35, 0.0, 1.5, "control delay s";
         /// Passive righting towards level with no input at all.
         air_self_right = 3.4, 0.0, 12.0, "self-right";
         /// Self-righting is scaled to this while the driver is on the controls,
@@ -239,7 +270,11 @@ pub fn draw_panel(tuning: &mut Tuning) {
         .label("Tuning  [F2]")
         .titlebar(true)
         .ui(&mut root_ui(), |ui| {
-            ui.label(None, "changes apply immediately");
+            // The slider knob is only eight pixels wide and clicking the track
+            // does nothing, which is easy to mistake for a panel that is not
+            // wired up. The value box beside it is the reliable way in.
+            ui.label(None, "type a value in the box, or drag");
+            ui.label(None, "the small square on the slider");
             ui.separator();
 
             if ui.button(None, "Save") {

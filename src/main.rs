@@ -11,6 +11,7 @@
 //! - [`chunks`], [`render`], [`effects`], [`camera`] - turning that into a view.
 //! - [`course`], [`records`], [`hud`] - the race itself.
 
+mod bench;
 mod camera;
 mod chunks;
 mod config;
@@ -474,7 +475,7 @@ impl Game {
 ///
 /// Deliberately simple: aim at the flag, lift off when badly out of shape. It
 /// exists to exercise the simulation, not to set records.
-fn autopilot(vehicle: &Vehicle, course: &Course) -> Controls {
+pub fn autopilot(vehicle: &Vehicle, course: &Course) -> Controls {
     let Some(flag) = course.target() else { return Controls::default() };
 
     let to_flag = Vec2::new(flag.pos.x - vehicle.pos.x, flag.pos.z - vehicle.pos.z);
@@ -552,17 +553,38 @@ struct Options {
     inspect: bool,
     /// Skip the title screen and let the autopilot drive the course.
     demo: bool,
+    /// Run the headless handling benchmark instead of opening a window.
+    bench: Option<usize>,
+    /// Seconds each benchmark buggy drives for.
+    bench_seconds: f32,
 }
 
 fn parse_args() -> Options {
-    let mut options = Options { seed: None, inspect: false, demo: false };
+    let mut options =
+        Options { seed: None, inspect: false, demo: false, bench: None, bench_seconds: 60.0 };
     let mut args = std::env::args().skip(1);
+    // Holds an argument consumed while probing for an optional value.
+    let mut leftover: Option<String> = None;
 
-    while let Some(arg) = args.next() {
+    while let Some(arg) = leftover.take().or_else(|| args.next()) {
         match arg.as_str() {
             "--seed" => options.seed = args.next().and_then(|value| value.parse().ok()),
             "--inspect" => options.inspect = true,
             "--demo" => options.demo = true,
+            // Fleet size is optional; 16 matches a typical core count.
+            "--bench" => {
+                options.bench = Some(16);
+                if let Some(count) = args.next() {
+                    match count.parse() {
+                        Ok(count) => options.bench = Some(count),
+                        // Not a number: it belongs to the next flag, not to us.
+                        Err(_) => leftover = Some(count),
+                    }
+                }
+            }
+            "--seconds" => {
+                options.bench_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0);
+            }
             other => {
                 if let Some(value) = other.strip_prefix("--seed=") {
                     options.seed = value.parse().ok();
@@ -619,6 +641,14 @@ async fn main() {
 
     if options.inspect {
         inspect(seed);
+        return;
+    }
+
+    if let Some(count) = options.bench {
+        // A benchmark whose seeds move is not a benchmark, so this ignores the
+        // random default and starts from a fixed point unless a seed was asked
+        // for explicitly.
+        bench::run(options.seed.unwrap_or(1000), count, options.bench_seconds);
         return;
     }
 
