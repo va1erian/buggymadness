@@ -30,13 +30,13 @@ keys work on any layout.
 | --- | --- |
 | `W` / `Z` / `Up`, `S` / `Down` | Throttle and brake (reverse once stopped) |
 | `A` / `Q` / `Left`, `D` / `Right` | Steer |
-| `Shift` | Boost — burns a tank that refills when you lift off |
-| `Space` | Handbrake — locks the rear wheels for a drift |
+| `Shift` | Boost - burns a tank that refills when you lift off |
+| `Space` | Handbrake - locks the rear wheels for a drift |
 | Airborne: `W` / `S`, `A` / `D` | Pitch and roll the chassis to line up a landing |
 | `R` | Respawn on the spot |
 | `C` | Cycle chase / wide / cockpit camera |
 | `F1` | Diagnostic overlay: live inputs, grounded wheels, position |
-| `F2` | Tuning panel � every physics value, editable while driving |
+| `F2` | Tuning panel - every physics value, editable while driving |
 | `Esc` | Pause |
 
 On the title screen, type digits to set a seed, `Tab` for a random one, `Enter`
@@ -47,8 +47,8 @@ executable.
 
 ### Physics
 
-The buggy is a genuine rigid body — position, orientation, linear and angular
-velocity — with four independent raycast wheels, stepped at a fixed 240 Hz
+The buggy is a genuine rigid body - position, orientation, linear and angular
+velocity - with four independent raycast wheels, stepped at a fixed 240 Hz
 regardless of frame rate. Every force is applied at a world-space point, so the
 torque about the centre of mass is what makes it lean, squat and pitch. Per
 wheel, per step:
@@ -60,23 +60,40 @@ wheel, per step:
 3. A tyre frame on the contact plane gives longitudinal and lateral forces,
    which are then clipped to a friction circle sized by `mu * load`.
 
+Lateral force follows a slip-angle curve, so grip builds progressively as the
+wheel starts to slide rather than switching between stuck and gone. Near
+standstill, where slip angle is meaningless, the tyre instead cancels sideways
+velocity outright. Lateral gets first call on the friction circle and drive
+takes what is left: splitting it evenly instead lets a bootful of throttle
+consume exactly the grip needed to hold a line.
+
 Because grip follows live suspension load, weight transfer falls out for free:
 braking loads the front and sharpens turn-in, power unloads it and pushes wide,
 and a wheel in the air contributes nothing. Exceeding the friction circle *is*
-wheelspin and sliding — there is no separate drift mode. The springs are
+wheelspin and sliding - there is no separate drift mode. The springs are
 deliberately under-damped, which is where the bounce comes from.
+
+One number decides whether hard cornering ends in a slide or on the roof: the
+rollover threshold, half the track width over the height of the centre of mass
+above the contact patch, in g. It has to stay above the tyre's `mu`, or the
+buggy reaches the tipping point before the sliding point. A test pins that
+ordering down, because it is invisible until someone drives it.
 
 Airborne, the driver keeps real authority: the steering axis becomes roll, the
 throttle axis becomes pitch, and a landing assist blends the chassis towards the
-slope it is about to touch down on. An inverted buggy cannot drive out of it -
-the suspension rays point at the sky - so a recovery timer puts it back on its
-wheels.
+slope it is about to touch down on. That control ramps in over a third of a
+second rather than switching on, because with a bouncy suspension all four
+wheels leave the ground constantly on rough going, and without the delay every
+one of those moments turns the steering into a roll command.
+
+An inverted buggy cannot drive out of it, since the suspension rays point at the
+sky, so a recovery timer puts it back on its wheels.
 
 Lakes are a hazard, not a trap. Buoyancy exceeds the vehicle's weight at full
 submersion, so a submerged buggy rises and floats at the surface where it can
 still be driven, with heave damping to stop it bobbing like a cork; water drag
 makes the detour cost real time. If it stays under for five seconds it is
-recovered � not to the nearest shore, which is the bank that fed it in, but to
+recovered - not to the nearest shore, which is the bank that fed it in, but to
 the last place it was demonstrably in good shape: upright, on its wheels and
 well inland. Every recovery uses that breadcrumb, so `R` and the roof and wedge
 timers all put you somewhere you can actually drive from.
@@ -91,7 +108,7 @@ panel, with **Save** / **Reload** / **Defaults** buttons; saved sets go to
 `tuning.txt` beside the executable and are loaded on start. One line in the
 `tuning!` macro in [`src/tuning.rs`](src/tuning.rs) declares a field, its
 default, its slider range and its label, and generates the struct, the `Default`
-impl and the accessor that drives both the panel and the save file � so adding a
+impl and the accessor that drives both the panel and the save file - so adding a
 knob is one line with no second list to update.
 
 [`src/config.rs`](src/config.rs) keeps only what *cannot* change mid-run: sizes
@@ -103,19 +120,30 @@ the chassis dimensions the model is built from, and the fixed timestep.
 Built on [macroquad](https://macroquad.rs/), with custom GLSL for everything
 that matters:
 
-- **Shadows** — the world is rendered from the sun into a 4096² map (depth
-  packed into two colour channels, since there is no depth texture to sample),
-  sampled with nine-tap PCF and a slope-scaled bias.
-- **Lighting** — per pixel, with hemisphere ambient, Blinn-Phong highlights, and
+- **Dynamic shadows** - the world is rendered from the sun into a 4096x4096 map
+  (depth packed into two colour channels, since there is no depth texture to
+  sample), filtered with 25-tap PCF. The lookup is normal-offset rather than
+  depth-biased, which is what lets the bias stay small enough to keep contact
+  shadows attached to the things casting them.
+- **Terrain shadows** - baked, not mapped. Each chunk marches the analytic
+  heightfield towards the sun on a coarse world-aligned lattice and interpolates
+  the result across its vertices, so long slope shadows have no resolution and
+  therefore no aliasing, at no per-frame cost. The same pass bakes sky occlusion
+  to keep ambient light out of the creases. The shadow map is left to the moving
+  objects it is actually good at.
+- **Lighting** - per pixel, with hemisphere ambient, Blinn-Phong highlights, and
   sun-tinted aerial perspective.
-- **Sky** — a procedural gradient dome with forward scattering and a sun disc.
-- **Water** — a camera-following grid displaced by travelling waves, shaded with
+- **Surface detail** - value-noise fBm evaluated in the fragment shader at two
+  scales, perturbing both albedo and normal, faded out with distance before it
+  can alias. There are no image assets anywhere in the project.
+- **Sky** - a procedural gradient dome with forward scattering and a sun disc.
+- **Water** - a camera-following grid displaced by travelling waves, shaded with
   a Fresnel mix of water body and sky, plus a specular glint.
-- **Post** — the scene renders 1.5× oversampled with 4× MSAA, then goes through
+- **Post** - the scene renders 1.5x oversampled with 4x MSAA, then goes through
   a bright pass, a separable Gaussian bloom, ACES tone mapping, saturation
   recovery, a speed-driven radial blur and a vignette.
 
-Terrain is an analytic heightfield — there is no stored heightmap. The physics
+Terrain is an analytic heightfield - there is no stored heightmap. The physics
 samples the same function the renderer tessellates, so what you drive on is
 exactly what you see.
 
@@ -138,7 +166,7 @@ exactly what you see.
 
 "It crashes too easily" is a real complaint but a hard one to act on: any single
 run is dominated by whichever hill you happened to hit. `--bench` turns it into a
-number � a fleet of autopilot buggies driving real terrain on different seeds, in
+number - a fleet of autopilot buggies driving real terrain on different seeds, in
 parallel, headless. Sixteen minutes of driving takes about half a second.
 
 ```bash
@@ -158,7 +186,7 @@ checked on seeds the sweep never saw.
 | --- | --- | --- |
 | Before | 8.4 s | 67% |
 | Geometry fixed | 13.3 s | 85% |
-| Values swept | 31�48 s | 93�96% |
+| Values swept | 31-48 s | 93-96% |
 
 Distance covered is unchanged throughout, so the buggy is not simply going
 slower.
@@ -175,7 +203,7 @@ submerged buggy floats rather than sinking, that a drowning one is recovered
 onto dry land, that one on its roof rights itself, that the chassis settles on
 its suspension with ground clearance to spare, that steering right yaws right,
 that a bump does not turn the steering into a roll, and that the rollover
-threshold stays above the tyre's grip limit � the geometric property that decides
+threshold stays above the tyre's grip limit - the geometric property that decides
 whether hard cornering ends in a slide or on the roof.
 
 ## Known limits
