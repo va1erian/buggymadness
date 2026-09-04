@@ -1,0 +1,641 @@
+//! The renderer: materials, the shadow pass, the sky and the water surface.
+//!
+//! Lighting is per pixel. The world is drawn twice each frame - once from the
+//! sun into a shadow map, once from the camera - and the shadow map is sampled
+//! with a nine-tap filter to soften its edges.
+//!
+//! Everything here is deliberately failure-tolerant: if a shader will not
+//! compile on the host's driver, the material is simply absent and the affected
+//! pass falls back to macroquad's default material. A missing highlight is
+//! better than a black screen.
+
+use macroquad::camera::{Camera, Camera3D, Projection};
+use macroquad::prelude::*;
+use macroquad::window::miniquad::*;
+
+use crate::config::{FOG_FAR, FOG_NEAR, WATER_LEVEL};
+use crate::terrain::Terrain;
+
+/// Resolution of the shadow map, in texels per side.
+const SHADOW_RESOLUTION: u32 = 4096;
+/// Half-width of the area the shadow map covers, in metres. Small enough to
+/// keep the texels dense around the buggy, which is the only place shadow
+/// detail is legible at speed.
+const SHADOW_EXTENT: f32 = 85.0;
+/// How far back along the sun ray the shadow camera sits, and how deep it sees.
+const SHADOW_DEPTH: f32 = 420.0;
+
+/// Side length of the water grid, in metres, and how many cells it is cut into.
+const WATER_EXTENT: f32 = 620.0;
+const WATER_CELLS: usize = 64;
+
+/// The world is rendered at this multiple of the window size and downsampled on
+/// the way to the screen. Supersampling costs fill rate and nothing else, and it
+/// is the cheapest way to clean up the hard edges a low-poly world is full of.
+const SUPERSAMPLE: f32 = 1.5;
+
+/// The bloom chain runs at a fraction of the screen size. Blurring at reduced
+/// resolution is both cheaper and wider for the same tap count.
+const BLOOM_DIVISOR: u32 = 4;
+
+/// Radius the sky dome is drawn at. Any value works; this one keeps it clear of
+/// the near plane without needing a distant far plane.
+const SKY_DOME_RADIUS: f32 = 40.0;
+
+/// How far from the shadow focus point geometry still needs to be drawn into
+/// the shadow map.
+pub fn shadow_radius() -> f32 {
+    SHADOW_EXTENT
+}
+
+// ---------------------------------------------------------------------------
+// Scene lighting
+// ---------------------------------------------------------------------------
+
+/// Direction *towards* the sun, at roughly 34 degrees elevation.
+///
+/// Low enough to throw long shadows and rake across the hills, which is what
+/// makes the terrain read as three dimensional, but not so low that half the
+/// map falls into shade.
+pub fn sun_direction() -> Vec3 {
+    Vec3::new(0.55, 0.42, 0.28).normalize()
+}
+
+pub const SUN_COLOR: Vec3 = Vec3::new(1.62, 1.44, 1.12);
+pub const SKY_AMBIENT: Vec3 = Vec3::new(0.26, 0.36, 0.54);
+pub const GROUND_AMBIENT: Vec3 = Vec3::new(0.15, 0.13, 0.10);
+pub const ZENITH: Vec3 = Vec3::new(0.16, 0.38, 0.92);
+/// Horizon haze. The fog fades to this, so distant land dissolves into the sky.
+pub const HAZE: Vec3 = Vec3::new(0.66, 0.78, 0.94);
+
+pub const SHALLOW_WATER: Vec3 = Vec3::new(0.16, 0.42, 0.44);
+pub const DEEP_WATER: Vec3 = Vec3::new(0.03, 0.11, 0.20);
+
+fn to_color(v: Vec3) -> Color {
+    Color::new(v.x, v.y, v.z, 1.0)
+}
+
+pub struct Renderer {
+    world: Option<Material>,
+    depth: Option<Material>,
+    sky: Option<Material>,
+    water: Option<Material>,
+    /// Sun's-eye depth buffer, written each frame by [`Renderer::shadow_pass`].
+    shadow_map: RenderTarget,
+    /// Light view-projection matrix matching the current shadow map contents.
+    light_matrix: Mat4,
+    sky_dome: Mesh,
+    /// Unit direction for each sky dome vertex, used to re-centre the dome on
+    /// the camera every frame.
+    dome_directions: Vec<Vec3>,
+
+    bright: Option<Material>,
+    blur: Option<Material>,
+    composite: Option<Material>,
+    /// The world is rendered here, then tone mapped onto the screen.
+    scene: RenderTarget,
+    /// Ping-pong pair for the bloom blur, at `BLOOM_DIVISOR` of screen size.
+    bloom: [RenderTarget; 2],
+    /// Size the offscreen targets were built for, so they can follow a resize.
+    target_size: (u32, u32),
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        let shadow_map = render_target_ex(
+            SHADOW_RESOLUTION,
+            SHADOW_RESOLUTION,
+            RenderTargetParams { depth: true, ..Default::default() },
+        );
+        shadow_map.texture.set_filter(FilterMode::Linear);
+
+        let (sky_dome, dome_directions) = build_sky_dome();
+        let size = screen_size();
+        let (scene, bloom) = build_scene_targets(size);
+
+        Self {
+            world: build_world_material(),
+            depth: build_depth_material(),
+            sky: build_sky_material(),
+            water: build_water_material(),
+            shadow_map,
+            light_matrix: Mat4::IDENTITY,
+            sky_dome,
+            dome_directions,
+
+            bright: build_bright_material(),
+            blur: build_blur_material(),
+            composite: build_composite_material(),
+            scene,
+            bloom,
+            target_size: size,
+        }
+    }
+
+    /// Rebuilds the offscreen targets when the window changes size.
+    fn resize_targets(&mut self) {
+        let size = screen_size();
+        if size == self.target_size {
+            return;
+        }
+        let (scene, bloom) = build_scene_targets(size);
+        self.scene = scene;
+        self.bloom = bloom;
+        self.target_size = size;
+    }
+
+    /// Begins the scene pass, directing the world into the offscreen target.
+    ///
+    /// The clear is not optional: the shadow pass has already cleared its own
+    /// target this frame, and macroquad counts that as the clear for the frame
+    /// and skips the implicit one - which would leave a stale depth buffer here
+    /// and reject every solid draw.
+    pub fn begin_scene(&mut self, camera: &Camera3D) {
+        self.resize_targets();
+
+        // Camera3D is not Clone, so the scene camera is rebuilt from the game's
+        // camera with the offscreen target attached.
+        let scene_camera = Camera3D {
+            position: camera.position,
+            target: camera.target,
+            up: camera.up,
+            fovy: camera.fovy,
+            aspect: camera.aspect,
+            projection: camera.projection,
+            z_near: camera.z_near,
+            z_far: camera.z_far,
+            render_target: self.post_enabled().then(|| self.scene.clone()),
+            viewport: camera.viewport,
+        };
+        set_camera(&scene_camera);
+        clear_background(BLACK);
+    }
+
+    /// Resolves the scene onto the screen: bloom, tone mapping and vignette.
+    ///
+    /// `speed` is the speed of the buggy as a fraction of its top speed, and
+    /// drives the radial blur.
+    pub fn present(&self, speed: f32) {
+        if !self.post_enabled() {
+            set_default_camera();
+            return;
+        }
+
+        let bright = self.bright.as_ref().expect("checked by post_enabled");
+        let blur = self.blur.as_ref().expect("checked by post_enabled");
+        let composite = self.composite.as_ref().expect("checked by post_enabled");
+        let bloom_size = vec2(self.bloom[0].texture.width(), self.bloom[0].texture.height());
+
+        // Bright pass: scene into bloom[0], at reduced resolution.
+        bright.set_uniform("threshold", 0.72f32);
+        blit(&self.scene.texture, Some(&self.bloom[0]), bright, bloom_size);
+
+        // Two separable blur passes, ping-ponging between the bloom targets.
+        blur.set_uniform("direction", Vec2::new(1.0 / bloom_size.x, 0.0));
+        blit(&self.bloom[0].texture, Some(&self.bloom[1]), blur, bloom_size);
+        blur.set_uniform("direction", Vec2::new(0.0, 1.0 / bloom_size.y));
+        blit(&self.bloom[1].texture, Some(&self.bloom[0]), blur, bloom_size);
+
+        // Composite onto the screen.
+        composite.set_uniform("bloom_strength", 0.55f32);
+        composite.set_uniform("speed_blur", speed.clamp(0.0, 1.0).powf(1.5) * 1.2);
+        composite.set_uniform("vignette_strength", 0.38f32);
+        composite.set_uniform("exposure", 1.30f32);
+        composite.set_uniform("saturation", 1.08f32);
+        composite.set_texture("bloom", self.bloom[0].texture.clone());
+        blit(&self.scene.texture, None, composite, vec2(screen_width(), screen_height()));
+
+        set_default_camera();
+    }
+
+    /// Whether the whole post chain compiled. If any part of it is missing, the
+    /// world is drawn straight to the screen instead.
+    fn post_enabled(&self) -> bool {
+        self.bright.is_some() && self.blur.is_some() && self.composite.is_some()
+    }
+
+    // -----------------------------------------------------------------------
+    // Shadow pass
+    // -----------------------------------------------------------------------
+
+    /// Renders `casters` from the sun into the shadow map.
+    ///
+    /// The shadow volume is centred a little ahead of the buggy so most of its
+    /// resolution lands where the driver is looking. It is snapped to whole
+    /// texels first: without that, moving the camera slides the sample grid
+    /// under every static shadow and the edges crawl.
+    pub fn shadow_pass<'a>(&mut self, focus: Vec3, casters: impl Iterator<Item = &'a Mesh>) {
+        let sun = sun_direction();
+        let texel = 2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32;
+        let centre = Vec3::new(
+            (focus.x / texel).floor() * texel,
+            (focus.y / texel).floor() * texel,
+            (focus.z / texel).floor() * texel,
+        );
+
+        let camera = Camera3D {
+            position: centre + sun * (SHADOW_DEPTH * 0.5),
+            target: centre,
+            // The sun is never straight up, so world up is a safe reference.
+            up: Vec3::Y,
+            // For an orthographic camera macroquad reads fovy as the full height
+            // of the view volume.
+            fovy: SHADOW_EXTENT * 2.0,
+            aspect: Some(1.0),
+            projection: Projection::Orthographics,
+            z_near: 1.0,
+            z_far: SHADOW_DEPTH,
+            render_target: Some(self.shadow_map.clone()),
+            viewport: None,
+        };
+
+        self.light_matrix = camera.matrix();
+
+        set_camera(&camera);
+        // White is "nothing here", i.e. maximum depth: anything not drawn is lit.
+        clear_background(WHITE);
+        if let Some(depth) = &self.depth {
+            gl_use_material(depth);
+        }
+        for mesh in casters {
+            draw_mesh(mesh);
+        }
+        if self.depth.is_some() {
+            gl_use_default_material();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Scene passes
+    // -----------------------------------------------------------------------
+
+    /// Draws the sky. Must come first: the sky material has no depth test, so it
+    /// fills the frame and everything after it draws on top.
+    pub fn draw_sky(&mut self, camera_position: Vec3) {
+        let Some(sky) = &self.sky else {
+            clear_background(to_color(HAZE));
+            return;
+        };
+
+        // The dome's vertices double as view directions, which the shader
+        // recovers by subtracting the camera position.
+        for (vertex, direction) in self.sky_dome.vertices.iter_mut().zip(&self.dome_directions) {
+            vertex.position = camera_position + *direction * SKY_DOME_RADIUS;
+        }
+        sky.set_uniform("sun_direction", sun_direction());
+        sky.set_uniform("sun_color", SUN_COLOR);
+        sky.set_uniform("zenith_color", ZENITH);
+        sky.set_uniform("fog_color", HAZE.extend(1.0));
+        sky.set_uniform("camera_position", camera_position);
+        gl_use_material(sky);
+        draw_mesh(&self.sky_dome);
+        gl_use_default_material();
+    }
+
+    /// Binds the lit material for solid and emissive geometry.
+    ///
+    /// `specular` is the highlight strength and `detail` how strongly the
+    /// procedural surface noise is applied, both varying by what is being drawn:
+    /// the ground wants grain and a matte finish, the buggy wants gloss and
+    /// clean paint.
+    pub fn bind_world(&self, camera_position: Vec3, specular: f32, detail: f32) {
+        let Some(world) = &self.world else { return };
+        world.set_uniform("light_matrix", self.light_matrix);
+        world.set_uniform("sun_direction", sun_direction());
+        world.set_uniform("sun_color", SUN_COLOR);
+        world.set_uniform("sky_ambient", SKY_AMBIENT);
+        world.set_uniform("ground_ambient", GROUND_AMBIENT);
+        world.set_uniform("camera_position", camera_position);
+        world.set_uniform("fog_color", HAZE.extend(1.0));
+        world.set_uniform("fog_range", Vec2::new(FOG_NEAR, FOG_FAR));
+        world.set_uniform("shadow_texel", Vec2::splat(1.0 / SHADOW_RESOLUTION as f32));
+        world.set_uniform("specular_strength", specular);
+        world.set_uniform("detail_strength", detail);
+        // Scaled to the shadow map texel size, so the offset stays about a texel
+        // wide however the volume is configured.
+        world.set_uniform(
+            "shadow_normal_offset",
+            2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32 * 2.5,
+        );
+        world.set_texture("shadow_map", self.shadow_map.texture.clone());
+        gl_use_material(world);
+    }
+
+    /// Draws the lake surface: a camera-following grid displaced by travelling
+    /// waves, shaded with a Fresnel mix of water body and sky.
+    pub fn draw_water(&self, terrain: &Terrain, camera_position: Vec3, time: f32) {
+        let Some(water) = &self.water else { return };
+
+        water.set_uniform("time", time);
+        water.set_uniform("sun_direction", sun_direction());
+        water.set_uniform("sun_color", SUN_COLOR);
+        water.set_uniform("zenith_color", ZENITH);
+        water.set_uniform("fog_color", HAZE.extend(1.0));
+        water.set_uniform("fog_range", Vec2::new(FOG_NEAR, FOG_FAR));
+        water.set_uniform("camera_position", camera_position);
+        water.set_uniform("shallow_color", SHALLOW_WATER);
+        water.set_uniform("deep_color", DEEP_WATER);
+
+        gl_use_material(water);
+        draw_mesh(&water_grid(terrain, camera_position));
+        gl_use_default_material();
+    }
+
+    pub fn unbind(&self) {
+        gl_use_default_material();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Materials
+// ---------------------------------------------------------------------------
+
+/// Standard pipeline for depth-tested geometry with alpha blending.
+///
+/// miniquad ties the depth *test* to `depth_write`: turning writes off disables
+/// testing altogether. So there is no "test but do not write" pass available
+/// here - transparent surfaces write depth like everything else and are simply
+/// drawn last.
+fn pipeline(depth: bool) -> PipelineParams {
+    PipelineParams {
+        depth_test: if depth { Comparison::LessOrEqual } else { Comparison::Always },
+        depth_write: depth,
+        color_blend: Some(BlendState::new(
+            Equation::Add,
+            BlendFactor::Value(BlendValue::SourceAlpha),
+            BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
+        )),
+        ..Default::default()
+    }
+}
+
+/// Compiles a material, reporting rather than panicking on failure so a driver
+/// that dislikes one shader does not take the whole game down.
+fn compile(name: &str, vertex: &str, fragment: &str, params: MaterialParams) -> Option<Material> {
+    if !matches!(unsafe { get_internal_gl() }.quad_context.info().backend, Backend::OpenGl) {
+        return None;
+    }
+    match load_material(ShaderSource::Glsl { vertex, fragment }, params) {
+        Ok(material) => Some(material),
+        Err(error) => {
+            eprintln!("shader '{name}' failed to compile: {error}");
+            None
+        }
+    }
+}
+
+fn build_world_material() -> Option<Material> {
+    compile(
+        "world",
+        crate::shaders::WORLD_VERTEX,
+        &crate::shaders::world_fragment(),
+        MaterialParams {
+            pipeline_params: pipeline(true),
+            textures: vec!["shadow_map".to_string()],
+            uniforms: vec![
+                UniformDesc::new("light_matrix", UniformType::Mat4),
+                UniformDesc::new("sun_direction", UniformType::Float3),
+                UniformDesc::new("sun_color", UniformType::Float3),
+                UniformDesc::new("sky_ambient", UniformType::Float3),
+                UniformDesc::new("ground_ambient", UniformType::Float3),
+                UniformDesc::new("camera_position", UniformType::Float3),
+                UniformDesc::new("fog_color", UniformType::Float4),
+                UniformDesc::new("fog_range", UniformType::Float2),
+                UniformDesc::new("shadow_texel", UniformType::Float2),
+                UniformDesc::new("specular_strength", UniformType::Float1),
+                UniformDesc::new("detail_strength", UniformType::Float1),
+                UniformDesc::new("shadow_normal_offset", UniformType::Float1),
+            ],
+        },
+    )
+}
+
+fn build_depth_material() -> Option<Material> {
+    compile(
+        "depth",
+        crate::shaders::DEPTH_VERTEX,
+        &crate::shaders::depth_fragment(),
+        MaterialParams { pipeline_params: pipeline(true), ..Default::default() },
+    )
+}
+
+fn build_sky_material() -> Option<Material> {
+    compile(
+        "sky",
+        crate::shaders::SKY_VERTEX,
+        crate::shaders::SKY_FRAGMENT,
+        MaterialParams {
+            // No depth interaction at all: the dome is a background fill.
+            pipeline_params: pipeline(false),
+            uniforms: vec![
+                UniformDesc::new("sun_direction", UniformType::Float3),
+                UniformDesc::new("sun_color", UniformType::Float3),
+                UniformDesc::new("zenith_color", UniformType::Float3),
+                UniformDesc::new("fog_color", UniformType::Float4),
+                UniformDesc::new("camera_position", UniformType::Float3),
+            ],
+            ..Default::default()
+        },
+    )
+}
+
+fn build_bright_material() -> Option<Material> {
+    compile(
+        "bright",
+        crate::shaders::POST_VERTEX,
+        crate::shaders::BRIGHT_FRAGMENT,
+        MaterialParams {
+            pipeline_params: pipeline(false),
+            uniforms: vec![UniformDesc::new("threshold", UniformType::Float1)],
+            ..Default::default()
+        },
+    )
+}
+
+fn build_blur_material() -> Option<Material> {
+    compile(
+        "blur",
+        crate::shaders::POST_VERTEX,
+        crate::shaders::BLUR_FRAGMENT,
+        MaterialParams {
+            pipeline_params: pipeline(false),
+            uniforms: vec![UniformDesc::new("direction", UniformType::Float2)],
+            ..Default::default()
+        },
+    )
+}
+
+fn build_composite_material() -> Option<Material> {
+    compile(
+        "composite",
+        crate::shaders::POST_VERTEX,
+        crate::shaders::COMPOSITE_FRAGMENT,
+        MaterialParams {
+            pipeline_params: pipeline(false),
+            textures: vec!["bloom".to_string()],
+            uniforms: vec![
+                UniformDesc::new("bloom_strength", UniformType::Float1),
+                UniformDesc::new("speed_blur", UniformType::Float1),
+                UniformDesc::new("vignette_strength", UniformType::Float1),
+                UniformDesc::new("exposure", UniformType::Float1),
+                UniformDesc::new("saturation", UniformType::Float1),
+            ],
+        },
+    )
+}
+
+fn build_water_material() -> Option<Material> {
+    compile(
+        "water",
+        &crate::shaders::water_vertex(),
+        &crate::shaders::water_fragment(),
+        MaterialParams {
+            pipeline_params: pipeline(true),
+            uniforms: vec![
+                UniformDesc::new("time", UniformType::Float1),
+                UniformDesc::new("sun_direction", UniformType::Float3),
+                UniformDesc::new("sun_color", UniformType::Float3),
+                UniformDesc::new("zenith_color", UniformType::Float3),
+                UniformDesc::new("fog_color", UniformType::Float4),
+                UniformDesc::new("fog_range", UniformType::Float2),
+                UniformDesc::new("camera_position", UniformType::Float3),
+                UniformDesc::new("shallow_color", UniformType::Float3),
+                UniformDesc::new("deep_color", UniformType::Float3),
+            ],
+            ..Default::default()
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Offscreen targets
+// ---------------------------------------------------------------------------
+
+fn screen_size() -> (u32, u32) {
+    (screen_width().max(1.0) as u32, screen_height().max(1.0) as u32)
+}
+
+fn build_scene_targets((width, height): (u32, u32)) -> (RenderTarget, [RenderTarget; 2]) {
+    // The scene target carries depth and multisampling, and is rendered larger
+    // than the window; the bloom targets are plain colour buffers at a fraction
+    // of the window size.
+    let scene = render_target_ex(
+        (width as f32 * SUPERSAMPLE) as u32,
+        (height as f32 * SUPERSAMPLE) as u32,
+        RenderTargetParams { depth: true, sample_count: 4 },
+    );
+    scene.texture.set_filter(FilterMode::Linear);
+
+    let bloom = [(); 2].map(|()| {
+        let target = render_target(
+            (width / BLOOM_DIVISOR).max(1),
+            (height / BLOOM_DIVISOR).max(1),
+        );
+        target.texture.set_filter(FilterMode::Linear);
+        target
+    });
+
+    (scene, bloom)
+}
+
+/// Runs one full-screen pass: draws `source` through `material` into `target`,
+/// or onto the screen when `target` is `None`.
+///
+/// Render target textures are stored bottom up, so every blit flips vertically
+/// to keep the image the right way round.
+fn blit(source: &Texture2D, target: Option<&RenderTarget>, material: &Material, size: Vec2) {
+    let camera = Camera2D {
+        zoom: vec2(2.0 / size.x, 2.0 / size.y),
+        target: size * 0.5,
+        render_target: target.cloned(),
+        ..Default::default()
+    };
+    set_camera(&camera);
+
+    gl_use_material(material);
+    draw_texture_ex(
+        source,
+        0.0,
+        0.0,
+        WHITE,
+        DrawTextureParams { dest_size: Some(size), flip_y: true, ..Default::default() },
+    );
+    gl_use_default_material();
+}
+
+// ---------------------------------------------------------------------------
+// Geometry
+// ---------------------------------------------------------------------------
+
+/// Builds the sky dome and the unit direction of each of its vertices.
+///
+/// The dome has no depth interaction, so its radius is arbitrary; the shader
+/// only ever uses the direction from the camera to the fragment.
+fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
+    const RINGS: usize = 16;
+    const SEGMENTS: usize = 32;
+
+    let mut vertices = Vec::with_capacity((RINGS + 1) * (SEGMENTS + 1));
+    let mut directions = Vec::with_capacity(vertices.capacity());
+    for ring in 0..=RINGS {
+        // Sweep from a little below the horizon to the zenith; the lower half is
+        // never visible past the terrain.
+        let phi = (ring as f32 / RINGS as f32) * 0.62 * std::f32::consts::PI - 0.15;
+        for segment in 0..=SEGMENTS {
+            let theta = segment as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            let direction = Vec3::new(phi.cos() * theta.sin(), phi.sin(), phi.cos() * theta.cos());
+            directions.push(direction);
+            vertices.push(Vertex::new(0.0, 0.0, 0.0, 0.0, 0.0, WHITE));
+        }
+    }
+
+    let stride = SEGMENTS + 1;
+    let mut indices = Vec::with_capacity(RINGS * SEGMENTS * 6);
+    for ring in 0..RINGS {
+        for segment in 0..SEGMENTS {
+            let a = (ring * stride + segment) as u16;
+            let b = a + 1;
+            let c = a + stride as u16;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    (Mesh { vertices, indices, texture: None }, directions)
+}
+
+/// Builds the water surface: a grid that follows the camera, snapped to whole
+/// cells so its vertices do not swim as you drive.
+///
+/// Each vertex carries the ground height beneath it in the unused `normal.w`
+/// slot, which the shader uses to fade the water out over shallows.
+fn water_grid(terrain: &Terrain, camera_position: Vec3) -> Mesh {
+    let cell = WATER_EXTENT / WATER_CELLS as f32;
+    let origin_x = (camera_position.x / cell).floor() * cell - WATER_EXTENT * 0.5;
+    let origin_z = (camera_position.z / cell).floor() * cell - WATER_EXTENT * 0.5;
+    let stride = WATER_CELLS + 1;
+
+    let mut vertices = Vec::with_capacity(stride * stride);
+    for row in 0..stride {
+        for column in 0..stride {
+            let x = origin_x + column as f32 * cell;
+            let z = origin_z + row as f32 * cell;
+            let mut vertex = Vertex::new(x, WATER_LEVEL, z, 0.0, 0.0, WHITE);
+            vertex.normal = Vec4::new(0.0, 1.0, 0.0, terrain.height(x, z));
+            vertices.push(vertex);
+        }
+    }
+
+    let mut indices = Vec::with_capacity(WATER_CELLS * WATER_CELLS * 6);
+    for row in 0..WATER_CELLS {
+        for column in 0..WATER_CELLS {
+            let a = (row * stride + column) as u16;
+            let b = a + 1;
+            let c = a + stride as u16;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    Mesh { vertices, indices, texture: None }
+}

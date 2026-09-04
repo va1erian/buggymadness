@@ -1,0 +1,21 @@
+[package]
+name = "buggymadness"
+version = "0.1.0"
+edition = "2021"
+description = "A 3D buggy racing game over procedurally generated hills."
+
+[dependencies]
+macroquad = "0.4.16"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+# Physics and terrain sampling are far too slow in an unoptimised debug build,
+# so give the hot dependencies (and our own math) real optimisation even in dev.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3

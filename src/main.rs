@@ -1,0 +1,626 @@
+//! Buggy Madness - a seeded, off-road flag rally.
+//!
+//! Drive a physically simulated buggy over procedurally generated hills and take
+//! the flags in order. The world comes entirely from a 64-bit seed, so a course
+//! can be shared, replayed and raced against your own best time.
+//!
+//! Module map:
+//!
+//! - [`noise`], [`terrain`] - the seeded heightfield everything else sits on.
+//! - [`vehicle`] - the rigid body, suspension and tyre model.
+//! - [`chunks`], [`render`], [`effects`], [`camera`] - turning that into a view.
+//! - [`course`], [`records`], [`hud`] - the race itself.
+
+mod camera;
+mod chunks;
+mod config;
+mod course;
+mod effects;
+mod gfx;
+mod hud;
+mod mesh;
+mod noise;
+mod records;
+mod render;
+mod shaders;
+mod terrain;
+mod vehicle;
+
+use macroquad::prelude::*;
+use macroquad::window::gl_set_drawcall_buffer_capacity;
+
+use camera::ChaseCamera;
+use chunks::ChunkCache;
+use config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
+use course::{Course, Progress};
+use effects::Dust;
+use hud::HudInfo;
+use noise::Rng;
+use records::Records;
+use terrain::Terrain;
+use vehicle::{Controls, Vehicle};
+
+/// Seconds of "3, 2, 1, GO" before the clock starts.
+const COUNTDOWN: f32 = 3.0;
+/// Longest frame the simulation will try to catch up with in one go.
+const MAX_FRAME_TIME: f32 = 0.1;
+
+/// Size of macroquad's geometry batch. Must exceed the largest single mesh the
+/// game draws, which is a terrain chunk.
+const MAX_BATCH_VERTICES: usize = 32_768;
+const MAX_BATCH_INDICES: usize = 65_536;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Title,
+    Racing,
+    Results,
+}
+
+struct Game {
+    screen: Screen,
+    seed: u64,
+    terrain: Terrain,
+    course: Course,
+    vehicle: Vehicle,
+    camera: ChaseCamera,
+    chunks: ChunkCache,
+    dust: Dust,
+    records: Records,
+    renderer: gfx::Renderer,
+
+    /// Race clock, running only once the countdown has finished.
+    clock: f32,
+    countdown: f32,
+    /// Time left on the countdown to physics catch-up.
+    accumulator: f32,
+    /// How long the buggy has been airborne, for the airtime readout.
+    airtime: f32,
+    paused: bool,
+
+    /// Banner text and its remaining lifetime.
+    message: Option<(String, f32)>,
+    /// Seed being typed on the title screen.
+    seed_input: String,
+
+    finish_time: f32,
+    new_record: bool,
+    /// Smoothed frame rate, for the readout.
+    fps: f32,
+    /// Whether the F1 diagnostic overlay is showing.
+    show_debug: bool,
+    /// Driver inputs from the most recent update, for that overlay.
+    last_controls: Controls,
+    /// Hands the controls to the autopilot. A development aid: it makes the
+    /// game playable without a keyboard, which is how the handling gets checked
+    /// on a machine that cannot drive it.
+    demo: bool,
+}
+
+impl Game {
+    fn new(seed: u64) -> Self {
+        let terrain = Terrain::new(seed);
+        let course = Course::generate(seed, &terrain);
+        let vehicle = Vehicle::new(course.start, course.start_heading);
+        let camera = ChaseCamera::new(&vehicle);
+        let mut chunks = ChunkCache::new(seed);
+        chunks.prime(&terrain, vehicle.pos);
+
+        Self {
+            screen: Screen::Title,
+            seed,
+            terrain,
+            course,
+            vehicle,
+            camera,
+            chunks,
+            dust: Dust::new(),
+            records: Records::load(),
+            renderer: gfx::Renderer::new(),
+            clock: 0.0,
+            countdown: COUNTDOWN,
+            accumulator: 0.0,
+            airtime: 0.0,
+            paused: false,
+            message: None,
+            seed_input: seed.to_string(),
+            finish_time: 0.0,
+            new_record: false,
+            fps: 60.0,
+            show_debug: false,
+            last_controls: Controls::default(),
+            demo: false,
+        }
+    }
+
+    /// Rebuilds the world for `seed` and puts the buggy on the start line.
+    fn start_race(&mut self, seed: u64) {
+        self.seed = seed;
+        self.terrain = Terrain::new(seed);
+        self.course = Course::generate(seed, &self.terrain);
+        self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
+        self.camera.snap(&self.vehicle);
+        self.chunks.prime(&self.terrain, self.vehicle.pos);
+        self.dust.clear();
+
+        self.screen = Screen::Racing;
+        self.clock = 0.0;
+        self.countdown = COUNTDOWN;
+        self.accumulator = 0.0;
+        self.airtime = 0.0;
+        self.paused = false;
+        self.message = None;
+        self.new_record = false;
+    }
+
+    fn banner(&mut self, text: impl Into<String>, seconds: f32) {
+        self.message = Some((text.into(), seconds));
+    }
+
+    // -----------------------------------------------------------------------
+    // Update
+    // -----------------------------------------------------------------------
+
+    fn update(&mut self, dt: f32) {
+        // Smoothed so the readout is legible rather than flickering.
+        if dt > 0.0 {
+            self.fps += (1.0 / dt - self.fps) * (1.0 - (-3.0 * dt).exp());
+        }
+        match self.screen {
+            Screen::Title => self.update_title(),
+            Screen::Racing => self.update_race(dt),
+            Screen::Results => self.update_results(),
+        }
+
+        // The camera and the dust keep living even when the race does not. Both
+        // carry state that decays over time - an impact shake, a puff fading
+        // out - and leaving them unadvanced on the menus freezes that decay
+        // mid-way, which is why a shake that started during the run was still
+        // rattling the results screen.
+        self.dust.age(dt);
+        self.camera.update(&self.vehicle, &self.terrain, dt);
+    }
+
+    fn update_title(&mut self) {
+        while let Some(character) = get_char_pressed() {
+            // A seed is a plain decimal number; 12 digits is far more variety
+            // than anyone will ever need and keeps it readable on screen.
+            if character.is_ascii_digit() && self.seed_input.len() < 12 {
+                self.seed_input.push(character);
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            self.seed_input.pop();
+        }
+        if is_key_pressed(KeyCode::Tab) {
+            self.seed_input = (Rng::from_clock().next_u64() % 1_000_000_000).to_string();
+        }
+        if is_key_pressed(KeyCode::Enter) {
+            let seed = self.seed_input.parse().unwrap_or(0);
+            self.seed_input = seed.to_string();
+            self.start_race(seed);
+        }
+    }
+
+    fn update_race(&mut self, dt: f32) {
+        if is_key_pressed(KeyCode::Escape) {
+            self.paused = !self.paused;
+        }
+        if self.paused {
+            if is_key_pressed(KeyCode::M) {
+                self.screen = Screen::Title;
+            }
+            if is_key_pressed(KeyCode::R) {
+                self.start_race(self.seed);
+            }
+            return;
+        }
+
+        if is_key_pressed(KeyCode::C) {
+            self.camera.mode = self.camera.mode.next();
+        }
+        if is_key_pressed(KeyCode::F1) {
+            self.show_debug = !self.show_debug;
+        }
+        if is_key_pressed(KeyCode::R) {
+            self.vehicle.reset(&self.terrain);
+            self.camera.snap(&self.vehicle);
+            self.banner("RESPAWN", 1.0);
+        }
+
+        // The countdown holds the controls until the clock starts, so every run
+        // on a seed begins from the same standing start.
+        let racing = self.countdown <= 0.0;
+        let controls = match (racing, self.demo) {
+            (false, _) => Controls::default(),
+            (true, true) => autopilot(&self.vehicle, &self.course),
+            (true, false) => read_controls(),
+        };
+        if !racing {
+            self.countdown -= dt;
+            if self.countdown <= 0.0 {
+                self.banner("GO!", 1.2);
+            }
+        } else {
+            self.clock += dt;
+        }
+
+        self.last_controls = controls;
+        self.step_physics(controls, dt);
+
+        self.airtime = if self.vehicle.airborne() { self.airtime + dt } else { 0.0 };
+        if self.vehicle.recovered {
+            self.camera.snap(&self.vehicle);
+        }
+
+        if racing {
+            match self.course.update(self.vehicle.pos, self.clock) {
+                Progress::FlagTaken => {
+                    let taken = self.course.next;
+                    self.banner(format!("FLAG {taken}"), 1.2);
+                }
+                Progress::Finished => self.finish(),
+                Progress::None => {}
+            }
+        }
+
+        self.dust.spawn(&self.vehicle, dt);
+        self.chunks.update(&self.terrain, self.camera.position());
+
+        if let Some((_, remaining)) = &mut self.message {
+            *remaining -= dt;
+            if *remaining <= 0.0 {
+                self.message = None;
+            }
+        }
+    }
+
+    /// Runs the simulation on its own fixed timestep, independent of the frame
+    /// rate. Leftover time is carried into the next frame rather than dropped.
+    fn step_physics(&mut self, controls: Controls, dt: f32) {
+        self.accumulator += dt;
+        let mut steps = 0;
+        let mut impact: f32 = 0.0;
+        while self.accumulator >= PHYSICS_DT && steps < MAX_PHYSICS_STEPS {
+            self.vehicle.step(&self.terrain, controls, PHYSICS_DT);
+            impact = impact.max(self.vehicle.last_impact);
+            self.accumulator -= PHYSICS_DT;
+            steps += 1;
+        }
+
+        // Only real hits shake the camera; scraping along the ground at walking
+        // pace should not.
+        if impact > 5.0 {
+            self.camera.add_shake(impact);
+        }
+        // If the frame was so long that the cap kicked in, drop the backlog:
+        // catching up over the following frames would only make things worse.
+        if steps == MAX_PHYSICS_STEPS {
+            self.accumulator = 0.0;
+        }
+    }
+
+    fn finish(&mut self) {
+        self.finish_time = self.clock;
+        self.new_record = self.records.submit(self.seed, self.clock);
+        self.screen = Screen::Results;
+    }
+
+    fn update_results(&mut self) {
+        if is_key_pressed(KeyCode::Enter) {
+            self.start_race(self.seed);
+        }
+        if is_key_pressed(KeyCode::Tab) {
+            self.start_race(Rng::from_clock().next_u64() % 1_000_000_000);
+            self.seed_input = self.seed.to_string();
+        }
+        if is_key_pressed(KeyCode::M) || is_key_pressed(KeyCode::Escape) {
+            self.seed_input = self.seed.to_string();
+            self.screen = Screen::Title;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Draw
+    // -----------------------------------------------------------------------
+
+    fn draw(&mut self) {
+        let camera3d = self.camera.camera3d();
+        let time = get_time() as f32;
+
+        // Pass one: the world from the sun, into the shadow map. Only the near
+        // chunks are drawn - the shadow volume does not reach any further, and
+        // the rest would be wasted work.
+        self.shadow_pass(&camera3d);
+
+        // Pass two: the world from the camera, into the offscreen scene target.
+        self.renderer.begin_scene(&camera3d);
+        self.draw_world(&camera3d, time);
+
+        // Pass three: resolve the offscreen scene onto the screen through the
+        // bloom and tone mapping chain, then the interface on top of that.
+        self.renderer.present(self.vehicle.speed() / config::TOP_SPEED);
+        self.draw_interface(&camera3d);
+    }
+
+    fn shadow_pass(&mut self, camera3d: &Camera3D) {
+        // Aim the shadow volume slightly ahead of the buggy, where the driver is
+        // looking, rather than centring it on the car.
+        let ahead = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
+        let focus = self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0;
+
+        let buggy = render::buggy_mesh(&self.vehicle);
+        let casters = self
+            .chunks
+            .meshes_near(focus, gfx::shadow_radius())
+            .chain(std::iter::once(&buggy));
+        self.renderer.shadow_pass(focus, casters);
+    }
+
+    fn draw_world(&mut self, camera3d: &Camera3D, time: f32) {
+        let eye = camera3d.position;
+
+        self.renderer.draw_sky(eye);
+
+        // Solid geometry, filling the depth buffer.
+        self.renderer.bind_world(eye, 0.15, 1.0);
+        for mesh in self.chunks.meshes() {
+            draw_mesh(mesh);
+        }
+        draw_mesh(&render::flags_mesh(&self.course, time));
+
+        // The buggy gets a stronger highlight than the landscape: it is the one
+        // painted, glossy thing in the scene.
+        self.renderer.bind_world(eye, 0.85, 0.10);
+        if self.camera.mode != camera::CameraMode::Cockpit {
+            draw_mesh(&render::buggy_mesh(&self.vehicle));
+        }
+
+        // Then everything see-through, drawn last so it blends over the world.
+        self.renderer.draw_water(&self.terrain, eye, time);
+
+        self.renderer.bind_world(eye, 0.0, 0.0);
+        if let Some(mesh) = render::beacon_mesh(&self.course, time) {
+            draw_mesh(&mesh);
+        }
+        // Dust billboards face the camera, so they need its basis vectors.
+        let forward = (camera3d.target - eye).normalize_or(Vec3::Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        if let Some(mesh) = self.dust.mesh(right, right.cross(forward)) {
+            draw_mesh(&mesh);
+        }
+
+        self.renderer.unbind();
+    }
+
+    fn draw_interface(&self, camera3d: &Camera3D) {
+        match self.screen {
+            Screen::Title => {
+                // Blink the caret twice a second while the seed is being typed.
+                let blink = (get_time() * 2.0) as i64 % 2 == 0;
+                hud::draw_title(&self.seed_input, self.records.best(self.parsed_seed()), blink);
+            }
+            Screen::Racing => self.draw_race_hud(camera3d),
+            Screen::Results => {
+                let splits: Vec<f32> = self.course.flags.iter().filter_map(|f| f.split).collect();
+                hud::draw_results(
+                    self.finish_time,
+                    self.records.best(self.seed),
+                    self.new_record,
+                    &splits,
+                );
+            }
+        }
+    }
+
+    fn draw_race_hud(&self, camera3d: &Camera3D) {
+        let info = HudInfo {
+            clock: self.clock,
+            speed_kmh: self.vehicle.speed() * 3.6,
+            flags_taken: self.course.next,
+            flags_total: self.course.flags.len(),
+            seed: self.seed,
+            best: self.records.best(self.seed),
+            target: self.course.target().map(|flag| flag.pos),
+            buggy: self.vehicle.pos,
+            camera: camera3d,
+            camera_label: self.camera.mode.label(),
+            fps: self.fps,
+            debug: self.show_debug.then(|| hud::DebugInfo {
+                throttle: self.last_controls.throttle,
+                steer: self.last_controls.steer,
+                boost: self.last_controls.boost,
+                handbrake: self.last_controls.handbrake,
+                grounded: self.vehicle.grounded_wheels(),
+                boost_charge: self.vehicle.boost,
+                position: self.vehicle.pos,
+            }),
+            message: self.countdown_message().or_else(|| self.message.clone()),
+            airtime: self.airtime,
+            boost: self.vehicle.boost,
+            boosting: self.vehicle.boosting,
+            paused: self.paused,
+        };
+        hud::draw_race_hud(&info);
+    }
+
+    /// The "3 / 2 / 1" banner, which takes priority over any other message.
+    fn countdown_message(&self) -> Option<(String, f32)> {
+        (self.countdown > 0.0).then(|| (format!("{}", self.countdown.ceil() as i32), 1.0))
+    }
+
+    fn parsed_seed(&self) -> u64 {
+        self.seed_input.parse().unwrap_or(0)
+    }
+}
+
+/// Drives the buggy towards the active flag.
+///
+/// Deliberately simple: aim at the flag, lift off when badly out of shape. It
+/// exists to exercise the simulation, not to set records.
+fn autopilot(vehicle: &Vehicle, course: &Course) -> Controls {
+    let Some(flag) = course.target() else { return Controls::default() };
+
+    let to_flag = Vec2::new(flag.pos.x - vehicle.pos.x, flag.pos.z - vehicle.pos.z);
+    let heading = vehicle.forward();
+    let facing = Vec2::new(heading.x, heading.z);
+
+    // Signed angle from where we are pointing to where we want to go, positive
+    // when the flag is off to the right.
+    let error = (facing.x * to_flag.y - facing.y * to_flag.x)
+        .atan2(facing.x * to_flag.x + facing.y * to_flag.y);
+    let steer = (error * 2.0).clamp(-1.0, 1.0);
+
+    // Back off the power when pointing well away from the flag, so the car can
+    // actually turn instead of understeering past it.
+    let throttle = if error.abs() > 1.2 && vehicle.speed() > 14.0 { -0.4 } else { 1.0 };
+
+    // Airborne, the steering axis becomes roll - so let go of it, or the
+    // autopilot barrel-rolls itself on every jump.
+    let airborne = vehicle.airborne();
+
+    // Boost on the straights: only when pointing more or less at the flag.
+    Controls {
+        throttle,
+        steer: if airborne { 0.0 } else { steer },
+        handbrake: false,
+        air_pitch: 0.0,
+        boost: !airborne && error.abs() < 0.4,
+    }
+}
+
+/// Maps the keyboard to normalised driver inputs.
+///
+/// Steering and pitch share the same keys: on the ground they steer and drive,
+/// in the air they roll and pitch the chassis.
+///
+/// Several keys are accepted per action because the backend reports layout
+/// keycodes, not physical positions. On AZERTY the key where QWERTY has `W` is
+/// labelled `Z`, and the one where QWERTY has `A` is `Q`, so a QWERTY-only
+/// mapping leaves a French keyboard unable to accelerate or turn left. Arrow
+/// keys work on every layout and are the reliable fallback.
+fn read_controls() -> Controls {
+    /// WASD, ZQSD (AZERTY), and the arrow keys.
+    const FORWARD: &[KeyCode] = &[KeyCode::W, KeyCode::Z, KeyCode::Up];
+    const BACKWARD: &[KeyCode] = &[KeyCode::S, KeyCode::Down];
+    const LEFT: &[KeyCode] = &[KeyCode::A, KeyCode::Q, KeyCode::Left];
+    const RIGHT: &[KeyCode] = &[KeyCode::D, KeyCode::Right];
+
+    let axis = |positive: &[KeyCode], negative: &[KeyCode]| {
+        let mut value = 0.0;
+        if positive.iter().any(|&key| is_key_down(key)) {
+            value += 1.0;
+        }
+        if negative.iter().any(|&key| is_key_down(key)) {
+            value -= 1.0;
+        }
+        value
+    };
+
+    let throttle = axis(FORWARD, BACKWARD);
+    Controls {
+        throttle,
+        steer: axis(RIGHT, LEFT),
+        handbrake: is_key_down(KeyCode::Space),
+        boost: is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift),
+        // Nose up on throttle, nose down on brake - the natural mapping when you
+        // are already holding the accelerator off a jump.
+        air_pitch: throttle,
+    }
+}
+
+/// Command line options.
+struct Options {
+    seed: Option<u64>,
+    /// Print a summary of the seed's world and exit without opening a window.
+    inspect: bool,
+    /// Skip the title screen and let the autopilot drive the course.
+    demo: bool,
+}
+
+fn parse_args() -> Options {
+    let mut options = Options { seed: None, inspect: false, demo: false };
+    let mut args = std::env::args().skip(1);
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--seed" => options.seed = args.next().and_then(|value| value.parse().ok()),
+            "--inspect" => options.inspect = true,
+            "--demo" => options.demo = true,
+            other => {
+                if let Some(value) = other.strip_prefix("--seed=") {
+                    options.seed = value.parse().ok();
+                }
+            }
+        }
+    }
+    options
+}
+
+/// Prints the layout of a seed's course, for checking a map without driving it.
+fn inspect(seed: u64) {
+    let terrain = Terrain::new(seed);
+    let course = Course::generate(seed, &terrain);
+
+    println!("seed {seed}");
+    println!(
+        "start ({:.1}, {:.1}) ground {:.1} m  slope {:.2}, water at {:.1} m",
+        course.start.x,
+        course.start.z,
+        terrain.height(course.start.x, course.start.z),
+        terrain.steepness(course.start.x, course.start.z),
+        config::WATER_LEVEL
+    );
+    for (index, flag) in course.flags.iter().enumerate() {
+        let previous = if index == 0 { course.start } else { course.flags[index - 1].pos };
+        let leg = Vec2::new(flag.pos.x - previous.x, flag.pos.z - previous.z).length();
+        println!(
+            "flag {:>2}  ({:>7.1}, {:>7.1})  height {:>6.1} m  slope {:.2}  leg {:>6.1} m",
+            index + 1,
+            flag.pos.x,
+            flag.pos.z,
+            flag.pos.y,
+            terrain.steepness(flag.pos.x, flag.pos.z),
+            leg
+        );
+    }
+}
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Buggy Madness".to_owned(),
+        window_width: 1280,
+        window_height: 720,
+        window_resizable: true,
+        ..Default::default()
+    }
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let options = parse_args();
+    let seed = options.seed.unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
+
+    if options.inspect {
+        inspect(seed);
+        return;
+    }
+
+    // macroquad batches geometry through a fixed buffer that defaults to 5000
+    // indices - well under the ~6000 a single terrain chunk needs, which
+    // silently truncates every chunk. Size it for the largest mesh we submit.
+    gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
+
+    let mut game = Game::new(seed);
+    if options.demo {
+        game.demo = true;
+        game.start_race(seed);
+    }
+
+    loop {
+        let dt = get_frame_time().min(MAX_FRAME_TIME);
+        game.update(dt);
+        game.draw();
+        next_frame().await;
+    }
+}

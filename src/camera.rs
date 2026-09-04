@@ -1,0 +1,192 @@
+//! Chase camera.
+//!
+//! The camera is a damped follower rather than a rigid boom: it lags behind on
+//! acceleration and swings out in corners, which is most of what sells the sense
+//! of speed. It stays levelled to world up even when the buggy is barrel
+//! rolling, because matching the roll of the car looks spectacular for two
+//! seconds and is unplayable for the rest of the run.
+
+use macroquad::camera::{Camera, Camera3D};
+use macroquad::math::{Vec3, Vec4Swizzles};
+
+use crate::terrain::Terrain;
+use crate::vehicle::Vehicle;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CameraMode {
+    Chase,
+    Far,
+    Cockpit,
+}
+
+impl CameraMode {
+    pub fn next(self) -> Self {
+        match self {
+            CameraMode::Chase => CameraMode::Far,
+            CameraMode::Far => CameraMode::Cockpit,
+            CameraMode::Cockpit => CameraMode::Chase,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CameraMode::Chase => "CHASE",
+            CameraMode::Far => "WIDE",
+            CameraMode::Cockpit => "COCKPIT",
+        }
+    }
+
+    /// Boom length and height above the car for the chase modes.
+    fn boom(self) -> (f32, f32) {
+        match self {
+            CameraMode::Chase => (8.5, 3.2),
+            CameraMode::Far => (14.0, 5.5),
+            CameraMode::Cockpit => (0.0, 0.0),
+        }
+    }
+}
+
+pub struct ChaseCamera {
+    pub mode: CameraMode,
+    position: Vec3,
+    look_at: Vec3,
+    /// Smoothed field of view, widened by speed.
+    fov: f32,
+    /// Remaining impact shake, in metres of peak displacement.
+    shake: f32,
+}
+
+impl ChaseCamera {
+    pub fn new(vehicle: &Vehicle) -> Self {
+        let mut camera = Self {
+            mode: CameraMode::Chase,
+            position: vehicle.pos,
+            look_at: vehicle.pos,
+            fov: BASE_FOV,
+            shake: 0.0,
+        };
+        camera.snap(vehicle);
+        camera
+    }
+
+    /// Jumps straight to the ideal pose, with no smoothing. Used on spawn and
+    /// after a reset so the camera does not fly across the map.
+    pub fn snap(&mut self, vehicle: &Vehicle) {
+        let (target_position, target_look) = self.ideal(vehicle);
+        self.position = target_position;
+        self.look_at = target_look;
+    }
+
+    /// Kicks the camera after a heavy landing or a crash. `impact` is the
+    /// closing speed of the hit, in m/s.
+    pub fn add_shake(&mut self, impact: f32) {
+        self.shake = (self.shake + impact * 0.02).min(0.7);
+    }
+
+    pub fn update(&mut self, vehicle: &Vehicle, terrain: &Terrain, dt: f32) {
+        let (target_position, target_look) = self.ideal(vehicle);
+
+        // Exponential smoothing, framerate independent. The look-at point chases
+        // harder than the camera body so the car stays centred while the boom
+        // itself lags and swings.
+        self.position = damp(self.position, target_position, 6.0, dt);
+        self.look_at = damp(self.look_at, target_look, 12.0, dt);
+
+        // Never let the ground clip through the lens.
+        let floor = terrain.height(self.position.x, self.position.z) + 1.2;
+        if self.position.y < floor {
+            self.position.y = floor;
+        }
+
+        let speed_factor = (vehicle.speed() / 45.0).clamp(0.0, 1.0);
+        self.fov = damp_scalar(self.fov, BASE_FOV + speed_factor * 0.20, 3.0, dt);
+        self.shake *= (-5.0 * dt).exp();
+    }
+
+    pub fn camera3d(&self) -> Camera3D {
+        Camera3D {
+            position: self.position + self.shake_offset(),
+            target: self.look_at,
+            up: Vec3::Y,
+            fovy: self.fov,
+            // A tight depth range: the sky dome sits close and the fog hides
+            // anything past the far plane, so there is no need to spend depth
+            // precision on distance.
+            z_near: 0.25,
+            z_far: 1400.0,
+            ..Default::default()
+        }
+    }
+
+    pub fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    /// A fast, incoherent wobble scaled by the current shake level. Three
+    /// mutually prime frequencies keep it from looking like a clean orbit.
+    fn shake_offset(&self) -> Vec3 {
+        if self.shake < 1e-3 {
+            return Vec3::ZERO;
+        }
+        let t = macroquad::time::get_time() as f32;
+        Vec3::new((t * 47.0).sin(), (t * 39.0).cos(), (t * 53.0).sin()) * self.shake
+    }
+
+    /// Where the camera would sit right now with no smoothing at all.
+    fn ideal(&self, vehicle: &Vehicle) -> (Vec3, Vec3) {
+        if self.mode == CameraMode::Cockpit {
+            // Rigidly attached, so the cockpit view rolls with the car.
+            let eye = vehicle.pos + vehicle.rot * Vec3::new(0.0, 0.75, -0.35);
+            return (eye, eye + vehicle.forward() * 10.0 + vehicle.up() * 0.5);
+        }
+
+        let (distance, height) = self.mode.boom();
+
+        // Aim the boom along the flattened heading, but blend towards the
+        // direction of travel at speed so the camera looks where the car is
+        // actually going during a slide.
+        let heading = flatten(vehicle.forward());
+        let travel = flatten(vehicle.vel);
+        let blend = (vehicle.speed() / 18.0).clamp(0.0, 1.0) * 0.45;
+        let boom_dir = heading.lerp(travel, blend).normalize_or(heading);
+
+        let position = vehicle.pos - boom_dir * distance + Vec3::Y * height;
+        // Look slightly ahead of the car, further ahead the faster it is going.
+        let look = vehicle.pos + Vec3::Y * 1.1 + boom_dir * (2.0 + vehicle.speed() * 0.12);
+        (position, look)
+    }
+}
+
+const BASE_FOV: f32 = 0.95;
+
+/// Drops the vertical component and renormalises, falling back to the forward
+/// axis for a vector with no horizontal component at all.
+fn flatten(v: Vec3) -> Vec3 {
+    let flat = Vec3::new(v.x, 0.0, v.z);
+    if flat.length_squared() > 1e-6 {
+        flat.normalize()
+    } else {
+        Vec3::NEG_Z
+    }
+}
+
+/// Framerate-independent exponential approach.
+fn damp(current: Vec3, target: Vec3, rate: f32, dt: f32) -> Vec3 {
+    current.lerp(target, 1.0 - (-rate * dt).exp())
+}
+
+fn damp_scalar(current: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    current + (target - current) * (1.0 - (-rate * dt).exp())
+}
+
+/// Projects a world point into normalised screen space, where `(0, 0)` is the
+/// top left of the window and `(1, 1)` the bottom right. Returns `None` for
+/// points behind the camera, which have no meaningful screen position.
+pub fn project(camera: &Camera3D, point: Vec3) -> Option<(f32, f32)> {
+    let clip = camera.matrix() * point.extend(1.0);
+    if clip.w <= 0.01 {
+        return None;
+    }
+    let ndc = clip.xyz() / clip.w;
+    Some(((ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5))
+}
