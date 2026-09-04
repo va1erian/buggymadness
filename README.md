@@ -34,6 +34,7 @@ keys work on any layout.
 | `R` | Respawn on the spot |
 | `C` | Cycle chase / wide / cockpit camera |
 | `F1` | Diagnostic overlay: live inputs, grounded wheels, position |
+| `F2` | Tuning panel — every physics value, editable while driving |
 | `Esc` | Pause |
 
 On the title screen, type digits to set a seed, `Tab` for a random one, `Enter`
@@ -83,7 +84,17 @@ axis is negative because that is what `look_at_rh` assumes: a camera looking
 along +Z puts world +X on the *left* of the screen, which mirrors the whole
 world and reverses every steering input.
 
-Tunables all live in [`src/config.rs`](src/config.rs).
+Every value that governs how the buggy feels is live-editable from the `F2`
+panel, with **Save** / **Reload** / **Defaults** buttons; saved sets go to
+`tuning.txt` beside the executable and are loaded on start. One line in the
+`tuning!` macro in [`src/tuning.rs`](src/tuning.rs) declares a field, its
+default, its slider range and its label, and generates the struct, the `Default`
+impl and the accessor that drives both the panel and the save file — so adding a
+knob is one line with no second list to update.
+
+[`src/config.rs`](src/config.rs) keeps only what *cannot* change mid-run: sizes
+baked into cached chunk meshes, the water level the course was laid out against,
+the chassis dimensions the model is built from, and the fixed timestep.
 
 ### Rendering
 
@@ -115,6 +126,7 @@ exactly what you see.
 | `chunks` | Streaming terrain meshes and scenery |
 | `gfx`, `shaders` | Materials, shadow pass, sky, water, post chain |
 | `mesh`, `render` | Model assembly for the buggy and flags |
+| `tuning` | Live physics values and the F2 panel |
 | `effects` | Wheel dust |
 | `camera` | Damped chase camera |
 | `course`, `records` | Flag layout, timing, personal bests |

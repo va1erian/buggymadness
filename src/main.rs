@@ -24,6 +24,7 @@ mod records;
 mod render;
 mod shaders;
 mod terrain;
+mod tuning;
 mod vehicle;
 
 use macroquad::prelude::*;
@@ -38,6 +39,7 @@ use hud::HudInfo;
 use noise::Rng;
 use records::Records;
 use terrain::Terrain;
+use tuning::Tuning;
 use vehicle::{Controls, Vehicle};
 
 /// Seconds of "3, 2, 1, GO" before the clock starts.
@@ -89,6 +91,9 @@ struct Game {
     fps: f32,
     /// Whether the F1 diagnostic overlay is showing.
     show_debug: bool,
+    /// Live physics values, and whether the F2 panel that edits them is open.
+    tuning: Tuning,
+    show_tuning: bool,
     /// Driver inputs from the most recent update, for that overlay.
     last_controls: Controls,
     /// Hands the controls to the autopilot. A development aid: it makes the
@@ -128,6 +133,8 @@ impl Game {
             new_record: false,
             fps: 60.0,
             show_debug: false,
+            tuning: Tuning::load(),
+            show_tuning: false,
             last_controls: Controls::default(),
             demo: false,
         }
@@ -222,6 +229,9 @@ impl Game {
         if is_key_pressed(KeyCode::F1) {
             self.show_debug = !self.show_debug;
         }
+        if is_key_pressed(KeyCode::F2) {
+            self.show_tuning = !self.show_tuning;
+        }
         if is_key_pressed(KeyCode::R) {
             self.vehicle.reset(&self.terrain);
             self.camera.snap(&self.vehicle);
@@ -282,7 +292,7 @@ impl Game {
         let mut steps = 0;
         let mut impact: f32 = 0.0;
         while self.accumulator >= PHYSICS_DT && steps < MAX_PHYSICS_STEPS {
-            self.vehicle.step(&self.terrain, controls, PHYSICS_DT);
+            self.vehicle.step(&self.terrain, &self.tuning, controls, PHYSICS_DT);
             impact = impact.max(self.vehicle.last_impact);
             self.accumulator -= PHYSICS_DT;
             steps += 1;
@@ -339,8 +349,14 @@ impl Game {
 
         // Pass three: resolve the offscreen scene onto the screen through the
         // bloom and tone mapping chain, then the interface on top of that.
-        self.renderer.present(self.vehicle.speed() / config::TOP_SPEED);
+        self.renderer.present(self.vehicle.speed() / self.tuning.top_speed);
         self.draw_interface(&camera3d);
+
+        // Declared last, but macroquad renders root_ui at the very end of the
+        // frame, so the panel lands on top of the world and the HUD alike.
+        if self.show_tuning {
+            tuning::draw_panel(&mut self.tuning);
+        }
     }
 
     fn shadow_pass(&mut self, camera3d: &Camera3D) {

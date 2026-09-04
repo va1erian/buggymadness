@@ -32,6 +32,7 @@ use macroquad::math::{Quat, Vec3};
 
 use crate::config::*;
 use crate::terrain::Terrain;
+use crate::tuning::Tuning;
 
 /// Where a wheel lives on the chassis and what it is allowed to do.
 #[derive(Clone, Copy)]
@@ -46,7 +47,7 @@ pub struct WheelSpec {
 #[derive(Clone, Copy)]
 pub struct Wheel {
     pub spec: WheelSpec,
-    /// Distance from mount to wheel centre, at most `SUSPENSION_REST`.
+    /// Distance from mount to wheel centre, at most `tuning.suspension_rest`.
     pub suspension_length: f32,
     /// How far the spring is compressed, in metres.
     pub compression: f32,
@@ -66,7 +67,7 @@ impl Wheel {
     fn new(spec: WheelSpec) -> Self {
         Self {
             spec,
-            suspension_length: SUSPENSION_REST,
+            suspension_length: Tuning::default().suspension_rest,
             compression: 0.0,
             grounded: false,
             contact_point: Vec3::ZERO,
@@ -106,8 +107,6 @@ pub struct Vehicle {
     pub wheels: [Wheel; 4],
     /// Smoothed steering rack angle, radians.
     pub steer_angle: f32,
-    /// Body-space diagonal inertia tensor.
-    inertia: Vec3,
     /// Seconds spent upside down or wedged, used to trigger a recovery.
     stuck_for: f32,
     /// Largest impact this step, in m/s. Read by the HUD and effects.
@@ -145,16 +144,6 @@ impl Vehicle {
             WheelSpec { mount: Vec3::new(track, mount_y, wheelbase), steered: false, driven: true },
         ];
 
-        // Solid-box inertia about each principal axis, then padded out because a
-        // real chassis carries its mass towards the corners.
-        let size = CHASSIS_HALF * 2.0;
-        let k = MASS / 12.0 * INERTIA_SCALE;
-        let inertia = Vec3::new(
-            k * (size.y * size.y + size.z * size.z),
-            k * (size.x * size.x + size.z * size.z),
-            k * (size.x * size.x + size.y * size.y),
-        );
-
         Self {
             pos,
             vel: Vec3::ZERO,
@@ -162,7 +151,6 @@ impl Vehicle {
             ang_vel: Vec3::ZERO,
             wheels: specs.map(Wheel::new),
             steer_angle: 0.0,
-            inertia,
             stuck_for: 0.0,
             last_impact: 0.0,
             recovered: false,
@@ -171,8 +159,24 @@ impl Vehicle {
             submerged_for: 0.0,
             boost: 1.0,
             boosting: false,
-            since_boost: BOOST_RECHARGE_DELAY,
+            since_boost: Tuning::default().boost_recharge_delay,
         }
+    }
+
+    /// Body-space diagonal inertia tensor.
+    ///
+    /// Derived rather than stored, so mass and inertia scale can be changed from
+    /// the tuning panel and take effect on the next step. Solid-box inertia
+    /// about each principal axis, padded out because a real chassis carries its
+    /// mass towards the corners.
+    fn inertia(tuning: &Tuning) -> Vec3 {
+        let size = CHASSIS_HALF * 2.0;
+        let k = tuning.mass / 12.0 * tuning.inertia_scale;
+        Vec3::new(
+            k * (size.y * size.y + size.z * size.z),
+            k * (size.x * size.x + size.z * size.z),
+            k * (size.x * size.x + size.y * size.y),
+        )
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -248,31 +252,31 @@ impl Vehicle {
         self.stuck_for = 0.0;
         self.submerged_for = 0.0;
         for wheel in &mut self.wheels {
-            wheel.suspension_length = SUSPENSION_REST;
+            wheel.suspension_length = Tuning::default().suspension_rest;
             wheel.compression = 0.0;
             wheel.grounded = false;
         }
     }
 
     /// Advances the simulation by one fixed step.
-    pub fn step(&mut self, terrain: &Terrain, controls: Controls, dt: f32) {
+    pub fn step(&mut self, terrain: &Terrain, tuning: &Tuning, controls: Controls, dt: f32) {
         self.recovered = false;
         self.last_impact = 0.0;
 
-        self.update_steering(controls, dt);
-        self.update_boost(controls, dt);
+        self.update_steering(tuning, controls, dt);
+        self.update_boost(tuning, controls, dt);
 
-        let mut force = Vec3::new(0.0, -GRAVITY * MASS, 0.0);
+        let mut force = Vec3::new(0.0, -tuning.gravity * tuning.mass, 0.0);
         let mut torque = Vec3::ZERO;
 
-        self.apply_suspension(terrain, dt, &mut force, &mut torque);
-        self.apply_anti_roll(&mut force, &mut torque);
-        self.apply_tyres(controls, dt, &mut force, &mut torque);
-        self.apply_body_collision(terrain, &mut force, &mut torque);
-        self.apply_drag(terrain, &mut force);
-        self.apply_air_control(terrain, controls, &mut torque);
+        self.apply_suspension(terrain, tuning, dt, &mut force, &mut torque);
+        self.apply_anti_roll(tuning, &mut force, &mut torque);
+        self.apply_tyres(tuning, controls, dt, &mut force, &mut torque);
+        self.apply_body_collision(terrain, tuning, &mut force, &mut torque);
+        self.apply_drag(terrain, tuning, &mut force);
+        self.apply_air_control(terrain, tuning, controls, &mut torque);
 
-        self.integrate(force, torque, dt);
+        self.integrate(tuning, force, torque, dt);
         self.update_wheel_spin(dt);
         self.remember_safe_spot(terrain);
         self.check_recovery(terrain, controls, dt);
@@ -282,15 +286,15 @@ impl Vehicle {
     // Steering
     // -----------------------------------------------------------------------
 
-    fn update_steering(&mut self, controls: Controls, dt: f32) {
+    fn update_steering(&mut self, tuning: &Tuning, controls: Controls, dt: f32) {
         // Lock is reduced with speed: full lock at 40 m/s would be an instant
         // spin, and it stops the car darting under small stick inputs.
-        let speed_factor = (self.speed() / TOP_SPEED).clamp(0.0, 1.0);
-        let max_steer = MAX_STEER * (1.0 - (1.0 - STEER_SPEED_FALLOFF) * speed_factor);
+        let speed_factor = (self.speed() / tuning.top_speed).clamp(0.0, 1.0);
+        let max_steer = tuning.max_steer * (1.0 - (1.0 - tuning.steer_speed_falloff) * speed_factor);
         let target = controls.steer.clamp(-1.0, 1.0) * max_steer;
 
         // The rack moves at a finite rate, which is what gives steering weight.
-        let delta = (target - self.steer_angle).clamp(-STEER_RATE * dt, STEER_RATE * dt);
+        let delta = (target - self.steer_angle).clamp(-tuning.steer_rate * dt, tuning.steer_rate * dt);
         self.steer_angle += delta;
     }
 
@@ -299,21 +303,21 @@ impl Vehicle {
     /// Boost only lights with wheels on the ground - it is traction, not a
     /// rocket - and the tank waits a moment before refilling so it cannot be
     /// tapped continuously.
-    fn update_boost(&mut self, controls: Controls, dt: f32) {
+    fn update_boost(&mut self, tuning: &Tuning, controls: Controls, dt: f32) {
         self.boosting = controls.boost
-            && self.boost > BOOST_MINIMUM
+            && self.boost > tuning.boost_minimum
             && controls.throttle > 0.0
             && !self.airborne();
 
         if self.boosting {
-            self.boost = (self.boost - BOOST_DRAIN * dt).max(0.0);
+            self.boost = (self.boost - tuning.boost_drain * dt).max(0.0);
             self.since_boost = 0.0;
             return;
         }
 
         self.since_boost += dt;
-        if self.since_boost >= BOOST_RECHARGE_DELAY {
-            self.boost = (self.boost + BOOST_RECHARGE * dt).min(1.0);
+        if self.since_boost >= tuning.boost_recharge_delay {
+            self.boost = (self.boost + tuning.boost_recharge * dt).min(1.0);
         }
     }
 
@@ -321,10 +325,10 @@ impl Vehicle {
     // Suspension
     // -----------------------------------------------------------------------
 
-    fn apply_suspension(&mut self, terrain: &Terrain, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_suspension(&mut self, terrain: &Terrain, tuning: &Tuning, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
         let up = self.up();
         let strut_dir = -up;
-        let max_reach = SUSPENSION_REST + WHEEL_RADIUS;
+        let max_reach = tuning.suspension_rest + WHEEL_RADIUS;
 
         for i in 0..self.wheels.len() {
             let mount = self.pos + self.rot * self.wheels[i].spec.mount;
@@ -336,7 +340,7 @@ impl Vehicle {
                 // rate so the wheel visibly droops rather than snapping out.
                 let wheel = &mut self.wheels[i];
                 wheel.suspension_length =
-                    (wheel.suspension_length + SUSPENSION_TRAVEL * 4.0 * dt).min(SUSPENSION_REST);
+                    (wheel.suspension_length + tuning.suspension_travel * 4.0 * dt).min(tuning.suspension_rest);
                 wheel.compression = 0.0;
                 wheel.grounded = false;
                 wheel.load = 0.0;
@@ -348,8 +352,8 @@ impl Vehicle {
             // The ray hits the ground; the wheel centre sits one radius short of
             // it, measured along the strut.
             let length = (distance - WHEEL_RADIUS)
-                .clamp(SUSPENSION_REST - SUSPENSION_TRAVEL, SUSPENSION_REST);
-            let compression = SUSPENSION_REST - length;
+                .clamp(tuning.suspension_rest - tuning.suspension_travel, tuning.suspension_rest);
+            let compression = tuning.suspension_rest - length;
             let contact_point = mount + strut_dir * distance;
 
             let wheel = &mut self.wheels[i];
@@ -362,16 +366,16 @@ impl Vehicle {
 
             // Spring, with a progressive bump stop over the last stretch of
             // travel so bottoming out is firm instead of a hard stop.
-            let mut magnitude = SUSPENSION_STIFFNESS * compression;
-            let bump_stop_start = SUSPENSION_TRAVEL * 0.85;
+            let mut magnitude = tuning.suspension_stiffness * compression;
+            let bump_stop_start = tuning.suspension_travel * 0.85;
             if compression > bump_stop_start {
-                magnitude += BUMP_STOP_STIFFNESS * (compression - bump_stop_start);
+                magnitude += tuning.bump_stop_stiffness * (compression - bump_stop_start);
             }
 
             // Damper. The rate of compression comes from the strut length
             // change, which already folds in both body motion and terrain shape.
             let velocity = (previous_length - length) / dt;
-            let damping = if velocity > 0.0 { SUSPENSION_DAMP_BUMP } else { SUSPENSION_DAMP_REBOUND };
+            let damping = if velocity > 0.0 { tuning.suspension_damp_bump } else { tuning.suspension_damp_rebound };
             let magnitude = (magnitude + damping * velocity).max(0.0);
 
             // Push along the ground normal rather than the strut axis, scaled by
@@ -390,13 +394,13 @@ impl Vehicle {
 
     /// Couples the wheels on each axle so the body resists rolling. Without it
     /// a soft, bouncy spring rate makes the buggy flop over in corners.
-    fn apply_anti_roll(&mut self, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_anti_roll(&mut self, tuning: &Tuning, force: &mut Vec3, torque: &mut Vec3) {
         for (left, right) in [(0usize, 1usize), (2, 3)] {
             let difference = self.wheels[left].compression - self.wheels[right].compression;
             if difference.abs() < 1e-4 {
                 continue;
             }
-            let magnitude = difference * ANTI_ROLL;
+            let magnitude = difference * tuning.anti_roll;
             let up = self.up();
 
             for (index, sign) in [(left, -1.0f32), (right, 1.0f32)] {
@@ -415,7 +419,7 @@ impl Vehicle {
     // Tyres
     // -----------------------------------------------------------------------
 
-    fn apply_tyres(&mut self, controls: Controls, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_tyres(&mut self, tuning: &Tuning, controls: Controls, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
         let forward_speed = self.forward_speed();
 
         // Throttle above zero drives; below zero it brakes until stopped, then
@@ -451,7 +455,7 @@ impl Vehicle {
             let v_lateral = contact_velocity.dot(right);
 
             // Effective mass this tyre is holding up, straight from its load.
-            let share = (wheel.load / GRAVITY).max(1.0);
+            let share = (wheel.load / tuning.gravity).max(1.0);
 
             // --- Longitudinal ---------------------------------------------
             let drive = if !wheel.spec.driven {
@@ -461,14 +465,14 @@ impl Vehicle {
                 // running out of revs. Boost raises both the force and the speed
                 // that force is available up to.
                 let (force, ceiling) = if self.boosting {
-                    (ENGINE_FORCE * BOOST_FORCE_SCALE, TOP_SPEED * BOOST_SPEED_SCALE)
+                    (tuning.engine_force * tuning.boost_force_scale, tuning.top_speed * tuning.boost_speed_scale)
                 } else {
-                    (ENGINE_FORCE, TOP_SPEED)
+                    (tuning.engine_force, tuning.top_speed)
                 };
                 let headroom = (1.0 - (v_forward / ceiling).clamp(0.0, 1.0)).powf(1.3);
                 throttle * force * headroom
             } else {
-                throttle.abs() * -REVERSE_FORCE
+                throttle.abs() * -tuning.reverse_force
             };
 
             // Braking and rolling resistance are modelled as a retarding force
@@ -476,9 +480,9 @@ impl Vehicle {
             // so brakes never push the car backwards.
             let handbrake_here = controls.handbrake && !wheel.spec.steered;
             let brake_capacity = if handbrake_here {
-                BRAKE_FORCE
+                tuning.brake_force
             } else {
-                brake * BRAKE_FORCE + ROLLING_RESISTANCE
+                brake * tuning.brake_force + tuning.rolling_resistance
             };
             let stopping = (-v_forward * share / dt).clamp(-brake_capacity, brake_capacity);
             let mut f_long = drive + stopping;
@@ -486,12 +490,12 @@ impl Vehicle {
             // --- Lateral ---------------------------------------------------
             // The force that would cancel sideways velocity outright, softened
             // so the tyre yields progressively instead of snapping.
-            let mut f_lat = -v_lateral * share / dt * LATERAL_STIFFNESS;
+            let mut f_lat = -v_lateral * share / dt * tuning.lateral_stiffness;
 
             // --- Friction circle -------------------------------------------
-            let mut mu = TYRE_GRIP;
+            let mut mu = tuning.tyre_grip;
             if wheel.in_water {
-                mu *= WATER_GRIP_SCALE;
+                mu *= tuning.water_grip_scale;
             }
             if handbrake_here {
                 // Locked rears break traction sideways: that is the drift.
@@ -522,7 +526,7 @@ impl Vehicle {
     /// Penalty forces at the chassis corners. This is what stops the body from
     /// sinking into a hillside when the suspension has run out of travel, and
     /// what makes a nose-first landing dig in and scrub off speed.
-    fn apply_body_collision(&mut self, terrain: &Terrain, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_body_collision(&mut self, terrain: &Terrain, tuning: &Tuning, force: &mut Vec3, torque: &mut Vec3) {
         let h = CHASSIS_HALF;
         let corners = [
             Vec3::new(-h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, -h.z),
@@ -546,14 +550,14 @@ impl Vehicle {
             self.last_impact = self.last_impact.max(-approach);
 
             // Spring out of the ground, damping only while still moving in.
-            let mut magnitude = BODY_COLLISION_STIFFNESS * penetration;
+            let mut magnitude = tuning.body_collision_stiffness * penetration;
             if approach < 0.0 {
-                magnitude += BODY_COLLISION_DAMPING * -approach;
+                magnitude += tuning.body_collision_damping * -approach;
             }
 
             // Scrape: friction against the sliding part of the contact velocity.
             let tangential = contact_velocity - normal * approach;
-            let scrape = -tangential.normalize_or_zero() * (magnitude * BODY_COLLISION_FRICTION);
+            let scrape = -tangential.normalize_or_zero() * (magnitude * tuning.body_collision_friction);
 
             let total = normal * magnitude + scrape;
             *force += total;
@@ -567,10 +571,10 @@ impl Vehicle {
         }
     }
 
-    fn apply_drag(&mut self, terrain: &Terrain, force: &mut Vec3) {
+    fn apply_drag(&mut self, terrain: &Terrain, tuning: &Tuning, force: &mut Vec3) {
         let speed = self.vel.length();
         if speed > 1e-3 {
-            *force -= self.vel * (speed * DRAG);
+            *force -= self.vel * (speed * tuning.drag);
         }
 
         // How deep the hull is: 0 as it touches the surface, 1 once it is a full
@@ -588,9 +592,9 @@ impl Vehicle {
         // Buoyancy exceeds the weight at full submersion, so the buggy bobs back
         // up and floats rather than settling on the bottom, and the drag makes
         // water expensive in time without making it a trap.
-        *force += Vec3::Y * (MASS * GRAVITY * WATER_BUOYANCY * self.submersion);
-        *force -= Vec3::Y * (self.vel.y * WATER_HEAVE_DAMPING * self.submersion);
-        *force -= self.vel * ((speed * WATER_DRAG_QUADRATIC + WATER_DRAG_LINEAR) * self.submersion);
+        *force += Vec3::Y * (tuning.mass * tuning.gravity * tuning.water_buoyancy * self.submersion);
+        *force -= Vec3::Y * (self.vel.y * tuning.water_heave_damping * self.submersion);
+        *force -= self.vel * ((speed * tuning.water_drag_quadratic + tuning.water_drag_linear) * self.submersion);
     }
 
     /// Mid-air attitude control, the Motocross Madness trick: with no wheels on
@@ -599,7 +603,7 @@ impl Vehicle {
     /// Three things happen here, in increasing order of how much they help:
     /// direct torque from the sticks, passive self-righting towards level, and a
     /// landing assist that aims the chassis at the slope it is about to hit.
-    fn apply_air_control(&mut self, terrain: &Terrain, controls: Controls, torque: &mut Vec3) {
+    fn apply_air_control(&mut self, terrain: &Terrain, tuning: &Tuning, controls: Controls, torque: &mut Vec3) {
         // The assist runs with a single wheel down as well as with none: a car
         // that has caught one corner on landing is exactly the case that needs
         // straightening out, and refusing to help there is what turns a heavy
@@ -607,7 +611,7 @@ impl Vehicle {
         if self.grounded_wheels() > 1 {
             return;
         }
-        let scale = self.inertia;
+        let scale = Self::inertia(tuning);
 
         // Direct stick torque only once the car is properly off the ground, so
         // it cannot be used to lever against a wheel that still has grip.
@@ -617,9 +621,9 @@ impl Vehicle {
             // Signs follow from -Z forward: nose up is a positive rotation about
             // the right axis, banking right is positive about the forward axis,
             // and yawing right is negative about up.
-            *torque += self.right() * (controls.air_pitch * AIR_PITCH_CONTROL * scale.x);
-            *torque += self.forward() * (controls.steer * AIR_ROLL_CONTROL * scale.z);
-            *torque += self.up() * (-controls.steer * AIR_YAW_CONTROL * scale.y);
+            *torque += self.right() * (controls.air_pitch * tuning.air_pitch * scale.x);
+            *torque += self.forward() * (controls.steer * tuning.air_roll * scale.z);
+            *torque += self.up() * (-controls.steer * tuning.air_yaw * scale.y);
             steering = controls.air_pitch.abs().max(controls.steer.abs());
         }
 
@@ -627,22 +631,22 @@ impl Vehicle {
             // Damp harder while the driver is on the controls, so an input
             // produces a rotation that stops when they let go rather than a
             // spin that keeps winding up.
-            self.ang_vel *= 1.0 - (AIR_INPUT_DAMPING * steering * PHYSICS_DT).min(0.5);
+            self.ang_vel *= 1.0 - (tuning.air_input_damping * steering * PHYSICS_DT).min(0.5);
         }
 
         // What the chassis should be lined up with: level, or - once the ground
         // is close - the slope about to be landed on.
         let height = self.pos.y - terrain.height(self.pos.x, self.pos.z);
-        let closing = height < LANDING_ASSIST_HEIGHT && self.vel.y < 0.0;
+        let closing = height < tuning.landing_assist_height && self.vel.y < 0.0;
         let (target_up, strength) = if closing {
-            let proximity = 1.0 - (height / LANDING_ASSIST_HEIGHT).clamp(0.0, 1.0);
-            (terrain.normal(self.pos.x, self.pos.z), LANDING_ASSIST * proximity)
+            let proximity = 1.0 - (height / tuning.landing_assist_height).clamp(0.0, 1.0);
+            (terrain.normal(self.pos.x, self.pos.z), tuning.landing_assist * proximity)
         } else {
-            (Vec3::Y, AIR_SELF_RIGHT)
+            (Vec3::Y, tuning.air_self_right)
         };
 
         // Assist, do not fight: back right off while the driver is steering.
-        let authority = if steering > 0.05 { AIR_SELF_RIGHT_WITH_INPUT } else { 1.0 };
+        let authority = if steering > 0.05 { tuning.air_self_right_with_input } else { 1.0 };
 
         // The cross product of current and target up is an axis-angle rotation
         // straight to the target, which is exactly the torque wanted.
@@ -662,19 +666,19 @@ impl Vehicle {
     // Integration
     // -----------------------------------------------------------------------
 
-    fn integrate(&mut self, force: Vec3, torque: Vec3, dt: f32) {
+    fn integrate(&mut self, tuning: &Tuning, force: Vec3, torque: Vec3, dt: f32) {
         // Linear: semi-implicit Euler.
-        self.vel += force / MASS * dt;
+        self.vel += force / tuning.mass * dt;
         self.pos += self.vel * dt;
 
         // Angular: rotate the torque into body space where the inertia tensor is
         // diagonal, divide, and rotate the result back out. The gyroscopic term
         // is dropped - it is negligible for a car and costs stability.
         let body_torque = self.rot.inverse() * torque;
-        let body_alpha = body_torque / self.inertia;
+        let body_alpha = body_torque / Self::inertia(tuning);
         self.ang_vel += self.rot * body_alpha * dt;
 
-        let damping = if self.airborne() { ANGULAR_DAMPING_AIR } else { ANGULAR_DAMPING_GROUND };
+        let damping = if self.airborne() { tuning.angular_damping_air } else { tuning.angular_damping_ground };
         self.ang_vel *= (-damping * dt).exp();
 
         // Quaternion derivative: dq/dt = 1/2 * omega * q.
@@ -837,8 +841,9 @@ mod tests {
 
     /// Simulates `seconds` of real time at the fixed physics rate.
     fn run(vehicle: &mut Vehicle, terrain: &Terrain, controls: Controls, seconds: f32) {
+        let tuning = Tuning::default();
         for _ in 0..(seconds / PHYSICS_DT) as u32 {
-            vehicle.step(terrain, controls, PHYSICS_DT);
+            vehicle.step(terrain, &tuning, controls, PHYSICS_DT);
         }
     }
 
