@@ -14,7 +14,7 @@ use macroquad::camera::{Camera, Camera3D, Projection};
 use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
-use crate::config::{FOG_FAR, FOG_NEAR, WATER_LEVEL};
+use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
 
 /// Resolution of the shadow map, in texels per side.
@@ -96,24 +96,67 @@ pub fn shadow_radius() -> f32 {
 // Scene lighting
 // ---------------------------------------------------------------------------
 
-/// Direction *towards* the sun, at roughly 34 degrees elevation.
+/// Direction *towards* the sun, from its elevation and azimuth in degrees.
 ///
-/// Low enough to throw long shadows and rake across the hills, which is what
-/// makes the terrain read as three dimensional, but not so low that half the
-/// map falls into shade.
-pub fn sun_direction() -> Vec3 {
-    Vec3::new(0.55, 0.42, 0.28).normalize()
+/// Elevation is measured up from the horizon and azimuth around it from +Z, so
+/// this is an ordinary horizontal-coordinate sky position: the same pair of
+/// numbers an ephemeris would give for a real sun. Both are tunable from the
+/// panel, which is what lets the sky be dialled from a low, raking evening
+/// light to a high midday one without a rebuild.
+pub fn sun_direction(elevation_deg: f32, azimuth_deg: f32) -> Vec3 {
+    let elevation = elevation_deg.to_radians();
+    let azimuth = azimuth_deg.to_radians();
+    let horizontal = elevation.cos();
+    Vec3::new(horizontal * azimuth.sin(), elevation.sin(), horizontal * azimuth.cos())
 }
 
-pub const SUN_COLOR: Vec3 = Vec3::new(1.62, 1.44, 1.12);
-pub const SKY_AMBIENT: Vec3 = Vec3::new(0.26, 0.36, 0.54);
-pub const GROUND_AMBIENT: Vec3 = Vec3::new(0.15, 0.13, 0.10);
-pub const ZENITH: Vec3 = Vec3::new(0.16, 0.38, 0.92);
-/// Horizon haze. The fog fades to this, so distant land dissolves into the sky.
-pub const HAZE: Vec3 = Vec3::new(0.66, 0.78, 0.94);
+/// The high-noon palette: what the sky, ambient light and sun disc look like
+/// with the sun well clear of the horizon.
+const SUN_COLOR: Vec3 = Vec3::new(1.62, 1.44, 1.12);
+const SKY_AMBIENT: Vec3 = Vec3::new(0.26, 0.36, 0.54);
+const GROUND_AMBIENT: Vec3 = Vec3::new(0.15, 0.13, 0.10);
+const ZENITH: Vec3 = Vec3::new(0.16, 0.38, 0.92);
+const HAZE: Vec3 = Vec3::new(0.66, 0.78, 0.94);
+
+/// The low-sun palette: what the same points look like with the sun sitting
+/// just above the horizon, the way real skies redden as the light rakes
+/// through more atmosphere.
+const SUN_COLOR_LOW: Vec3 = Vec3::new(2.10, 1.05, 0.55);
+const SKY_AMBIENT_LOW: Vec3 = Vec3::new(0.30, 0.24, 0.30);
+const GROUND_AMBIENT_LOW: Vec3 = Vec3::new(0.17, 0.11, 0.09);
+const ZENITH_LOW: Vec3 = Vec3::new(0.20, 0.20, 0.40);
+const HAZE_LOW: Vec3 = Vec3::new(0.95, 0.58, 0.40);
 
 pub const SHALLOW_WATER: Vec3 = Vec3::new(0.16, 0.42, 0.44);
 pub const DEEP_WATER: Vec3 = Vec3::new(0.03, 0.11, 0.20);
+
+/// Sky, ambient and sun colours for one frame, derived from the sun's
+/// elevation so a low sun reddens the whole scene rather than just itself.
+pub struct SkyPalette {
+    pub sun_color: Vec3,
+    pub sky_ambient: Vec3,
+    pub ground_ambient: Vec3,
+    pub zenith: Vec3,
+    pub haze: Vec3,
+}
+
+/// Blends between the low-sun and high-noon palettes over this elevation
+/// range, in degrees. Below it the sky is fully the sunset palette; above it,
+/// fully the midday one.
+const PALETTE_LOW_DEG: f32 = 8.0;
+const PALETTE_HIGH_DEG: f32 = 42.0;
+
+pub fn sky_palette(elevation_deg: f32) -> SkyPalette {
+    let t = ((elevation_deg - PALETTE_LOW_DEG) / (PALETTE_HIGH_DEG - PALETTE_LOW_DEG)).clamp(0.0, 1.0);
+    let t = t * t * (3.0 - 2.0 * t);
+    SkyPalette {
+        sun_color: SUN_COLOR_LOW.lerp(SUN_COLOR, t),
+        sky_ambient: SKY_AMBIENT_LOW.lerp(SKY_AMBIENT, t),
+        ground_ambient: GROUND_AMBIENT_LOW.lerp(GROUND_AMBIENT, t),
+        zenith: ZENITH_LOW.lerp(ZENITH, t),
+        haze: HAZE_LOW.lerp(HAZE, t),
+    }
+}
 
 fn to_color(v: Vec3) -> Color {
     Color::new(v.x, v.y, v.z, 1.0)
@@ -295,8 +338,7 @@ impl Renderer {
     /// resolution lands where the driver is looking. It is snapped to whole
     /// texels first: without that, moving the camera slides the sample grid
     /// under every static shadow and the edges crawl.
-    pub fn shadow_pass<'a>(&mut self, focus: Vec3, casters: impl Iterator<Item = &'a Mesh>) {
-        let sun = sun_direction();
+    pub fn shadow_pass<'a>(&mut self, focus: Vec3, casters: impl Iterator<Item = &'a Mesh>, sun: Vec3) {
         let texel = 2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32;
         let centre = Vec3::new(
             (focus.x / texel).floor() * texel,
@@ -352,7 +394,7 @@ impl Renderer {
     /// Everything drawn between this and [`Renderer::end_reflection`] must go
     /// through [`Renderer::bind_world`] or [`Renderer::draw_sky`], which are
     /// what apply the clip plane that keeps the lake bed out of the sky.
-    pub fn begin_reflection(&mut self, camera: &Camera3D) -> Option<Vec3> {
+    pub fn begin_reflection(&mut self, camera: &Camera3D, sky: &SkyPalette) -> Option<Vec3> {
         // Nothing samples the buffer without the water material, so do not fill
         // it. Losing that shader is already a fallback path; this keeps it from
         // also being the most expensive one.
@@ -369,7 +411,7 @@ impl Renderer {
         // Haze, not black: the water samples this buffer through a distorted
         // lookup, so the pixels it reaches for past the edge of the geometry
         // should read as distance rather than as a hole.
-        clear_background(to_color(HAZE));
+        clear_background(to_color(sky.haze));
         self.clip_height = WATER_LEVEL - REFLECTION_CLIP_BIAS;
 
         // The geometry is drawn unmoved and the mirror lives in the matrix, but
@@ -395,9 +437,9 @@ impl Renderer {
 
     /// Draws the sky. Must come first: the sky material has no depth test, so it
     /// fills the frame and everything after it draws on top.
-    pub fn draw_sky(&mut self, camera_position: Vec3) {
+    pub fn draw_sky(&mut self, camera_position: Vec3, sun: Vec3, palette: &SkyPalette) {
         let Some(sky) = &self.sky else {
-            clear_background(to_color(HAZE));
+            clear_background(to_color(palette.haze));
             return;
         };
 
@@ -406,10 +448,10 @@ impl Renderer {
         for (vertex, direction) in self.sky_dome.vertices.iter_mut().zip(&self.dome_directions) {
             vertex.position = camera_position + *direction * SKY_DOME_RADIUS;
         }
-        sky.set_uniform("sun_direction", sun_direction());
-        sky.set_uniform("sun_color", SUN_COLOR);
-        sky.set_uniform("zenith_color", ZENITH);
-        sky.set_uniform("fog_color", HAZE.extend(1.0));
+        sky.set_uniform("sun_direction", sun);
+        sky.set_uniform("sun_color", palette.sun_color);
+        sky.set_uniform("zenith_color", palette.zenith);
+        sky.set_uniform("fog_color", palette.haze.extend(1.0));
         sky.set_uniform("camera_position", camera_position);
         gl_use_material(sky);
         draw_mesh(&self.sky_dome);
@@ -422,16 +464,24 @@ impl Renderer {
     /// procedural surface noise is applied, both varying by what is being drawn:
     /// the ground wants grain and a matte finish, the buggy wants gloss and
     /// clean paint.
-    pub fn bind_world(&self, camera_position: Vec3, specular: f32, detail: f32) {
+    pub fn bind_world(
+        &self,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+    ) {
         let Some(world) = &self.world else { return };
         world.set_uniform("light_matrix", self.light_matrix);
-        world.set_uniform("sun_direction", sun_direction());
-        world.set_uniform("sun_color", SUN_COLOR);
-        world.set_uniform("sky_ambient", SKY_AMBIENT);
-        world.set_uniform("ground_ambient", GROUND_AMBIENT);
+        world.set_uniform("sun_direction", sun);
+        world.set_uniform("sun_color", palette.sun_color);
+        world.set_uniform("sky_ambient", palette.sky_ambient);
+        world.set_uniform("ground_ambient", palette.ground_ambient);
         world.set_uniform("camera_position", camera_position);
-        world.set_uniform("fog_color", HAZE.extend(1.0));
-        world.set_uniform("fog_range", Vec2::new(FOG_NEAR, FOG_FAR));
+        world.set_uniform("fog_color", palette.haze.extend(1.0));
+        world.set_uniform("fog_range", fog_range);
         world.set_uniform("shadow_texel", Vec2::splat(1.0 / SHADOW_RESOLUTION as f32));
         world.set_uniform("specular_strength", specular);
         world.set_uniform("detail_strength", detail);
@@ -453,17 +503,25 @@ impl Renderer {
     /// The camera is needed whole, not just its position: the shader projects
     /// bent reflection rays back onto the reflection buffer, which means it
     /// needs the matrix that buffer was rendered with.
-    pub fn draw_water(&mut self, terrain: &Terrain, camera: &Camera3D, time: f32) {
+    pub fn draw_water(
+        &mut self,
+        terrain: &Terrain,
+        camera: &Camera3D,
+        time: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+    ) {
         self.build_water_mesh(terrain, camera.position);
         let (Some(water), Some(mesh)) = (&self.water, &self.water_mesh) else { return };
         let camera_position = camera.position;
 
         water.set_uniform("time", time);
-        water.set_uniform("sun_direction", sun_direction());
-        water.set_uniform("sun_color", SUN_COLOR);
-        water.set_uniform("zenith_color", ZENITH);
-        water.set_uniform("fog_color", HAZE.extend(1.0));
-        water.set_uniform("fog_range", Vec2::new(FOG_NEAR, FOG_FAR));
+        water.set_uniform("sun_direction", sun);
+        water.set_uniform("sun_color", palette.sun_color);
+        water.set_uniform("zenith_color", palette.zenith);
+        water.set_uniform("fog_color", palette.haze.extend(1.0));
+        water.set_uniform("fog_range", fog_range);
         water.set_uniform("camera_position", camera_position);
         water.set_uniform("shallow_color", SHALLOW_WATER);
         water.set_uniform("deep_color", DEEP_WATER);

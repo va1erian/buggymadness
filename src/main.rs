@@ -29,6 +29,7 @@ mod tuning;
 mod vehicle;
 
 use macroquad::prelude::*;
+use macroquad::text::Font;
 use macroquad::window::gl_set_drawcall_buffer_capacity;
 
 use camera::ChaseCamera;
@@ -105,6 +106,11 @@ struct Game {
     /// Autopilot buggies that lap the course alongside the player, each a
     /// different random colour. Count is set live from the tuning panel.
     cpu_drivers: Vec<CpuDriver>,
+    /// The display font, loaded from whatever the host system has that looks
+    /// less like a placeholder than macroquad's built-in one. `None` falls
+    /// back to that built-in font, so a machine with none of the candidates
+    /// installed still gets a working HUD.
+    font: Option<Font>,
 }
 
 /// One CPU-driven buggy: the autopilot aims it at the flag the player is
@@ -116,13 +122,15 @@ struct CpuDriver {
 }
 
 impl Game {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, font: Option<Font>) -> Self {
         let terrain = Terrain::new(seed);
         let course = Course::generate(seed, &terrain);
         let vehicle = Vehicle::new(course.start, course.start_heading);
         let camera = ChaseCamera::new(&vehicle);
-        let mut chunks = ChunkCache::new(seed);
-        chunks.prime(&terrain, vehicle.pos);
+        let tuning = Tuning::load();
+        let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+        let mut chunks = ChunkCache::new(seed, sun);
+        chunks.prime(&terrain, vehicle.pos, sun);
 
         Self {
             screen: Screen::Title,
@@ -146,11 +154,12 @@ impl Game {
             new_record: false,
             fps: 60.0,
             show_debug: false,
-            tuning: Tuning::load(),
+            tuning,
             show_tuning: false,
             last_controls: Controls::default(),
             demo: false,
             cpu_drivers: Vec::new(),
+            font,
         }
     }
 
@@ -161,7 +170,7 @@ impl Game {
         self.course = Course::generate(seed, &self.terrain);
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
-        self.chunks.prime(&self.terrain, self.vehicle.pos);
+        self.chunks.prime(&self.terrain, self.vehicle.pos, self.sun());
         self.dust.clear();
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
@@ -206,6 +215,23 @@ impl Game {
 
     fn banner(&mut self, text: impl Into<String>, seconds: f32) {
         self.message = Some((text.into(), seconds));
+    }
+
+    /// Direction towards the sun, from the tuning panel's elevation and
+    /// azimuth sliders.
+    fn sun(&self) -> Vec3 {
+        gfx::sun_direction(self.tuning.sun_elevation, self.tuning.sun_azimuth)
+    }
+
+    /// Sky, ambient and sun colours for the current sun position.
+    fn sky(&self) -> gfx::SkyPalette {
+        gfx::sky_palette(self.tuning.sun_elevation)
+    }
+
+    /// Distances the fog starts creeping in and finishes hiding the world, in
+    /// metres, from the tuning panel.
+    fn fog_range(&self) -> Vec2 {
+        Vec2::new(self.tuning.fog_near, self.tuning.fog_far)
     }
 
     // -----------------------------------------------------------------------
@@ -321,7 +347,7 @@ impl Game {
         }
 
         self.dust.spawn(&self.vehicle, dt);
-        self.chunks.update(&self.terrain, self.camera.position());
+        self.chunks.update(&self.terrain, self.camera.position(), self.sun());
 
         if let Some((_, remaining)) = &mut self.message {
             *remaining -= dt;
@@ -394,23 +420,26 @@ impl Game {
     fn draw(&mut self) {
         let camera3d = self.camera.camera3d();
         let time = get_time() as f32;
+        let sun = self.sun();
+        let sky = self.sky();
 
         // Pass one: the world from the sun, into the shadow map. Only the near
         // chunks are drawn - the shadow volume does not reach any further, and
         // the rest would be wasted work.
-        self.shadow_pass(&camera3d);
+        self.shadow_pass(&camera3d, sun);
 
         // Pass two: the world from the camera mirrored in the lake surface, into
         // the reflection buffer the water shader samples.
-        self.reflection_pass(&camera3d, time);
+        self.reflection_pass(&camera3d, time, sun, &sky);
 
         // Pass three: the world from the camera, into the offscreen scene target.
         self.renderer.begin_scene(&camera3d);
-        self.draw_world(&camera3d, time);
+        self.draw_world(&camera3d, time, sun, &sky);
 
         // Pass four: resolve the offscreen scene onto the screen through the
         // bloom and tone mapping chain, then the interface on top of that.
         self.renderer.present(self.vehicle.speed() / self.tuning.top_speed);
+        hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
         self.draw_interface(&camera3d);
 
         // Declared last, but macroquad renders root_ui at the very end of the
@@ -420,7 +449,7 @@ impl Game {
         }
     }
 
-    fn shadow_pass(&mut self, camera3d: &Camera3D) {
+    fn shadow_pass(&mut self, camera3d: &Camera3D, sun: Vec3) {
         // Aim the shadow volume slightly ahead of the buggy, where the driver is
         // looking, rather than centring it on the car.
         let ahead = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
@@ -434,7 +463,7 @@ impl Game {
             .meshes_near(focus, gfx::shadow_radius())
             .chain(std::iter::once(&buggy))
             .chain(cpu_buggies.iter());
-        self.renderer.shadow_pass(focus, casters);
+        self.renderer.shadow_pass(focus, casters, sun);
     }
 
     /// Draws the world into the reflection buffer, from underneath the lake.
@@ -445,24 +474,25 @@ impl Game {
     /// grain the ripples throw away anyway. The renderer clips everything below
     /// the waterline for the duration of the pass, so the lake bed does not fold
     /// up into the sky.
-    fn reflection_pass(&mut self, camera3d: &Camera3D, time: f32) {
-        let Some(eye) = self.renderer.begin_reflection(camera3d) else { return };
+    fn reflection_pass(&mut self, camera3d: &Camera3D, time: f32, sun: Vec3, sky: &gfx::SkyPalette) {
+        let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else { return };
+        let fog_range = self.fog_range();
 
-        self.renderer.draw_sky(eye);
+        self.renderer.draw_sky(eye, sun, sky);
 
-        self.renderer.bind_world(eye, 0.15, 0.0);
+        self.renderer.bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
         for mesh in self.chunks.meshes() {
             draw_mesh(mesh);
         }
         draw_mesh(&render::flags_mesh(&self.course, time));
 
-        self.renderer.bind_world(eye, 0.85, 0.0);
+        self.renderer.bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
         draw_mesh(&render::buggy_mesh(&self.vehicle));
         for driver in &self.cpu_drivers {
             draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
         }
 
-        self.renderer.bind_world(eye, 0.0, 0.0);
+        self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if let Some(mesh) = render::beacon_mesh(&self.course, time) {
             draw_mesh(&mesh);
         }
@@ -470,13 +500,14 @@ impl Game {
         self.renderer.end_reflection();
     }
 
-    fn draw_world(&mut self, camera3d: &Camera3D, time: f32) {
+    fn draw_world(&mut self, camera3d: &Camera3D, time: f32, sun: Vec3, sky: &gfx::SkyPalette) {
         let eye = camera3d.position;
+        let fog_range = self.fog_range();
 
-        self.renderer.draw_sky(eye);
+        self.renderer.draw_sky(eye, sun, sky);
 
         // Solid geometry, filling the depth buffer.
-        self.renderer.bind_world(eye, 0.15, 1.0);
+        self.renderer.bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         for mesh in self.chunks.meshes() {
             draw_mesh(mesh);
         }
@@ -484,7 +515,7 @@ impl Game {
 
         // The buggy gets a stronger highlight than the landscape: it is the one
         // painted, glossy thing in the scene.
-        self.renderer.bind_world(eye, 0.85, 0.10);
+        self.renderer.bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
         if self.camera.mode != camera::CameraMode::Cockpit {
             draw_mesh(&render::buggy_mesh(&self.vehicle));
         }
@@ -493,9 +524,9 @@ impl Game {
         }
 
         // Then everything see-through, drawn last so it blends over the world.
-        self.renderer.draw_water(&self.terrain, camera3d, time);
+        self.renderer.draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
 
-        self.renderer.bind_world(eye, 0.0, 0.0);
+        self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if let Some(mesh) = render::beacon_mesh(&self.course, time) {
             draw_mesh(&mesh);
         }
@@ -510,11 +541,12 @@ impl Game {
     }
 
     fn draw_interface(&self, camera3d: &Camera3D) {
+        let font = self.font.as_ref();
         match self.screen {
             Screen::Title => {
                 // Blink the caret twice a second while the seed is being typed.
                 let blink = (get_time() * 2.0) as i64 % 2 == 0;
-                hud::draw_title(&self.seed_input, self.records.best(self.parsed_seed()), blink);
+                hud::draw_title(&self.seed_input, self.records.best(self.parsed_seed()), blink, font);
             }
             Screen::Racing => self.draw_race_hud(camera3d),
             Screen::Results => {
@@ -524,6 +556,7 @@ impl Game {
                     self.records.best(self.seed),
                     self.new_record,
                     &splits,
+                    font,
                 );
             }
         }
@@ -556,6 +589,7 @@ impl Game {
             boost: self.vehicle.boost,
             boosting: self.vehicle.boosting,
             paused: self.paused,
+            font: self.font.as_ref(),
         };
         hud::draw_race_hud(&info);
     }
@@ -753,6 +787,41 @@ fn inspect(seed: u64) {
     }
 }
 
+/// Looks for a display font on the host system, preferring Impact - the game
+/// shipped no bundled font, so its HUD ran on macroquad's built-in bitmap
+/// font, which reads as programmer-art placeholder text rather than a title
+/// screen. Rather than embed a font file (and its licence) in the binary,
+/// this reaches for whatever the OS already has installed and falls back
+/// through a couple of plain, widely available sans-serifs before giving up
+/// and leaving the built-in font in place.
+async fn load_display_font() -> Option<Font> {
+    #[cfg(target_os = "windows")]
+    const CANDIDATES: &[&str] = &[
+        "C:/Windows/Fonts/impact.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+    ];
+    #[cfg(target_os = "macos")]
+    const CANDIDATES: &[&str] = &[
+        "/System/Library/Fonts/Supplemental/Impact.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Helvetica Neue Bold.ttf",
+    ];
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    const CANDIDATES: &[&str] = &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    ];
+
+    for path in CANDIDATES {
+        if let Ok(font) = load_ttf_font(path).await {
+            return Some(font);
+        }
+    }
+    None
+}
+
 fn window_conf() -> Conf {
     Conf {
         window_title: "Buggy Madness".to_owned(),
@@ -786,7 +855,8 @@ async fn main() {
     // silently truncates every chunk. Size it for the largest mesh we submit.
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
 
-    let mut game = Game::new(seed);
+    let font = load_display_font().await;
+    let mut game = Game::new(seed, font);
     if options.demo {
         game.demo = true;
         game.start_race(seed);

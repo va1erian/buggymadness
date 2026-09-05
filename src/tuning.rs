@@ -210,6 +210,17 @@ tuning! {
         cpu_driver_count = 3.0, 0.0, 12.0, "CPU drivers";
     }
 
+    "Sky" {
+        /// Degrees above the horizon. Real sun elevations run from a sliver
+        /// above the horizon at sunrise to overhead at noon; this stays out of
+        /// the extremes where the shadow volume and the flare stop looking
+        /// right, but still spans everything from a low, warm evening light to
+        /// a high, blue midday one.
+        sun_elevation = 34.0, 6.0, 80.0, "elevation deg";
+        /// Compass heading the sun sits at, 0 pointing along +Z.
+        sun_azimuth = 63.0, 0.0, 360.0, "azimuth deg";
+    }
+
     "Water" {
         /// Above 1, so a submerged buggy rises and floats where it can still be
         /// driven. Below 1 it sinks and stays there.
@@ -219,6 +230,15 @@ tuning! {
         /// Vertical only. Buoyancy is a stiff spring, and without this the
         /// buggy bobs like a cork for the best part of a minute.
         water_heave_damping = 4_500.0, 0.0, 20_000.0, "heave damp";
+    }
+
+    "Fog" {
+        /// Distance the haze starts creeping in, in metres.
+        fog_near = 140.0, 40.0, 400.0, "fog near m";
+        /// Distance the world is fully hidden by, in metres. Kept inside the
+        /// loaded chunk radius so a chunk streaming in at the edge of the world
+        /// is already invisible rather than popping into view mid-frame.
+        fog_far = 300.0, 120.0, 650.0, "fog far m";
     }
 }
 

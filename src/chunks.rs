@@ -19,7 +19,6 @@ use macroquad::math::{Quat, Vec3};
 use macroquad::models::{Mesh, Vertex};
 
 use crate::config::{CHUNK_CELLS, CHUNK_RADIUS, CHUNK_SIZE, WATER_LEVEL};
-use crate::gfx::sun_direction;
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::terrain::Terrain;
@@ -31,11 +30,16 @@ pub struct ChunkCache {
     chunks: HashMap<ChunkId, Mesh>,
     /// Chunks are keyed by position alone, so a seed change invalidates all.
     seed: u64,
+    /// Sun direction the cached chunks were baked against. The sun's elevation
+    /// and azimuth are tunable, and each chunk's ridge shadowing is baked at
+    /// build time - so a moved sun invalidates the cache exactly like a changed
+    /// seed does, rather than leaving stale shadows pointing the wrong way.
+    sun: Vec3,
 }
 
 impl ChunkCache {
-    pub fn new(seed: u64) -> Self {
-        Self { chunks: HashMap::new(), seed }
+    pub fn new(seed: u64, sun: Vec3) -> Self {
+        Self { chunks: HashMap::new(), seed, sun }
     }
 
     /// Rebuilds the cache around `centre`, adding any chunk that has come into
@@ -43,12 +47,16 @@ impl ChunkCache {
     ///
     /// To keep frame times even, at most a couple of chunks are built per call;
     /// the rest arrive over the following frames, hidden by the distance fog.
-    pub fn update(&mut self, terrain: &Terrain, centre: Vec3) {
+    pub fn update(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
         const BUILDS_PER_FRAME: usize = 2;
 
-        if self.seed != terrain.seed {
+        // A dot product near 1 means the sun has not moved enough to matter;
+        // this keeps a slider being nudged by a rounding error from clearing
+        // the whole cache every frame.
+        if self.seed != terrain.seed || self.sun.dot(sun) < 0.9999 {
             self.chunks.clear();
             self.seed = terrain.seed;
+            self.sun = sun;
         }
 
         let (cx, cz) = world_to_chunk(centre);
@@ -68,15 +76,15 @@ impl ChunkCache {
         wanted.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
 
         for id in wanted.into_iter().take(BUILDS_PER_FRAME) {
-            self.chunks.insert(id, build_chunk(terrain, id));
+            self.chunks.insert(id, build_chunk(terrain, id, sun));
         }
     }
 
     /// Forces every in-range chunk to exist right now. Used when a course is
     /// loaded, so the first frame is not a half-built world.
-    pub fn prime(&mut self, terrain: &Terrain, centre: Vec3) {
+    pub fn prime(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
         for _ in 0..(2 * CHUNK_RADIUS + 1).pow(2) {
-            self.update(terrain, centre);
+            self.update(terrain, centre, sun);
         }
     }
 
@@ -120,10 +128,9 @@ struct Lightmap {
 }
 
 impl Lightmap {
-    fn build(terrain: &Terrain, origin_x: f32, origin_z: f32) -> Self {
+    fn build(terrain: &Terrain, origin_x: f32, origin_z: f32, sun: Vec3) -> Self {
         let stride = CHUNK_CELLS / LIGHTMAP_STEP + 1;
         let spacing = CHUNK_SIZE / (stride - 1) as f32;
-        let sun = sun_direction();
 
         let mut samples = Vec::with_capacity(stride * stride);
         for row in 0..stride {
@@ -156,13 +163,13 @@ impl Lightmap {
 }
 
 /// Tessellates one chunk of the heightfield into a lit, indexed mesh.
-fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId) -> Mesh {
+fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
     let origin_x = cx as f32 * CHUNK_SIZE;
     let origin_z = cz as f32 * CHUNK_SIZE;
     let cell = CHUNK_SIZE / CHUNK_CELLS as f32;
     let stride = CHUNK_CELLS + 1;
 
-    let lightmap = Lightmap::build(terrain, origin_x, origin_z);
+    let lightmap = Lightmap::build(terrain, origin_x, origin_z, sun);
 
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
@@ -243,7 +250,7 @@ fn scenery(terrain: &Terrain, (cx, cz): ChunkId) -> MeshBuilder {
         if rocky {
             // Boulder: three overlapping tilted blocks, so it does not read as
             // a crate the way a single box does.
-            let size = rng.range(0.45, 1.25);
+            let size = rng.range(0.8, 2.1);
             let grey = rng.range(0.34, 0.48);
             let stone = Vec3::new(grey, grey * 0.98, grey * 0.93);
             for i in 0..3 {
@@ -260,7 +267,7 @@ fn scenery(terrain: &Terrain, (cx, cz): ChunkId) -> MeshBuilder {
         } else {
             // Shrub: three offset lobes, which reads as foliage where a single
             // block reads as a crate.
-            let size = rng.range(0.35, 0.85);
+            let size = rng.range(0.6, 1.5);
             let green = rng.range(0.20, 0.32);
             let leaf = Vec3::new(green * 0.55, green, green * 0.38);
             for lobe in 0..3 {

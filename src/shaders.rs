@@ -350,10 +350,13 @@ void main() {
     sky = mix(sky, fog_color.rgb * 0.75, clamp(-height * 6.0, 0.0, 1.0));
 
     float towards_sun = max(dot(direction, sun_direction), 0.0);
-    // Broad forward-scattering glow, then a small bright disc inside it.
-    sky += sun_color * pow(towards_sun, 8.0) * 0.35;
-    sky += sun_color * pow(towards_sun, 350.0) * 3.0;
-    sky += sun_color * pow(towards_sun, 2200.0) * 8.0;
+    // Three nested lobes: a wide atmospheric glow around the sun, a corona
+    // that gives it a real apparent size, and a small hard disc at its centre
+    // so it reads as a light source and not just a bright smudge.
+    sky += sun_color * pow(towards_sun, 6.0) * 0.45;
+    sky += sun_color * pow(towards_sun, 120.0) * 1.4;
+    sky += sun_color * pow(towards_sun, 900.0) * 4.5;
+    sky += sun_color * pow(towards_sun, 4000.0) * 9.0;
 
     gl_FragColor = vec4(sky, 1.0);
 }"#;

@@ -7,6 +7,7 @@
 use macroquad::camera::Camera3D;
 use macroquad::math::Vec3;
 use macroquad::prelude::*;
+use macroquad::text::Font;
 
 use crate::camera::project;
 use crate::records::format_time;
@@ -16,6 +17,17 @@ const INK: Color = Color::new(0.96, 0.97, 1.0, 1.0);
 const DIM: Color = Color::new(0.70, 0.75, 0.82, 1.0);
 const ACCENT: Color = Color::new(1.0, 0.82, 0.20, 1.0);
 const GOOD: Color = Color::new(0.45, 0.92, 0.55, 1.0);
+
+/// Draws with the display font when one loaded, falling back to macroquad's
+/// built-in font otherwise - so a machine with neither Impact nor any of the
+/// fallbacks installed still gets a working HUD, just not the styled one.
+fn text(s: &str, x: f32, y: f32, size: f32, colour: Color, font: Option<&Font>) {
+    draw_text_ex(s, x, y, TextParams { font, font_size: size as u16, font_scale: 1.0, color: colour, ..Default::default() });
+}
+
+fn text_width(s: &str, size: f32, font: Option<&Font>) -> f32 {
+    measure_text(s, font, size as u16, 1.0).width
+}
 
 /// Live input and vehicle state, shown by the F1 overlay.
 ///
@@ -55,11 +67,14 @@ pub struct HudInfo<'a> {
     pub boost: f32,
     pub boosting: bool,
     pub paused: bool,
+    /// The display font, when one could be loaded from the system.
+    pub font: Option<&'a Font>,
 }
 
 pub fn draw_race_hud(info: &HudInfo) {
     let width = screen_width();
     let height = screen_height();
+    let font = info.font;
 
     if let Some(target) = info.target {
         draw_target_marker(info, target);
@@ -67,65 +82,59 @@ pub fn draw_race_hud(info: &HudInfo) {
 
     // --- Clock, top left ----------------------------------------------------
     draw_panel(16.0, 16.0, 250.0, 92.0);
-    draw_text(format_time(info.clock), 28.0, 62.0, 48.0, INK);
+    text(&format_time(info.clock), 28.0, 62.0, 48.0, INK, font);
     let best = match info.best {
         Some(best) => format!("BEST {}", format_time(best)),
         None => "BEST  --:--".to_string(),
     };
-    draw_text(&best, 30.0, 90.0, 22.0, DIM);
+    text(&best, 30.0, 90.0, 22.0, DIM, font);
 
     // --- Flags, top right ---------------------------------------------------
     let panel_x = width - 236.0;
     draw_panel(panel_x, 16.0, 220.0, 92.0);
-    draw_text(
-        format!("{} / {}", info.flags_taken, info.flags_total),
-        panel_x + 14.0,
-        62.0,
-        44.0,
-        ACCENT,
-    );
+    text(&format!("{} / {}", info.flags_taken, info.flags_total), panel_x + 14.0, 62.0, 44.0, ACCENT, font);
     if let Some(target) = info.target {
         let distance = (Vec3::new(target.x, 0.0, target.z) - Vec3::new(info.buggy.x, 0.0, info.buggy.z)).length();
-        draw_text(format!("{distance:.0} m to flag"), panel_x + 16.0, 90.0, 22.0, DIM);
+        text(&format!("{distance:.0} m to flag"), panel_x + 16.0, 90.0, 22.0, DIM, font);
     } else {
-        draw_text("course complete", panel_x + 16.0, 90.0, 22.0, GOOD);
+        text("course complete", panel_x + 16.0, 90.0, 22.0, GOOD, font);
     }
 
     // --- Speed and boost, bottom left ---------------------------------------
     draw_panel(16.0, height - 104.0, 226.0, 88.0);
-    draw_text(format!("{:.0}", info.speed_kmh), 28.0, height - 48.0, 54.0, INK);
-    draw_text("km/h", 130.0, height - 50.0, 26.0, DIM);
-    draw_boost_bar(28.0, height - 36.0, 202.0, 12.0, info.boost, info.boosting);
+    text(&format!("{:.0}", info.speed_kmh), 28.0, height - 48.0, 54.0, INK, font);
+    text("km/h", 130.0, height - 50.0, 26.0, DIM, font);
+    draw_boost_bar(28.0, height - 36.0, 202.0, 12.0, info.boost, info.boosting, font);
 
     // --- Seed and camera, bottom right --------------------------------------
     let footer = format!("SEED {}   [{}]   {:.0} fps", info.seed, info.camera_label, info.fps);
-    let size = measure_text(&footer, None, 20, 1.0);
-    draw_text(&footer, width - size.width - 24.0, height - 26.0, 20.0, DIM);
+    let width_px = text_width(&footer, 20.0, font);
+    text(&footer, width - width_px - 24.0, height - 26.0, 20.0, DIM, font);
 
     // --- Airtime ------------------------------------------------------------
     if info.airtime > 0.35 {
-        let text = format!("AIR {:.1}s", info.airtime);
-        let size = measure_text(&text, None, 32, 1.0);
-        draw_text(&text, (width - size.width) * 0.5, height * 0.30, 32.0, ACCENT);
+        let label = format!("AIR {:.1}s", info.airtime);
+        let width_px = text_width(&label, 32.0, font);
+        text(&label, (width - width_px) * 0.5, height * 0.30, 32.0, ACCENT, font);
     }
 
     // --- Transient banner ---------------------------------------------------
-    if let Some((text, remaining)) = &info.message {
+    if let Some((label, remaining)) = &info.message {
         // Fade out over the last half second so messages do not just vanish.
         let alpha = (remaining / 0.5).clamp(0.0, 1.0);
-        let size = measure_text(text, None, 56, 1.0);
+        let width_px = text_width(label, 56.0, font);
         let colour = Color::new(ACCENT.r, ACCENT.g, ACCENT.b, alpha);
-        draw_text(text, (width - size.width) * 0.5, height * 0.22, 56.0, colour);
+        text(label, (width - width_px) * 0.5, height * 0.22, 56.0, colour, font);
     }
 
     if let Some(debug) = &info.debug {
-        draw_debug(debug);
+        draw_debug(debug, font);
     }
 
     if info.paused {
         draw_overlay();
-        centred_text("PAUSED", height * 0.44, 72.0, INK);
-        centred_text("[ESC] resume    [R] restart    [M] menu", height * 0.52, 26.0, DIM);
+        centred_text("PAUSED", height * 0.44, 72.0, INK, font);
+        centred_text("[ESC] resume    [R] restart    [M] menu", height * 0.52, 26.0, DIM, font);
     }
 }
 
@@ -179,40 +188,42 @@ fn draw_target_marker(info: &HudInfo, target: Vec3) {
 // ---------------------------------------------------------------------------
 
 /// Title screen with the seed being typed in.
-pub fn draw_title(seed_input: &str, best: Option<f32>, blink: bool) {
+pub fn draw_title(seed_input: &str, best: Option<f32>, blink: bool, font: Option<&Font>) {
     let height = screen_height();
     draw_overlay();
 
-    centred_text("BUGGY MADNESS", height * 0.22, 84.0, ACCENT);
-    centred_text("collect every flag, in order, as fast as you can", height * 0.29, 26.0, DIM);
+    centred_text("BUGGY MADNESS", height * 0.22, 84.0, ACCENT, font);
+    centred_text("collect every flag, in order, as fast as you can", height * 0.29, 26.0, DIM, font);
 
     let cursor = if blink { "_" } else { " " };
-    centred_text(&format!("SEED  {seed_input}{cursor}"), height * 0.45, 48.0, INK);
+    centred_text(&format!("SEED  {seed_input}{cursor}"), height * 0.45, 48.0, INK, font);
     match best {
-        Some(best) => centred_text(&format!("best on this seed  {}", format_time(best)), height * 0.51, 26.0, GOOD),
-        None => centred_text("no record on this seed yet", height * 0.51, 26.0, DIM),
+        Some(best) => {
+            centred_text(&format!("best on this seed  {}", format_time(best)), height * 0.51, 26.0, GOOD, font)
+        }
+        None => centred_text("no record on this seed yet", height * 0.51, 26.0, DIM, font),
     }
 
-    centred_text("[ENTER] drive    [0-9 / BACKSPACE] edit seed    [TAB] random", height * 0.64, 24.0, DIM);
-    centred_text("W / S  throttle and brake        A / D  steer", height * 0.72, 24.0, DIM);
-    centred_text("SHIFT  boost (recharges)         SPACE  handbrake", height * 0.76, 24.0, DIM);
-    centred_text("airborne: W / S pitch, A / D roll", height * 0.80, 24.0, DIM);
-    centred_text("R  respawn     C  camera     F1  input debug     ESC  pause", height * 0.84, 24.0, DIM);
-    centred_text("AZERTY: Z Q S D and the arrow keys also work", height * 0.88, 22.0, DIM);
+    centred_text("[ENTER] drive    [0-9 / BACKSPACE] edit seed    [TAB] random", height * 0.64, 24.0, DIM, font);
+    centred_text("W / S  throttle and brake        A / D  steer", height * 0.72, 24.0, DIM, font);
+    centred_text("SHIFT  boost (recharges)         SPACE  handbrake", height * 0.76, 24.0, DIM, font);
+    centred_text("airborne: W / S pitch, A / D roll", height * 0.80, 24.0, DIM, font);
+    centred_text("R  respawn     C  camera     F1  input debug     ESC  pause", height * 0.84, 24.0, DIM, font);
+    centred_text("AZERTY: Z Q S D and the arrow keys also work", height * 0.88, 22.0, DIM, font);
 }
 
 /// Results screen shown once the last flag is taken.
-pub fn draw_results(time: f32, best: Option<f32>, record: bool, splits: &[f32]) {
+pub fn draw_results(time: f32, best: Option<f32>, record: bool, splits: &[f32], font: Option<&Font>) {
     let height = screen_height();
     draw_overlay();
 
-    centred_text("COURSE COMPLETE", height * 0.16, 62.0, INK);
-    centred_text(&format_time(time), height * 0.29, 88.0, ACCENT);
+    centred_text("COURSE COMPLETE", height * 0.16, 62.0, INK, font);
+    centred_text(&format_time(time), height * 0.29, 88.0, ACCENT, font);
 
     if record {
-        centred_text("NEW RECORD", height * 0.36, 40.0, GOOD);
+        centred_text("NEW RECORD", height * 0.36, 40.0, GOOD, font);
     } else if let Some(best) = best {
-        centred_text(&format!("best {}   (+{:.2}s)", format_time(best), time - best), height * 0.36, 28.0, DIM);
+        centred_text(&format!("best {}   (+{:.2}s)", format_time(best), time - best), height * 0.36, 28.0, DIM, font);
     }
 
     // Splits, laid out in columns so a long course still fits on one screen.
@@ -223,10 +234,10 @@ pub fn draw_results(time: f32, best: Option<f32>, record: bool, splits: &[f32]) 
         let row = index / columns;
         let x = screen_width() * 0.5 - 380.0 + column as f32 * 200.0;
         let y = start_y + row as f32 * 30.0;
-        draw_text(format!("{:>2}  {}", index + 1, format_time(*split)), x, y, 24.0, DIM);
+        text(&format!("{:>2}  {}", index + 1, format_time(*split)), x, y, 24.0, DIM, font);
     }
 
-    centred_text("[ENTER] same seed    [TAB] new seed    [M] menu", height * 0.86, 26.0, DIM);
+    centred_text("[ENTER] same seed    [TAB] new seed    [M] menu", height * 0.86, 26.0, DIM, font);
 }
 
 /// Full-screen dim, so menu text stays readable over the world behind it.
@@ -235,7 +246,7 @@ fn draw_overlay() {
 }
 
 /// The F1 diagnostic panel.
-fn draw_debug(debug: &DebugInfo) {
+fn draw_debug(debug: &DebugInfo, font: Option<&Font>) {
     let (x, y) = (16.0, 124.0);
     draw_panel(x, y, 300.0, 150.0);
 
@@ -248,24 +259,86 @@ fn draw_debug(debug: &DebugInfo) {
         format!("at        {:.0}, {:.0}, {:.0}", debug.position.x, debug.position.y, debug.position.z),
     ];
     for (index, line) in lines.iter().enumerate() {
-        draw_text(line, x + 14.0, y + 28.0 + index as f32 * 21.0, 20.0, INK);
+        text(line, x + 14.0, y + 28.0 + index as f32 * 21.0, 20.0, INK, font);
     }
 }
 
 /// Boost tank, drawn as a bar that brightens while the boost is lit.
-fn draw_boost_bar(x: f32, y: f32, w: f32, h: f32, charge: f32, lit: bool) {
+fn draw_boost_bar(x: f32, y: f32, w: f32, h: f32, charge: f32, lit: bool, font: Option<&Font>) {
     draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.45));
     let fill = if lit { Color::new(1.0, 0.55, 0.15, 1.0) } else { Color::new(0.35, 0.72, 1.0, 0.9) };
     draw_rectangle(x, y, w * charge.clamp(0.0, 1.0), h, fill);
     draw_rectangle_lines(x, y, w, h, 2.0, Color::new(1.0, 1.0, 1.0, 0.35));
-    draw_text("BOOST", x + w + 8.0, y + h, 16.0, DIM);
+    text("BOOST", x + w + 8.0, y + h, 16.0, DIM, font);
 }
 
 fn draw_panel(x: f32, y: f32, w: f32, h: f32) {
     draw_rectangle(x, y, w, h, PANEL);
 }
 
-fn centred_text(text: &str, y: f32, size: f32, colour: Color) {
-    let measured = measure_text(text, None, size as u16, 1.0);
-    draw_text(text, (screen_width() - measured.width) * 0.5, y, size, colour);
+fn centred_text(s: &str, y: f32, size: f32, colour: Color, font: Option<&Font>) {
+    let width_px = text_width(s, size, font);
+    text(s, (screen_width() - width_px) * 0.5, y, size, colour, font);
+}
+
+// ---------------------------------------------------------------------------
+// Sun flare
+// ---------------------------------------------------------------------------
+
+/// A basic screen-space lens flare: a bright core over the sun's projected
+/// position, a soft corona around it, and a handful of ghost circles strung
+/// out along the line to the screen centre - the classic look of light
+/// bouncing around inside a camera lens.
+///
+/// There is no occlusion test against the terrain or the buggy, so the flare
+/// stays visible even when the sun itself is behind a hill. That is the
+/// "basic" in the name: a proper flare would sample visibility the way the
+/// shadow map does, but that is a lot of machinery for a cosmetic glint that
+/// is on screen for a couple of seconds either side of a strong bank.
+pub fn draw_sun_flare(camera: &Camera3D, sun_direction: Vec3, sun_color: Vec3) {
+    // Far enough that the flare's own position never matters, only its
+    // direction from the camera - the point of a sun.
+    let far_point = camera.position + sun_direction * 900.0;
+    let Some((nx, ny)) = project(camera, far_point) else { return };
+    // A little slack past the edges: a flare half off-screen still throws
+    // ghosts across the visible half, so clipping it at the frame edge would
+    // cut the effect off just as it starts to matter.
+    if !(-0.2..1.2).contains(&nx) || !(-0.2..1.2).contains(&ny) {
+        return;
+    }
+
+    let width = screen_width();
+    let height = screen_height();
+    let sun = Vec2::new(nx * width, ny * height);
+    let centre = Vec2::new(width * 0.5, height * 0.5);
+    let colour = Color::new(sun_color.x.min(2.0) / 2.0, sun_color.y.min(2.0) / 2.0, sun_color.z.min(2.0) / 2.0, 1.0);
+
+    // Fades out as the sun nears the screen edge, so it does not pop in and
+    // out as the camera pans past its projected position.
+    let edge = ((nx - 0.5).abs() * 2.0).max((ny - 0.5).abs() * 2.0);
+    let visibility = 1.0 - smoothstep(0.75, 1.15, edge);
+    if visibility <= 0.0 {
+        return;
+    }
+
+    // Corona, widest and dimmest first so the layers blend instead of
+    // stacking into a hard-edged blob.
+    for (radius, alpha) in [(140.0, 0.05), (70.0, 0.10), (34.0, 0.22)] {
+        draw_circle(sun.x, sun.y, radius, Color::new(colour.r, colour.g, colour.b, alpha * visibility));
+    }
+    // Bright core.
+    draw_circle(sun.x, sun.y, 11.0, Color::new(1.0, 0.98, 0.92, 0.9 * visibility));
+
+    // Ghost circles: ordinary lens flare artefacts, strung out along the line
+    // through the screen centre at fractions of the sun's own offset from it.
+    let to_centre = centre - sun;
+    for (t, radius, alpha) in [(0.35, 18.0, 0.16), (0.55, 10.0, 0.14), (0.80, 26.0, 0.10), (1.15, 14.0, 0.12)] {
+        let pos = sun + to_centre * t;
+        draw_circle(pos.x, pos.y, radius, Color::new(colour.r, colour.g, colour.b, alpha * visibility));
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

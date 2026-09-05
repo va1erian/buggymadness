@@ -24,12 +24,6 @@ pub const CHUNK_CELLS: usize = 40;
 /// How many chunks are kept loaded in every direction around the camera.
 pub const CHUNK_RADIUS: i32 = 5;
 
-/// Distance at which the world starts fading into the haze, and where it is
-/// fully hidden. Kept just inside the loaded chunk radius so chunks pop in
-/// invisibly.
-pub const FOG_NEAR: f32 = 210.0;
-pub const FOG_FAR: f32 = 520.0;
-
 // ---------------------------------------------------------------------------
 // Vehicle geometry
 //

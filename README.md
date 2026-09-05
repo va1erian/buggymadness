@@ -136,7 +136,22 @@ that matters:
 - **Surface detail** - value-noise fBm evaluated in the fragment shader at two
   scales, perturbing both albedo and normal, faded out with distance before it
   can alias. There are no image assets anywhere in the project.
-- **Sky** - a procedural gradient dome with forward scattering and a sun disc.
+- **HUD font** - the game ships no font file. At startup it looks for Impact,
+  then a couple of plain bold sans-serifs, wherever the host OS keeps its
+  fonts, and uses whichever loads first; on a machine with none of them it
+  falls back to macroquad's built-in bitmap font rather than failing to start.
+- **Sky** - a procedural gradient dome with forward scattering, a layered sun
+  disc and corona, and a screen-space lens flare drawn over it in the HUD. The
+  sun's elevation and azimuth are tunable from the `F2` panel, and the whole
+  palette - sky, haze, ambient and sun colour - is interpolated between a
+  midday and a low, reddened sunset preset from the elevation alone, so moving
+  the sun changes the colour of the world along with the light. Moving it also
+  invalidates the baked terrain shadow lattice, since that is marched towards
+  the sun at chunk-build time; the world quietly rebakes over the next couple
+  of seconds the same way it does on a seed change.
+- **Fog** - distance fog range is tunable from the panel too, defaulting inside
+  the chunk streaming radius so a chunk arriving at the edge of the world is
+  already hidden in haze rather than popping into view.
 - **Water** - after Far Cry 1. A camera-following grid displaced by travelling
   waves, carrying two procedural bump layers that scroll across each other, and
   shaded with a Fresnel mix of the water body and a *real* planar reflection:
@@ -152,7 +167,8 @@ that matters:
   distance and turns with the camera on its own. On top of that, a depth-tinted body colour, drifting shore foam
   and a hard sun glint. The one piece missing from the
   original setup is a refraction target - there is no second copy of the scene
-  to sample - so the view into the water stays analytic.
+  to sample - so the view into the water stays analytic. The reflection and its
+  glint follow the tunable sun like everything else.
 - **Post** - the scene renders 1.5x oversampled with 4x MSAA, then goes through
   a bright pass, a separable Gaussian bloom, ACES tone mapping, saturation
   recovery, a speed-driven radial blur and a vignette.
