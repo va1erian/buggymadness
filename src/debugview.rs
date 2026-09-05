@@ -212,8 +212,8 @@ fn sample_color(field: &WorldField, layer: FieldLayer, x: f32, z: f32) -> Color 
             SURFACE_PALETTE[class as usize % SURFACE_PALETTE.len()]
         }
         FieldLayer::Biome => {
-            let weights = field.biome().sample_nearest(x, z).unwrap_or([0; 4]);
-            biome_color(weights)
+            let cell = field.biome().sample_nearest(x, z).unwrap_or([0; 4]);
+            biome_color(cell)
         }
     }
 }
@@ -247,34 +247,52 @@ const SURFACE_PALETTE: [Color; 6] = [
     Color::new(0.75, 0.65, 0.85, 1.0), // reserved / marker
 ];
 
-/// Fixed archetype colours for [`FieldLayer::Biome`]'s four weight channels.
-/// The actual archetypes (grass, forest, scrub, rock, ...) are a later issue's
-/// decision - these are placeholders distinct enough to read a weight blend
-/// by eye until then.
-const BIOME_COLORS: [Color; 4] = [
+/// A palette of visually distinct colours, one per archetype *index* rather
+/// than per named archetype - this module does not know, and should not need
+/// to know, what `world::biomes` (an independent pass) actually calls
+/// archetype 3. Deliberately loose-coupled: if the archetype table there
+/// grows past 8, this just wraps, the same way [`SURFACE_PALETTE`] does.
+const ARCHETYPE_COLORS: [Color; 8] = [
     Color::new(0.30, 0.55, 0.25, 1.0),
-    Color::new(0.15, 0.35, 0.15, 1.0),
     Color::new(0.65, 0.55, 0.30, 1.0),
-    Color::new(0.55, 0.50, 0.50, 1.0),
+    Color::new(0.55, 0.50, 0.85, 1.0),
+    Color::new(0.80, 0.55, 0.20, 1.0),
+    Color::new(0.35, 0.65, 0.70, 1.0),
+    Color::new(0.85, 0.75, 0.55, 1.0),
+    Color::new(0.20, 0.35, 0.20, 1.0),
+    Color::new(0.60, 0.60, 0.60, 1.0),
 ];
 
-/// Blends [`BIOME_COLORS`] by the cell's normalised weights. Weights are
-/// `u8`, so they never carry a fraction - they only ever fully agree once a
-/// biome pass actually normalises them, which has not happened yet, so an
-/// all-zero cell (today, everywhere) reads as a distinct dark grey rather
-/// than a division by zero or a misleading colour from the palette.
-fn biome_color(weights: [u8; 4]) -> Color {
-    let total: u32 = weights.iter().map(|&w| w as u32).sum();
+fn archetype_color(index: u8) -> Color {
+    ARCHETYPE_COLORS[index as usize % ARCHETYPE_COLORS.len()]
+}
+
+/// Decodes one biome cell into a colour.
+///
+/// The encoding - `[dominant_archetype, dominant_weight, secondary_archetype,
+/// secondary_weight]`, the two weights summing to 255 - is `world::biomes`'s,
+/// documented in that module's own doc comment. It is **not** four
+/// independent per-archetype weights; treating byte 0 (an archetype index)
+/// as if it were a weight magnitude was the bug an earlier draft of this
+/// function had, caught in review before either side of the encoding had
+/// landed on `main` at the same time to make it visible. An all-zero cell
+/// (both weights zero - true everywhere before that pass runs) reads as a
+/// distinct dark grey rather than a division by zero or a misleading colour.
+fn biome_color(cell: [u8; 4]) -> Color {
+    let [dominant, dominant_weight, secondary, secondary_weight] = cell;
+    let total = dominant_weight as u32 + secondary_weight as u32;
     if total == 0 {
         return Color::new(0.12, 0.12, 0.12, 1.0);
     }
-    let mut rgb = Vec3::ZERO;
-    for (index, &weight) in weights.iter().enumerate() {
-        let t = weight as f32 / total as f32;
-        let c = BIOME_COLORS[index];
-        rgb += Vec3::new(c.r, c.g, c.b) * t;
-    }
-    Color::new(rgb.x, rgb.y, rgb.z, 1.0)
+    let t = secondary_weight as f32 / total as f32;
+    let a = archetype_color(dominant);
+    let b = archetype_color(secondary);
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        1.0,
+    )
 }
 
 #[cfg(test)]
@@ -322,6 +340,73 @@ mod tests {
         let field = WorldField::empty(1);
         let color = sample_color(&field, FieldLayer::Biome, 0.0, 0.0);
         assert_eq!(color, Color::new(0.12, 0.12, 0.12, 1.0));
+    }
+
+    /// The world position of grid cell `(ix, iz)`, computed the same way
+    /// `Grid::cell_coord` maps a world position back to a fractional cell
+    /// (see `world::grid`) - there is no reverse (`index` -> world position)
+    /// accessor on `Grid` in this branch to call instead.
+    fn cell_world_pos(half_extent: f32, spacing: f32, ix: usize, iz: usize) -> (f32, f32) {
+        (
+            -half_extent + ix as f32 * spacing,
+            -half_extent + iz as f32 * spacing,
+        )
+    }
+
+    #[test]
+    fn a_fully_dominant_biome_cell_reads_as_that_archetypes_colour_exactly() {
+        // [archetype, 255, anything, 0] is world::biomes's own encoding for
+        // "deep inside one province, nothing to blend" - the secondary slot's
+        // archetype index must not leak into the colour when its weight is 0.
+        let mut field = WorldField::empty(1);
+        field.biome_mut().set_at(0, 0, [3, 255, 6, 0]);
+        let (half, spacing) = (field.biome().half_extent(), field.biome().spacing());
+        let (x, z) = cell_world_pos(half, spacing, 0, 0);
+        assert_eq!(
+            sample_color(&field, FieldLayer::Biome, x, z),
+            archetype_color(3),
+            "a fully-dominant cell should read as exactly its archetype's colour"
+        );
+    }
+
+    #[test]
+    fn a_biome_cell_is_not_misread_as_four_independent_weights() {
+        // The bug this decoding replaced: treating [dominant, weight,
+        // secondary, weight] as four raw per-archetype weight channels reads
+        // archetype *indices* as if they were weight magnitudes. Archetypes 0
+        // and 1 fully dominant must produce different colours from each
+        // other - the old (buggy) interpretation summed all four bytes as one
+        // undifferentiated total and would not reliably distinguish them.
+        let mut field = WorldField::empty(1);
+        field.biome_mut().set_at(0, 0, [0, 255, 0, 0]);
+        field.biome_mut().set_at(1, 0, [1, 255, 0, 0]);
+        let (half, spacing) = (field.biome().half_extent(), field.biome().spacing());
+        let (x0, z0) = cell_world_pos(half, spacing, 0, 0);
+        let (x1, z1) = cell_world_pos(half, spacing, 1, 0);
+        assert_ne!(
+            sample_color(&field, FieldLayer::Biome, x0, z0),
+            sample_color(&field, FieldLayer::Biome, x1, z1),
+            "two different dominant archetypes read as the same colour"
+        );
+    }
+
+    #[test]
+    fn a_half_blended_biome_cell_sits_between_its_two_archetypes() {
+        let mut field = WorldField::empty(1);
+        field.biome_mut().set_at(0, 0, [2, 128, 5, 127]);
+        let (half, spacing) = (field.biome().half_extent(), field.biome().spacing());
+        let (x, z) = cell_world_pos(half, spacing, 0, 0);
+        let blended = sample_color(&field, FieldLayer::Biome, x, z);
+        let a = archetype_color(2);
+        let b = archetype_color(5);
+        let midpoint = Color::new((a.r + b.r) / 2.0, (a.g + b.g) / 2.0, (a.b + b.b) / 2.0, 1.0);
+        let close = |x: f32, y: f32| (x - y).abs() < 0.01;
+        assert!(
+            close(blended.r, midpoint.r)
+                && close(blended.g, midpoint.g)
+                && close(blended.b, midpoint.b),
+            "a near-even split did not blend close to the midpoint of its two archetypes"
+        );
     }
 
     #[test]
