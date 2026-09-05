@@ -35,8 +35,15 @@ pub struct Grid<T> {
 impl<T: Copy> Grid<T> {
     /// A grid with every cell set to `value`.
     pub fn filled(resolution: usize, spacing: f32, value: T) -> Self {
-        assert!(resolution >= 2, "a grid needs at least a 2x2 stencil to sample");
-        Self { cells: vec![value; resolution * resolution], resolution, spacing }
+        assert!(
+            resolution >= 2,
+            "a grid needs at least a 2x2 stencil to sample"
+        );
+        Self {
+            cells: vec![value; resolution * resolution],
+            resolution,
+            spacing,
+        }
     }
 
     pub fn resolution(&self) -> usize {
@@ -108,9 +115,9 @@ impl<T: Copy> Grid<T> {
 
 impl<T: Copy + Hash> Grid<T> {
     /// Feeds the grid's shape and every cell, in row-major order, into
-    /// `hasher`. Row-major order over a dense `Vec` is inherently deterministic
-    /// - unlike the sparse [`super::Overlay`], there is no hash-map ordering to
-    /// account for here.
+    /// `hasher`. Row-major order over a dense `Vec` is inherently
+    /// deterministic, unlike the sparse [`super::Overlay`] - there is no
+    /// hash-map ordering to account for here.
     pub fn hash_into<H: Hasher>(&self, hasher: &mut H) {
         self.resolution.hash(hasher);
         self.spacing.to_bits().hash(hasher);
@@ -134,7 +141,13 @@ impl Grid<i16> {
 
         let mut rows = [0.0f32; 4];
         for (row, dz) in (-1..=2).enumerate() {
-            rows[row] = catmull_rom(sample(-1, dz), sample(0, dz), sample(1, dz), sample(2, dz), tx);
+            rows[row] = catmull_rom(
+                sample(-1, dz),
+                sample(0, dz),
+                sample(1, dz),
+                sample(2, dz),
+                tx,
+            );
         }
         Some(catmull_rom(rows[0], rows[1], rows[2], rows[3], tz))
     }
@@ -198,8 +211,7 @@ mod tests {
                 heights.push(sampler(x, 0.0).unwrap());
                 x += step;
             }
-            let slopes: Vec<f32> =
-                heights.windows(2).map(|w| (w[1] - w[0]) / step).collect();
+            let slopes: Vec<f32> = heights.windows(2).map(|w| (w[1] - w[0]) / step).collect();
             slopes
                 .windows(2)
                 .map(|w| (w[1] - w[0]).abs())

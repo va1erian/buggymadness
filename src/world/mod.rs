@@ -232,11 +232,27 @@ mod tests {
 
         let mut field = WorldField::empty(42);
         field.height_residual_mut().set_at(4, 4, 1);
-        assert_ne!(field.content_hash(), baseline, "writing a cell did not change the hash");
+        assert_ne!(
+            field.content_hash(),
+            baseline,
+            "writing a cell did not change the hash"
+        );
 
         let mut field = WorldField::empty(42);
-        field.overlay_mut().set(0.0, 0.0, OverlayCell { height: 1.0, weight: 1.0, surface: 1 });
-        assert_ne!(field.content_hash(), baseline, "writing an overlay cell did not change the hash");
+        field.overlay_mut().set(
+            0.0,
+            0.0,
+            OverlayCell {
+                height: 1.0,
+                weight: 1.0,
+                surface: 1,
+            },
+        );
+        assert_ne!(
+            field.content_hash(),
+            baseline,
+            "writing an overlay cell did not change the hash"
+        );
     }
 
     #[test]
@@ -244,7 +260,15 @@ mod tests {
         // Exercises the same lookup crate::terrain::Terrain::height uses,
         // without needing a real Terrain: get() plus a weighted blend.
         let mut field = WorldField::empty(1);
-        field.overlay_mut().set(10.0, 10.0, OverlayCell { height: 99.0, weight: 1.0, surface: 5 });
+        field.overlay_mut().set(
+            10.0,
+            10.0,
+            OverlayCell {
+                height: 99.0,
+                weight: 1.0,
+                surface: 5,
+            },
+        );
 
         let base = 3.0; // whatever the analytic height + residual happened to be
         let cell = field.overlay().get(10.0, 10.0).unwrap();

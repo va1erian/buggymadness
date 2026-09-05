@@ -324,7 +324,10 @@ mod tests {
         let resolution = terrain.field().height_residual().resolution();
         for iz in 0..resolution {
             for ix in 0..resolution {
-                terrain.field_mut().height_residual_mut().set_at(ix, iz, 200);
+                terrain
+                    .field_mut()
+                    .height_residual_mut()
+                    .set_at(ix, iz, 200);
             }
         }
 
@@ -342,7 +345,11 @@ mod tests {
         terrain.field_mut().overlay_mut().set(
             x,
             z,
-            OverlayCell { height: 123.0, weight: 1.0, surface: 1 },
+            OverlayCell {
+                height: 123.0,
+                weight: 1.0,
+                surface: 1,
+            },
         );
         assert_eq!(terrain.height(x, z), 123.0);
     }
@@ -356,10 +363,19 @@ mod tests {
         let flat_normal = terrain.normal(0.0, 0.0);
 
         let resolution = terrain.field().height_residual().resolution();
+        // The largest per-cell step that cannot overflow i16 by the far edge
+        // of the grid, however large `resolution` happens to be - `ix * 50`
+        // overflowed for the real 1024-cell grid (1023 * 50 = 51150), which
+        // cargo test (debug, overflow checks on) caught as a panic even
+        // though cargo test --release silently wrapped it instead.
+        let step = i16::MAX / resolution as i16;
         for iz in 0..resolution {
             for ix in 0..resolution {
                 // A residual that climbs steeply along x only.
-                terrain.field_mut().height_residual_mut().set_at(ix, iz, (ix as i16) * 50);
+                terrain
+                    .field_mut()
+                    .height_residual_mut()
+                    .set_at(ix, iz, ix as i16 * step);
             }
         }
 

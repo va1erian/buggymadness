@@ -44,11 +44,16 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new() -> Self {
-        Self { cells: BTreeMap::new() }
+        Self {
+            cells: BTreeMap::new(),
+        }
     }
 
     fn key(x: f32, z: f32) -> (i32, i32) {
-        ((x / OVERLAY_SPACING).round() as i32, (z / OVERLAY_SPACING).round() as i32)
+        (
+            (x / OVERLAY_SPACING).round() as i32,
+            (z / OVERLAY_SPACING).round() as i32,
+        )
     }
 
     /// Stamps one cell, overwriting whatever was there.
@@ -101,7 +106,11 @@ mod tests {
     #[test]
     fn a_stamped_cell_is_read_back_at_the_same_position() {
         let mut overlay = Overlay::new();
-        let cell = OverlayCell { height: 11.5, weight: 1.0, surface: 3 };
+        let cell = OverlayCell {
+            height: 11.5,
+            weight: 1.0,
+            surface: 3,
+        };
         overlay.set(100.25, -40.0, cell);
 
         assert_eq!(overlay.get(100.25, -40.0), Some(cell));
@@ -113,12 +122,44 @@ mod tests {
     #[test]
     fn hashing_is_order_independent() {
         let mut a = Overlay::new();
-        a.set(0.0, 0.0, OverlayCell { height: 1.0, weight: 1.0, surface: 1 });
-        a.set(10.0, 0.0, OverlayCell { height: 2.0, weight: 1.0, surface: 2 });
+        a.set(
+            0.0,
+            0.0,
+            OverlayCell {
+                height: 1.0,
+                weight: 1.0,
+                surface: 1,
+            },
+        );
+        a.set(
+            10.0,
+            0.0,
+            OverlayCell {
+                height: 2.0,
+                weight: 1.0,
+                surface: 2,
+            },
+        );
 
         let mut b = Overlay::new();
-        b.set(10.0, 0.0, OverlayCell { height: 2.0, weight: 1.0, surface: 2 });
-        b.set(0.0, 0.0, OverlayCell { height: 1.0, weight: 1.0, surface: 1 });
+        b.set(
+            10.0,
+            0.0,
+            OverlayCell {
+                height: 2.0,
+                weight: 1.0,
+                surface: 2,
+            },
+        );
+        b.set(
+            0.0,
+            0.0,
+            OverlayCell {
+                height: 1.0,
+                weight: 1.0,
+                surface: 1,
+            },
+        );
 
         use std::collections::hash_map::DefaultHasher;
         let mut ha = DefaultHasher::new();
