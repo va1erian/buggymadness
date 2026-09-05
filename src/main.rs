@@ -170,7 +170,8 @@ impl Game {
         self.course = Course::generate(seed, &self.terrain);
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
-        self.chunks.prime(&self.terrain, self.vehicle.pos, self.sun());
+        self.chunks
+            .prime(&self.terrain, self.vehicle.pos, self.sun());
         self.dust.clear();
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
@@ -205,7 +206,11 @@ impl Game {
         let right = Quat::from_rotation_y(self.course.start_heading) * Vec3::X;
         let lane = ((index / 2) as f32 + 1.0) * 4.0 * if index % 2 == 0 { 1.0 } else { -1.0 };
         let start_xz = self.course.start + right * lane;
-        let pos = Vec3::new(start_xz.x, self.terrain.height(start_xz.x, start_xz.z) + 1.1, start_xz.z);
+        let pos = Vec3::new(
+            start_xz.x,
+            self.terrain.height(start_xz.x, start_xz.z) + 1.1,
+            start_xz.z,
+        );
 
         CpuDriver {
             vehicle: Vehicle::new(pos, self.course.start_heading),
@@ -330,7 +335,11 @@ impl Game {
         self.last_controls = controls;
         self.step_physics(controls, racing, dt);
 
-        self.airtime = if self.vehicle.airborne() { self.airtime + dt } else { 0.0 };
+        self.airtime = if self.vehicle.airborne() {
+            self.airtime + dt
+        } else {
+            0.0
+        };
         if self.vehicle.recovered {
             self.camera.snap(&self.vehicle);
         }
@@ -347,7 +356,8 @@ impl Game {
         }
 
         self.dust.spawn(&self.vehicle, dt);
-        self.chunks.update(&self.terrain, self.camera.position(), self.sun());
+        self.chunks
+            .update(&self.terrain, self.camera.position(), self.sun());
 
         if let Some((_, remaining)) = &mut self.message {
             *remaining -= dt;
@@ -368,7 +378,8 @@ impl Game {
         let mut steps = 0;
         let mut impact: f32 = 0.0;
         while self.accumulator >= PHYSICS_DT && steps < MAX_PHYSICS_STEPS {
-            self.vehicle.step(&self.terrain, &self.tuning, controls, PHYSICS_DT);
+            self.vehicle
+                .step(&self.terrain, &self.tuning, controls, PHYSICS_DT);
             impact = impact.max(self.vehicle.last_impact);
 
             for driver in &mut self.cpu_drivers {
@@ -378,7 +389,9 @@ impl Game {
                 } else {
                     Controls::default()
                 };
-                driver.vehicle.step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
+                driver
+                    .vehicle
+                    .step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
             }
 
             self.accumulator -= PHYSICS_DT;
@@ -442,7 +455,8 @@ impl Game {
 
         // Pass four: resolve the offscreen scene onto the screen through the
         // bloom and tone mapping chain, then the interface on top of that.
-        self.renderer.present(self.vehicle.speed() / self.tuning.top_speed);
+        self.renderer
+            .present(self.vehicle.speed() / self.tuning.top_speed);
         hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
         self.draw_interface(&camera3d);
 
@@ -460,8 +474,11 @@ impl Game {
         let focus = self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0;
 
         let buggy = render::buggy_mesh(&self.vehicle);
-        let cpu_buggies: Vec<_> =
-            self.cpu_drivers.iter().map(|driver| render::buggy_mesh_coloured(&driver.vehicle, driver.colour)).collect();
+        let cpu_buggies: Vec<_> = self
+            .cpu_drivers
+            .iter()
+            .map(|driver| render::buggy_mesh_coloured(&driver.vehicle, driver.colour))
+            .collect();
         let casters = self
             .chunks
             .meshes_near(focus, gfx::shadow_radius())
@@ -478,19 +495,29 @@ impl Game {
     /// grain the ripples throw away anyway. The renderer clips everything below
     /// the waterline for the duration of the pass, so the lake bed does not fold
     /// up into the sky.
-    fn reflection_pass(&mut self, camera3d: &Camera3D, time: f32, sun: Vec3, sky: &gfx::SkyPalette) {
-        let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else { return };
+    fn reflection_pass(
+        &mut self,
+        camera3d: &Camera3D,
+        time: f32,
+        sun: Vec3,
+        sky: &gfx::SkyPalette,
+    ) {
+        let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else {
+            return;
+        };
         let fog_range = self.fog_range();
 
         self.renderer.draw_sky(eye, sun, sky);
 
-        self.renderer.bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
+        self.renderer
+            .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
         for mesh in self.chunks.meshes() {
             draw_mesh(mesh);
         }
         draw_mesh(&render::flags_mesh(&self.course, time));
 
-        self.renderer.bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
+        self.renderer
+            .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
         draw_mesh(&render::buggy_mesh(&self.vehicle));
         for driver in &self.cpu_drivers {
             draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
@@ -511,7 +538,8 @@ impl Game {
         self.renderer.draw_sky(eye, sun, sky);
 
         // Solid geometry, filling the depth buffer.
-        self.renderer.bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
+        self.renderer
+            .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         for mesh in self.chunks.meshes() {
             draw_mesh(mesh);
         }
@@ -519,7 +547,8 @@ impl Game {
 
         // The buggy gets a stronger highlight than the landscape: it is the one
         // painted, glossy thing in the scene.
-        self.renderer.bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
+        self.renderer
+            .bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
         if self.camera.mode != camera::CameraMode::Cockpit {
             draw_mesh(&render::buggy_mesh(&self.vehicle));
         }
@@ -528,7 +557,8 @@ impl Game {
         }
 
         // Then everything see-through, drawn last so it blends over the world.
-        self.renderer.draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
+        self.renderer
+            .draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if let Some(mesh) = render::beacon_mesh(&self.course, time) {
@@ -550,7 +580,12 @@ impl Game {
             Screen::Title => {
                 // Blink the caret twice a second while the seed is being typed.
                 let blink = (get_time() * 2.0) as i64 % 2 == 0;
-                hud::draw_title(&self.seed_input, self.records.best(self.parsed_seed()), blink, font);
+                hud::draw_title(
+                    &self.seed_input,
+                    self.records.best(self.parsed_seed()),
+                    blink,
+                    font,
+                );
             }
             Screen::Racing => self.draw_race_hud(camera3d),
             Screen::Results => {
@@ -684,7 +719,9 @@ fn clear_distance(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> f3
 /// way, and lift off when badly out of shape. It exists to exercise the
 /// simulation, not to set records.
 pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Controls {
-    let Some(flag) = course.target() else { return Controls::default() };
+    let Some(flag) = course.target() else {
+        return Controls::default();
+    };
 
     let pos = Vec2::new(vehicle.pos.x, vehicle.pos.z);
     let to_flag = Vec2::new(flag.pos.x - vehicle.pos.x, flag.pos.z - vehicle.pos.z);
@@ -769,7 +806,11 @@ pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Contr
 
     // Back off the power when pointing well away from the flag, so the car can
     // actually turn instead of understeering past it.
-    let throttle = if error.abs() > 1.2 && vehicle.speed() > 14.0 { -0.4 } else { 1.0 };
+    let throttle = if error.abs() > 1.2 && vehicle.speed() > 14.0 {
+        -0.4
+    } else {
+        1.0
+    };
 
     // Airborne, the steering axis becomes roll - so let go of it, or the
     // autopilot barrel-rolls itself on every jump.
@@ -839,8 +880,13 @@ struct Options {
 }
 
 fn parse_args() -> Options {
-    let mut options =
-        Options { seed: None, inspect: false, demo: false, bench: None, bench_seconds: 60.0 };
+    let mut options = Options {
+        seed: None,
+        inspect: false,
+        demo: false,
+        bench: None,
+        bench_seconds: 60.0,
+    };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
     let mut leftover: Option<String> = None;
@@ -889,7 +935,11 @@ fn inspect(seed: u64) {
         config::WATER_LEVEL
     );
     for (index, flag) in course.flags.iter().enumerate() {
-        let previous = if index == 0 { course.start } else { course.flags[index - 1].pos };
+        let previous = if index == 0 {
+            course.start
+        } else {
+            course.flags[index - 1].pos
+        };
         let leg = Vec2::new(flag.pos.x - previous.x, flag.pos.z - previous.z).length();
         println!(
             "flag {:>2}  ({:>7.1}, {:>7.1})  height {:>6.1} m  slope {:.2}  leg {:>6.1} m",
@@ -951,7 +1001,9 @@ fn window_conf() -> Conf {
 #[macroquad::main(window_conf)]
 async fn main() {
     let options = parse_args();
-    let seed = options.seed.unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
+    let seed = options
+        .seed
+        .unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
 
     if options.inspect {
         inspect(seed);

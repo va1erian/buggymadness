@@ -145,10 +145,26 @@ impl Vehicle {
         let specs = [
             // Front left, front right, rear left, rear right. Forward is -Z, so
             // the front axle sits at negative z.
-            WheelSpec { mount: Vec3::new(-track, mount_y, -wheelbase), steered: true, driven: true },
-            WheelSpec { mount: Vec3::new(track, mount_y, -wheelbase), steered: true, driven: true },
-            WheelSpec { mount: Vec3::new(-track, mount_y, wheelbase), steered: false, driven: true },
-            WheelSpec { mount: Vec3::new(track, mount_y, wheelbase), steered: false, driven: true },
+            WheelSpec {
+                mount: Vec3::new(-track, mount_y, -wheelbase),
+                steered: true,
+                driven: true,
+            },
+            WheelSpec {
+                mount: Vec3::new(track, mount_y, -wheelbase),
+                steered: true,
+                driven: true,
+            },
+            WheelSpec {
+                mount: Vec3::new(-track, mount_y, wheelbase),
+                steered: false,
+                driven: true,
+            },
+            WheelSpec {
+                mount: Vec3::new(track, mount_y, wheelbase),
+                steered: false,
+                driven: true,
+            },
         ];
 
         Self {
@@ -272,7 +288,11 @@ impl Vehicle {
         self.recovered = false;
         self.last_impact = 0.0;
 
-        self.airborne_for = if self.airborne() { self.airborne_for + dt } else { 0.0 };
+        self.airborne_for = if self.airborne() {
+            self.airborne_for + dt
+        } else {
+            0.0
+        };
 
         self.update_steering(tuning, controls, dt);
         self.update_boost(tuning, controls, dt);
@@ -301,11 +321,13 @@ impl Vehicle {
         // Lock is reduced with speed: full lock at 40 m/s would be an instant
         // spin, and it stops the car darting under small stick inputs.
         let speed_factor = (self.speed() / tuning.top_speed).clamp(0.0, 1.0);
-        let max_steer = tuning.max_steer * (1.0 - (1.0 - tuning.steer_speed_falloff) * speed_factor);
+        let max_steer =
+            tuning.max_steer * (1.0 - (1.0 - tuning.steer_speed_falloff) * speed_factor);
         let target = controls.steer.clamp(-1.0, 1.0) * max_steer;
 
         // The rack moves at a finite rate, which is what gives steering weight.
-        let delta = (target - self.steer_angle).clamp(-tuning.steer_rate * dt, tuning.steer_rate * dt);
+        let delta =
+            (target - self.steer_angle).clamp(-tuning.steer_rate * dt, tuning.steer_rate * dt);
         self.steer_angle += delta;
     }
 
@@ -336,7 +358,14 @@ impl Vehicle {
     // Suspension
     // -----------------------------------------------------------------------
 
-    fn apply_suspension(&mut self, terrain: &Terrain, tuning: &Tuning, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_suspension(
+        &mut self,
+        terrain: &Terrain,
+        tuning: &Tuning,
+        dt: f32,
+        force: &mut Vec3,
+        torque: &mut Vec3,
+    ) {
         let up = self.up();
         let strut_dir = -up;
         let max_reach = tuning.suspension_rest + WHEEL_RADIUS;
@@ -350,8 +379,9 @@ impl Vehicle {
                 // Wheel hanging in the air: let the spring extend at a finite
                 // rate so the wheel visibly droops rather than snapping out.
                 let wheel = &mut self.wheels[i];
-                wheel.suspension_length =
-                    (wheel.suspension_length + tuning.suspension_travel * 4.0 * dt).min(tuning.suspension_rest);
+                wheel.suspension_length = (wheel.suspension_length
+                    + tuning.suspension_travel * 4.0 * dt)
+                    .min(tuning.suspension_rest);
                 wheel.compression = 0.0;
                 wheel.grounded = false;
                 wheel.load = 0.0;
@@ -362,8 +392,10 @@ impl Vehicle {
 
             // The ray hits the ground; the wheel centre sits one radius short of
             // it, measured along the strut.
-            let length = (distance - WHEEL_RADIUS)
-                .clamp(tuning.suspension_rest - tuning.suspension_travel, tuning.suspension_rest);
+            let length = (distance - WHEEL_RADIUS).clamp(
+                tuning.suspension_rest - tuning.suspension_travel,
+                tuning.suspension_rest,
+            );
             let compression = tuning.suspension_rest - length;
             let contact_point = mount + strut_dir * distance;
 
@@ -386,7 +418,11 @@ impl Vehicle {
             // Damper. The rate of compression comes from the strut length
             // change, which already folds in both body motion and terrain shape.
             let velocity = (previous_length - length) / dt;
-            let damping = if velocity > 0.0 { tuning.suspension_damp_bump } else { tuning.suspension_damp_rebound };
+            let damping = if velocity > 0.0 {
+                tuning.suspension_damp_bump
+            } else {
+                tuning.suspension_damp_rebound
+            };
             let magnitude = (magnitude + damping * velocity).max(0.0);
 
             // Push along the ground normal rather than the strut axis, scaled by
@@ -430,7 +466,14 @@ impl Vehicle {
     // Tyres
     // -----------------------------------------------------------------------
 
-    fn apply_tyres(&mut self, tuning: &Tuning, controls: Controls, dt: f32, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_tyres(
+        &mut self,
+        tuning: &Tuning,
+        controls: Controls,
+        dt: f32,
+        force: &mut Vec3,
+        torque: &mut Vec3,
+    ) {
         /// Forward speed the slip angle is measured against near standstill, so
         /// the ratio cannot blow up as the car stops.
         const SLIP_REFERENCE_SPEED: f32 = 3.0;
@@ -459,7 +502,11 @@ impl Vehicle {
             let normal = wheel.contact_normal;
 
             // Tyre frame: the wheel heading projected onto the contact plane.
-            let steer = if wheel.spec.steered { self.steer_rotation() } else { Quat::IDENTITY };
+            let steer = if wheel.spec.steered {
+                self.steer_rotation()
+            } else {
+                Quat::IDENTITY
+            };
             let heading = self.rot * (steer * Vec3::NEG_Z);
             let forward = (heading - normal * heading.dot(normal)).normalize_or_zero();
             if forward.length_squared() < 0.5 {
@@ -483,7 +530,10 @@ impl Vehicle {
                 // running out of revs. Boost raises both the force and the speed
                 // that force is available up to.
                 let (force, ceiling) = if self.boosting {
-                    (tuning.engine_force * tuning.boost_force_scale, tuning.top_speed * tuning.boost_speed_scale)
+                    (
+                        tuning.engine_force * tuning.boost_force_scale,
+                        tuning.top_speed * tuning.boost_speed_scale,
+                    )
                 } else {
                     (tuning.engine_force, tuning.top_speed)
                 };
@@ -569,13 +619,23 @@ impl Vehicle {
     /// Penalty forces at the chassis corners. This is what stops the body from
     /// sinking into a hillside when the suspension has run out of travel, and
     /// what makes a nose-first landing dig in and scrub off speed.
-    fn apply_body_collision(&mut self, terrain: &Terrain, tuning: &Tuning, force: &mut Vec3, torque: &mut Vec3) {
+    fn apply_body_collision(
+        &mut self,
+        terrain: &Terrain,
+        tuning: &Tuning,
+        force: &mut Vec3,
+        torque: &mut Vec3,
+    ) {
         let h = CHASSIS_HALF;
         let corners = [
-            Vec3::new(-h.x, -h.y, -h.z), Vec3::new(h.x, -h.y, -h.z),
-            Vec3::new(-h.x, -h.y, h.z), Vec3::new(h.x, -h.y, h.z),
-            Vec3::new(-h.x, h.y, -h.z), Vec3::new(h.x, h.y, -h.z),
-            Vec3::new(-h.x, h.y, h.z), Vec3::new(h.x, h.y, h.z),
+            Vec3::new(-h.x, -h.y, -h.z),
+            Vec3::new(h.x, -h.y, -h.z),
+            Vec3::new(-h.x, -h.y, h.z),
+            Vec3::new(h.x, -h.y, h.z),
+            Vec3::new(-h.x, h.y, -h.z),
+            Vec3::new(h.x, h.y, -h.z),
+            Vec3::new(-h.x, h.y, h.z),
+            Vec3::new(h.x, h.y, h.z),
         ];
 
         for corner in corners {
@@ -600,7 +660,8 @@ impl Vehicle {
 
             // Scrape: friction against the sliding part of the contact velocity.
             let tangential = contact_velocity - normal * approach;
-            let scrape = -tangential.normalize_or_zero() * (magnitude * tuning.body_collision_friction);
+            let scrape =
+                -tangential.normalize_or_zero() * (magnitude * tuning.body_collision_friction);
 
             let total = normal * magnitude + scrape;
             *force += total;
@@ -635,9 +696,11 @@ impl Vehicle {
         // Buoyancy exceeds the weight at full submersion, so the buggy bobs back
         // up and floats rather than settling on the bottom, and the drag makes
         // water expensive in time without making it a trap.
-        *force += Vec3::Y * (tuning.mass * tuning.gravity * tuning.water_buoyancy * self.submersion);
+        *force +=
+            Vec3::Y * (tuning.mass * tuning.gravity * tuning.water_buoyancy * self.submersion);
         *force -= Vec3::Y * (self.vel.y * tuning.water_heave_damping * self.submersion);
-        *force -= self.vel * ((speed * tuning.water_drag_quadratic + tuning.water_drag_linear) * self.submersion);
+        *force -= self.vel
+            * ((speed * tuning.water_drag_quadratic + tuning.water_drag_linear) * self.submersion);
     }
 
     /// Mid-air attitude control, the Motocross Madness trick: with no wheels on
@@ -646,7 +709,13 @@ impl Vehicle {
     /// Three things happen here, in increasing order of how much they help:
     /// direct torque from the sticks, passive self-righting towards level, and a
     /// landing assist that aims the chassis at the slope it is about to hit.
-    fn apply_air_control(&mut self, terrain: &Terrain, tuning: &Tuning, controls: Controls, torque: &mut Vec3) {
+    fn apply_air_control(
+        &mut self,
+        terrain: &Terrain,
+        tuning: &Tuning,
+        controls: Controls,
+        torque: &mut Vec3,
+    ) {
         // The assist runs with a single wheel down as well as with none: a car
         // that has caught one corner on landing is exactly the case that needs
         // straightening out, and refusing to help there is what turns a heavy
@@ -683,13 +752,20 @@ impl Vehicle {
         let closing = height < tuning.landing_assist_height && self.vel.y < 0.0;
         let (target_up, strength) = if closing {
             let proximity = 1.0 - (height / tuning.landing_assist_height).clamp(0.0, 1.0);
-            (terrain.normal(self.pos.x, self.pos.z), tuning.landing_assist * proximity)
+            (
+                terrain.normal(self.pos.x, self.pos.z),
+                tuning.landing_assist * proximity,
+            )
         } else {
             (Vec3::Y, tuning.air_self_right)
         };
 
         // Assist, do not fight: back right off while the driver is steering.
-        let authority = if steering > 0.05 { tuning.air_self_right_with_input } else { 1.0 };
+        let authority = if steering > 0.05 {
+            tuning.air_self_right_with_input
+        } else {
+            1.0
+        };
 
         // The cross product of current and target up is an axis-angle rotation
         // straight to the target, which is exactly the torque wanted.
@@ -721,7 +797,11 @@ impl Vehicle {
         let body_alpha = body_torque / Self::inertia(tuning);
         self.ang_vel += self.rot * body_alpha * dt;
 
-        let damping = if self.airborne() { tuning.angular_damping_air } else { tuning.angular_damping_ground };
+        let damping = if self.airborne() {
+            tuning.angular_damping_air
+        } else {
+            tuning.angular_damping_ground
+        };
         self.ang_vel *= (-damping * dt).exp();
 
         // Quaternion derivative: dq/dt = 1/2 * omega * q.
@@ -786,9 +866,7 @@ impl Vehicle {
         // jitters the velocity, and a threshold that resets the timer on every
         // twitch never reaches its grace period.
         let on_its_roof = self.up().y < 0.25 && self.vel.length() < 7.0;
-        let wedged = self.vel.length() < 2.0
-            && controls.throttle.abs() > 0.2
-            && !self.airborne();
+        let wedged = self.vel.length() < 2.0 && controls.throttle.abs() > 0.2 && !self.airborne();
 
         // Drowning is tracked on its own clock: floating in a pool needs no
         // driver input to be a dead end, so it must not depend on the throttle
@@ -812,7 +890,11 @@ impl Vehicle {
         }
 
         self.stuck_for += dt;
-        let grace = if on_its_roof { UPSIDE_DOWN_GRACE } else { WEDGED_GRACE };
+        let grace = if on_its_roof {
+            UPSIDE_DOWN_GRACE
+        } else {
+            WEDGED_GRACE
+        };
         if self.stuck_for > grace {
             self.reset(terrain);
             self.recovered = true;
@@ -935,7 +1017,12 @@ mod tests {
         let bed = terrain.height(x, z);
         let mut vehicle = Vehicle::new(Vec3::new(x, WATER_LEVEL - 4.0, z), 0.0);
         // Stops short of the drowning grace, so this measures buoyancy alone.
-        run(&mut vehicle, &terrain, Controls::default(), DROWNING_GRACE - 1.0);
+        run(
+            &mut vehicle,
+            &terrain,
+            Controls::default(),
+            DROWNING_GRACE - 1.0,
+        );
 
         assert!(
             vehicle.pos.y > bed + 2.0,
@@ -955,7 +1042,12 @@ mod tests {
         let (x, z) = deep_water(&terrain, 6.0);
 
         let mut vehicle = Vehicle::new(Vec3::new(x, WATER_LEVEL - 4.0, z), 0.0);
-        run(&mut vehicle, &terrain, Controls::default(), DROWNING_GRACE + 2.0);
+        run(
+            &mut vehicle,
+            &terrain,
+            Controls::default(),
+            DROWNING_GRACE + 2.0,
+        );
 
         let ground = terrain.height(vehicle.pos.x, vehicle.pos.z);
         assert!(
@@ -965,7 +1057,13 @@ mod tests {
     }
 
     /// Runs with a modified tuning, so the plumbing itself is under test.
-    fn run_with(vehicle: &mut Vehicle, terrain: &Terrain, tuning: &Tuning, controls: Controls, seconds: f32) {
+    fn run_with(
+        vehicle: &mut Vehicle,
+        terrain: &Terrain,
+        tuning: &Tuning,
+        controls: Controls,
+        seconds: f32,
+    ) {
         for _ in 0..(seconds / PHYSICS_DT) as u32 {
             vehicle.step(terrain, tuning, controls, PHYSICS_DT);
         }
@@ -976,10 +1074,16 @@ mod tests {
         let terrain = Terrain::new(1337);
         let (x, z) = flat_ground(&terrain);
         let start = Vec3::new(x, terrain.height(x, z) + 1.0, z);
-        let throttle = Controls { throttle: 1.0, ..Default::default() };
+        let throttle = Controls {
+            throttle: 1.0,
+            ..Default::default()
+        };
 
         let drive_for = |engine_force: f32| {
-            let tuning = Tuning { engine_force, ..Default::default() };
+            let tuning = Tuning {
+                engine_force,
+                ..Default::default()
+            };
             let mut vehicle = Vehicle::new(start, 0.0);
             run_with(&mut vehicle, &terrain, &tuning, Controls::default(), 1.5);
             run_with(&mut vehicle, &terrain, &tuning, throttle, 2.5);
@@ -1002,10 +1106,22 @@ mod tests {
         let (x, z) = flat_ground(&terrain);
 
         let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
-        run(&mut vehicle, &terrain, Controls { throttle: 1.0, ..Default::default() }, 3.0);
+        run(
+            &mut vehicle,
+            &terrain,
+            Controls {
+                throttle: 1.0,
+                ..Default::default()
+            },
+            3.0,
+        );
 
         // Turn while still on the throttle - the case that used to spin it.
-        let cornering = Controls { throttle: 1.0, steer: 0.7, ..Default::default() };
+        let cornering = Controls {
+            throttle: 1.0,
+            steer: 0.7,
+            ..Default::default()
+        };
         run(&mut vehicle, &terrain, cornering, 2.0);
 
         // Sideslip: the angle between where the nose points and where the car is
@@ -1014,7 +1130,11 @@ mod tests {
         // sideways and this is near a right angle.
         let heading = Vec2::new(vehicle.forward().x, vehicle.forward().z).normalize_or_zero();
         let travel = Vec2::new(vehicle.vel.x, vehicle.vel.z);
-        assert!(travel.length() > 4.0, "buggy barely moved: {} m/s", travel.length());
+        assert!(
+            travel.length() > 4.0,
+            "buggy barely moved: {} m/s",
+            travel.length()
+        );
 
         let sideslip = heading.perp_dot(travel.normalize()).abs().asin();
         assert!(
@@ -1043,7 +1163,12 @@ mod tests {
         // benchmark went from a crash every 8 seconds to one every 40 on the
         // strength of getting it the right way round.
         let half_track = vehicle.wheels[0].spec.mount.x.abs();
-        let contact = vehicle.wheels.iter().map(|w| w.contact_point.y).sum::<f32>() / 4.0;
+        let contact = vehicle
+            .wheels
+            .iter()
+            .map(|w| w.contact_point.y)
+            .sum::<f32>()
+            / 4.0;
         let centre_of_mass_height = vehicle.pos.y - contact;
         let threshold = half_track / centre_of_mass_height;
 
@@ -1066,7 +1191,11 @@ mod tests {
         // through it. Airborne, that axis is roll - but only once the car has
         // been off the ground long enough to mean it.
         vehicle.vel.y = 4.0;
-        let steering = Controls { throttle: 1.0, steer: 1.0, ..Default::default() };
+        let steering = Controls {
+            throttle: 1.0,
+            steer: 1.0,
+            ..Default::default()
+        };
         run(&mut vehicle, &terrain, steering, 0.30);
 
         assert!(
@@ -1083,13 +1212,26 @@ mod tests {
 
         // Drive on dry land first, so there is a safe spot to go back to.
         let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
-        run(&mut vehicle, &terrain, Controls { throttle: 1.0, ..Default::default() }, 3.0);
+        run(
+            &mut vehicle,
+            &terrain,
+            Controls {
+                throttle: 1.0,
+                ..Default::default()
+            },
+            3.0,
+        );
 
         // Then drop it in a lake and let it drown.
         let (wx, wz) = deep_water(&terrain, 6.0);
         vehicle.pos = Vec3::new(wx, WATER_LEVEL - 4.0, wz);
         vehicle.vel = Vec3::ZERO;
-        run(&mut vehicle, &terrain, Controls::default(), DROWNING_GRACE + 2.0);
+        run(
+            &mut vehicle,
+            &terrain,
+            Controls::default(),
+            DROWNING_GRACE + 2.0,
+        );
 
         // Not merely dry: far enough above the water line that it does not just
         // slide back in.
@@ -1112,7 +1254,11 @@ mod tests {
         let _ = ground;
         run(&mut vehicle, &terrain, Controls::default(), 6.0);
 
-        assert!(vehicle.up().y > 0.5, "buggy is still upside down: up = {:?}", vehicle.up());
+        assert!(
+            vehicle.up().y > 0.5,
+            "buggy is still upside down: up = {:?}",
+            vehicle.up()
+        );
     }
 
     #[test]
@@ -1124,11 +1270,16 @@ mod tests {
         run(&mut vehicle, &terrain, Controls::default(), 6.0);
 
         assert_eq!(
-            vehicle.grounded_wheels(), 4,
+            vehicle.grounded_wheels(),
+            4,
             "buggy is resting on only {} wheels",
             vehicle.grounded_wheels()
         );
-        assert!(vehicle.speed() < 0.2, "buggy is creeping at {} m/s", vehicle.speed());
+        assert!(
+            vehicle.speed() < 0.2,
+            "buggy is creeping at {} m/s",
+            vehicle.speed()
+        );
 
         // The floor of the chassis must still clear the ground, or the buggy
         // beaches itself on crests with no wheel able to find traction.
@@ -1148,7 +1299,10 @@ mod tests {
         let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
         run(&mut vehicle, &terrain, Controls::default(), 2.0);
 
-        let controls = Controls { throttle: 1.0, ..Default::default() };
+        let controls = Controls {
+            throttle: 1.0,
+            ..Default::default()
+        };
         run(&mut vehicle, &terrain, controls, 3.0);
 
         assert!(
@@ -1164,9 +1318,21 @@ mod tests {
         let (x, z) = flat_ground(&terrain);
 
         let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
-        run(&mut vehicle, &terrain, Controls { throttle: 1.0, ..Default::default() }, 2.5);
+        run(
+            &mut vehicle,
+            &terrain,
+            Controls {
+                throttle: 1.0,
+                ..Default::default()
+            },
+            2.5,
+        );
 
-        let controls = Controls { throttle: 0.6, steer: 1.0, ..Default::default() };
+        let controls = Controls {
+            throttle: 0.6,
+            steer: 1.0,
+            ..Default::default()
+        };
         run(&mut vehicle, &terrain, controls, 0.8);
 
         // Measured as a yaw rate rather than a heading change: given long enough

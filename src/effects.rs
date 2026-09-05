@@ -159,7 +159,11 @@ impl Dust {
         if vertices.is_empty() {
             None
         } else {
-            Some(Mesh { vertices, indices, texture: None })
+            Some(Mesh {
+                vertices,
+                indices,
+                texture: None,
+            })
         }
     }
 }

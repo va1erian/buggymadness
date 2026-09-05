@@ -10,8 +10,8 @@ use macroquad::math::{Quat, Vec3};
 use macroquad::models::Mesh;
 
 use crate::config::{FLAG_PICKUP_RADIUS, WHEEL_RADIUS, WHEEL_WIDTH};
-use crate::mesh::MeshBuilder;
 use crate::course::Course;
+use crate::mesh::MeshBuilder;
 use crate::vehicle::Vehicle;
 
 // ---------------------------------------------------------------------------
@@ -40,37 +40,117 @@ pub fn buggy_mesh_coloured(vehicle: &Vehicle, body_colour: Vec3) -> Mesh {
     let (pos, rot) = (vehicle.pos, vehicle.rot);
 
     // Tub, nose and engine bay.
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.30, 0.10), Vec3::new(0.62, 0.26, 1.25), body_colour, 1.0);
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.40, -1.30), Vec3::new(0.52, 0.13, 0.30), body_colour * 0.9, 1.0);
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.64, 1.10), Vec3::new(0.40, 0.24, 0.34), TRIM_COLOUR, 1.0);
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.64, 0.25), Vec3::new(0.24, 0.22, 0.22), TRIM_COLOUR, 1.0);
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 0.30, 0.10),
+        Vec3::new(0.62, 0.26, 1.25),
+        body_colour,
+        1.0,
+    );
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 0.40, -1.30),
+        Vec3::new(0.52, 0.13, 0.30),
+        body_colour * 0.9,
+        1.0,
+    );
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 0.64, 1.10),
+        Vec3::new(0.40, 0.24, 0.34),
+        TRIM_COLOUR,
+        1.0,
+    );
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 0.64, 0.25),
+        Vec3::new(0.24, 0.22, 0.22),
+        TRIM_COLOUR,
+        1.0,
+    );
 
     // Roll cage: four uprights tied together by rails.
     for x in [-0.55, 0.55] {
         for z in [-0.30, 0.60] {
-            builder.box_at(pos, rot, Vec3::new(x, 0.88, z), Vec3::new(0.05, 0.34, 0.05), CAGE_COLOUR, 1.0);
+            builder.box_at(
+                pos,
+                rot,
+                Vec3::new(x, 0.88, z),
+                Vec3::new(0.05, 0.34, 0.05),
+                CAGE_COLOUR,
+                1.0,
+            );
         }
-        builder.box_at(pos, rot, Vec3::new(x, 1.20, 0.15), Vec3::new(0.05, 0.05, 0.50), CAGE_COLOUR, 1.0);
+        builder.box_at(
+            pos,
+            rot,
+            Vec3::new(x, 1.20, 0.15),
+            Vec3::new(0.05, 0.05, 0.50),
+            CAGE_COLOUR,
+            1.0,
+        );
     }
-    builder.box_at(pos, rot, Vec3::new(0.0, 1.20, -0.30), Vec3::new(0.58, 0.05, 0.05), CAGE_COLOUR, 1.0);
-    builder.box_at(pos, rot, Vec3::new(0.0, 1.20, 0.60), Vec3::new(0.58, 0.05, 0.05), CAGE_COLOUR, 1.0);
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 1.20, -0.30),
+        Vec3::new(0.58, 0.05, 0.05),
+        CAGE_COLOUR,
+        1.0,
+    );
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 1.20, 0.60),
+        Vec3::new(0.58, 0.05, 0.05),
+        CAGE_COLOUR,
+        1.0,
+    );
 
     // Light bar across the nose.
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.72, -1.20), Vec3::new(0.44, 0.05, 0.06), TRIM_COLOUR, 1.0);
+    builder.box_at(
+        pos,
+        rot,
+        Vec3::new(0.0, 0.72, -1.20),
+        Vec3::new(0.44, 0.05, 0.06),
+        TRIM_COLOUR,
+        1.0,
+    );
     for x in [-0.28, 0.28] {
-        builder.box_at(pos, rot, Vec3::new(x, 0.80, -1.22), Vec3::new(0.11, 0.09, 0.05), Vec3::new(1.0, 0.96, 0.72), 1.0);
+        builder.box_at(
+            pos,
+            rot,
+            Vec3::new(x, 0.80, -1.22),
+            Vec3::new(0.11, 0.09, 0.05),
+            Vec3::new(1.0, 0.96, 0.72),
+            1.0,
+        );
     }
 
     // Wheels, each carrying its own steer angle, suspension travel and spin.
     for wheel in &vehicle.wheels {
-        let steer = if wheel.spec.steered { vehicle.steer_rotation() } else { Quat::IDENTITY };
+        let steer = if wheel.spec.steered {
+            vehicle.steer_rotation()
+        } else {
+            Quat::IDENTITY
+        };
         let spin = Quat::from_rotation_x(-wheel.spin);
         let hub = wheel.centre(pos, rot);
 
         let wheel_rot = rot * steer * spin;
         builder.cylinder(hub, wheel_rot, WHEEL_RADIUS, WHEEL_WIDTH * 0.5, TYRE_COLOUR);
         // A pale hub inside the tyre, so the wheel visibly turns.
-        builder.cylinder(hub, wheel_rot, WHEEL_RADIUS * 0.42, WHEEL_WIDTH * 0.62, HUB_COLOUR);
+        builder.cylinder(
+            hub,
+            wheel_rot,
+            WHEEL_RADIUS * 0.42,
+            WHEEL_WIDTH * 0.62,
+            HUB_COLOUR,
+        );
 
         // Strut, drawn from the mount down to the hub so the travel is visible.
         let mount = pos + rot * wheel.spec.mount;
@@ -87,7 +167,13 @@ pub fn buggy_mesh_coloured(vehicle: &Vehicle, body_colour: Vec3) -> Mesh {
         // Trailing arm out to the hub. The track is wider than the tub, which
         // is what keeps the buggy on its wheels, and without an arm the wheels
         // look detached from it.
-        let inboard = pos + rot * Vec3::new(wheel.spec.mount.x.signum() * 0.55, -0.05, wheel.spec.mount.z);
+        let inboard = pos
+            + rot
+                * Vec3::new(
+                    wheel.spec.mount.x.signum() * 0.55,
+                    -0.05,
+                    wheel.spec.mount.z,
+                );
         let arm_half = ((hub - inboard).length() * 0.5).max(0.02);
         builder.box_at(
             (inboard + hub) * 0.5,
@@ -164,8 +250,22 @@ pub fn flags_mesh(course: &Course, time: f32) -> Mesh {
         let root = top - Vec3::Y * 1.2;
         let tip = Vec3::new(1.7, 0.0, wave);
         // Wound both ways, so the banner is visible from either side.
-        builder.quad(top, root, root + tip - Vec3::Y * 0.2, top + tip, colour, 1.0);
-        builder.quad(top + tip, root + tip - Vec3::Y * 0.2, root, top, colour * 0.8, 1.0);
+        builder.quad(
+            top,
+            root,
+            root + tip - Vec3::Y * 0.2,
+            top + tip,
+            colour,
+            1.0,
+        );
+        builder.quad(
+            top + tip,
+            root + tip - Vec3::Y * 0.2,
+            root,
+            top,
+            colour * 0.8,
+            1.0,
+        );
     }
 
     builder.finish()

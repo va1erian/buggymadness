@@ -107,7 +107,11 @@ pub fn sun_direction(elevation_deg: f32, azimuth_deg: f32) -> Vec3 {
     let elevation = elevation_deg.to_radians();
     let azimuth = azimuth_deg.to_radians();
     let horizontal = elevation.cos();
-    Vec3::new(horizontal * azimuth.sin(), elevation.sin(), horizontal * azimuth.cos())
+    Vec3::new(
+        horizontal * azimuth.sin(),
+        elevation.sin(),
+        horizontal * azimuth.cos(),
+    )
 }
 
 /// The high-noon palette: what the sky, ambient light and sun disc look like
@@ -147,7 +151,8 @@ const PALETTE_LOW_DEG: f32 = 8.0;
 const PALETTE_HIGH_DEG: f32 = 42.0;
 
 pub fn sky_palette(elevation_deg: f32) -> SkyPalette {
-    let t = ((elevation_deg - PALETTE_LOW_DEG) / (PALETTE_HIGH_DEG - PALETTE_LOW_DEG)).clamp(0.0, 1.0);
+    let t =
+        ((elevation_deg - PALETTE_LOW_DEG) / (PALETTE_HIGH_DEG - PALETTE_LOW_DEG)).clamp(0.0, 1.0);
     let t = t * t * (3.0 - 2.0 * t);
     SkyPalette {
         sun_color: SUN_COLOR_LOW.lerp(SUN_COLOR, t),
@@ -210,7 +215,10 @@ impl Renderer {
         let shadow_map = render_target_ex(
             SHADOW_RESOLUTION,
             SHADOW_RESOLUTION,
-            RenderTargetParams { depth: true, ..Default::default() },
+            RenderTargetParams {
+                depth: true,
+                ..Default::default()
+            },
         );
         shadow_map.texture.set_filter(FilterMode::Linear);
 
@@ -298,17 +306,35 @@ impl Renderer {
         let bright = self.bright.as_ref().expect("checked by post_enabled");
         let blur = self.blur.as_ref().expect("checked by post_enabled");
         let composite = self.composite.as_ref().expect("checked by post_enabled");
-        let bloom_size = vec2(self.bloom[0].texture.width(), self.bloom[0].texture.height());
+        let bloom_size = vec2(
+            self.bloom[0].texture.width(),
+            self.bloom[0].texture.height(),
+        );
 
         // Bright pass: scene into bloom[0], at reduced resolution.
         bright.set_uniform("threshold", 0.72f32);
-        blit(&self.scene.texture, Some(&self.bloom[0]), bright, bloom_size);
+        blit(
+            &self.scene.texture,
+            Some(&self.bloom[0]),
+            bright,
+            bloom_size,
+        );
 
         // Two separable blur passes, ping-ponging between the bloom targets.
         blur.set_uniform("direction", Vec2::new(1.0 / bloom_size.x, 0.0));
-        blit(&self.bloom[0].texture, Some(&self.bloom[1]), blur, bloom_size);
+        blit(
+            &self.bloom[0].texture,
+            Some(&self.bloom[1]),
+            blur,
+            bloom_size,
+        );
         blur.set_uniform("direction", Vec2::new(0.0, 1.0 / bloom_size.y));
-        blit(&self.bloom[1].texture, Some(&self.bloom[0]), blur, bloom_size);
+        blit(
+            &self.bloom[1].texture,
+            Some(&self.bloom[0]),
+            blur,
+            bloom_size,
+        );
 
         // Composite onto the screen.
         composite.set_uniform("bloom_strength", 0.55f32);
@@ -317,7 +343,12 @@ impl Renderer {
         composite.set_uniform("exposure", 1.30f32);
         composite.set_uniform("saturation", 1.08f32);
         composite.set_texture("bloom", self.bloom[0].texture.clone());
-        blit(&self.scene.texture, None, composite, vec2(screen_width(), screen_height()));
+        blit(
+            &self.scene.texture,
+            None,
+            composite,
+            vec2(screen_width(), screen_height()),
+        );
 
         set_default_camera();
     }
@@ -338,7 +369,12 @@ impl Renderer {
     /// resolution lands where the driver is looking. It is snapped to whole
     /// texels first: without that, moving the camera slides the sample grid
     /// under every static shadow and the edges crawl.
-    pub fn shadow_pass<'a>(&mut self, focus: Vec3, casters: impl Iterator<Item = &'a Mesh>, sun: Vec3) {
+    pub fn shadow_pass<'a>(
+        &mut self,
+        focus: Vec3,
+        casters: impl Iterator<Item = &'a Mesh>,
+        sun: Vec3,
+    ) {
         let texel = 2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32;
         let centre = Vec3::new(
             (focus.x / texel).floor() * texel,
@@ -513,7 +549,9 @@ impl Renderer {
         fog_range: Vec2,
     ) {
         self.build_water_mesh(terrain, camera.position);
-        let (Some(water), Some(mesh)) = (&self.water, &self.water_mesh) else { return };
+        let (Some(water), Some(mesh)) = (&self.water, &self.water_mesh) else {
+            return;
+        };
         let camera_position = camera.position;
 
         water.set_uniform("time", time);
@@ -525,7 +563,10 @@ impl Renderer {
         water.set_uniform("camera_position", camera_position);
         water.set_uniform("shallow_color", SHALLOW_WATER);
         water.set_uniform("deep_color", DEEP_WATER);
-        water.set_uniform("reflection_amount", if self.reflection_ready { 1.0f32 } else { 0.0 });
+        water.set_uniform(
+            "reflection_amount",
+            if self.reflection_ready { 1.0f32 } else { 0.0 },
+        );
         water.set_uniform("reflection_reach", REFLECTION_REACH);
         // The mirrored camera reuses the main camera's projection, so this is
         // the matrix the reflection buffer was drawn with as well.
@@ -623,7 +664,11 @@ impl Camera for MirrorCamera {
 /// drawn last.
 fn pipeline(depth: bool) -> PipelineParams {
     PipelineParams {
-        depth_test: if depth { Comparison::LessOrEqual } else { Comparison::Always },
+        depth_test: if depth {
+            Comparison::LessOrEqual
+        } else {
+            Comparison::Always
+        },
         depth_write: depth,
         color_blend: Some(BlendState::new(
             Equation::Add,
@@ -637,7 +682,10 @@ fn pipeline(depth: bool) -> PipelineParams {
 /// Compiles a material, reporting rather than panicking on failure so a driver
 /// that dislikes one shader does not take the whole game down.
 fn compile(name: &str, vertex: &str, fragment: &str, params: MaterialParams) -> Option<Material> {
-    if !matches!(unsafe { get_internal_gl() }.quad_context.info().backend, Backend::OpenGl) {
+    if !matches!(
+        unsafe { get_internal_gl() }.quad_context.info().backend,
+        Backend::OpenGl
+    ) {
         return None;
     }
     match load_material(ShaderSource::Glsl { vertex, fragment }, params) {
@@ -681,7 +729,10 @@ fn build_depth_material() -> Option<Material> {
         "depth",
         crate::shaders::DEPTH_VERTEX,
         &crate::shaders::depth_fragment(),
-        MaterialParams { pipeline_params: pipeline(true), ..Default::default() },
+        MaterialParams {
+            pipeline_params: pipeline(true),
+            ..Default::default()
+        },
     )
 }
 
@@ -781,7 +832,10 @@ fn build_water_material() -> Option<Material> {
 // ---------------------------------------------------------------------------
 
 fn screen_size() -> (u32, u32) {
-    (screen_width().max(1.0) as u32, screen_height().max(1.0) as u32)
+    (
+        screen_width().max(1.0) as u32,
+        screen_height().max(1.0) as u32,
+    )
 }
 
 fn build_scene_targets(
@@ -793,7 +847,10 @@ fn build_scene_targets(
     let scene = render_target_ex(
         (width as f32 * SUPERSAMPLE) as u32,
         (height as f32 * SUPERSAMPLE) as u32,
-        RenderTargetParams { depth: true, sample_count: 4 },
+        RenderTargetParams {
+            depth: true,
+            sample_count: 4,
+        },
     );
     scene.texture.set_filter(FilterMode::Linear);
 
@@ -812,7 +869,10 @@ fn build_scene_targets(
     let reflection = render_target_ex(
         (width / REFLECTION_DIVISOR).max(1),
         (height / REFLECTION_DIVISOR).max(1),
-        RenderTargetParams { depth: true, sample_count: 1 },
+        RenderTargetParams {
+            depth: true,
+            sample_count: 1,
+        },
     );
     reflection.texture.set_filter(FilterMode::Linear);
 
@@ -839,7 +899,11 @@ fn blit(source: &Texture2D, target: Option<&RenderTarget>, material: &Material, 
         0.0,
         0.0,
         WHITE,
-        DrawTextureParams { dest_size: Some(size), flip_y: true, ..Default::default() },
+        DrawTextureParams {
+            dest_size: Some(size),
+            flip_y: true,
+            ..Default::default()
+        },
     );
     gl_use_default_material();
 }
@@ -882,7 +946,14 @@ fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
         }
     }
 
-    (Mesh { vertices, indices, texture: None }, directions)
+    (
+        Mesh {
+            vertices,
+            indices,
+            texture: None,
+        },
+        directions,
+    )
 }
 
 /// Builds the water surface: a grid that follows the camera, snapped to whole
@@ -952,5 +1023,9 @@ fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
         }
     }
 
-    Mesh { vertices, indices, texture: None }
+    Mesh {
+        vertices,
+        indices,
+        texture: None,
+    }
 }

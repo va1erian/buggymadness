@@ -54,7 +54,10 @@ impl Course {
             let angle = phase + even + rng.range(-0.4, 0.4) * std::f32::consts::TAU / count as f32;
             let radius = mean_radius * rng.range(0.72, 1.3);
             let ideal = Vec2::new(angle.sin() * radius, angle.cos() * radius);
-            flags.push(Flag { pos: place_flag(terrain, ideal, &mut rng), split: None });
+            flags.push(Flag {
+                pos: place_flag(terrain, ideal, &mut rng),
+                split: None,
+            });
         }
 
         // Start just short of the first flag, facing it, on drivable ground.
@@ -116,7 +119,17 @@ struct Siting {
 
 /// Somewhere to plant a flag: dry, and flat enough to stop at.
 fn place_flag(terrain: &Terrain, ideal: Vec2, rng: &mut Rng) -> Vec3 {
-    place(terrain, ideal, rng, Siting { clearance: 2.5, good_enough: 0.30, attempts: 48, spread: 2.2 })
+    place(
+        terrain,
+        ideal,
+        rng,
+        Siting {
+            clearance: 2.5,
+            good_enough: 0.30,
+            attempts: 48,
+            spread: 2.2,
+        },
+    )
 }
 
 /// Somewhere to start: much stricter than a flag.
@@ -126,7 +139,17 @@ fn place_flag(terrain: &Terrain, ideal: Vec2, rng: &mut Rng) -> Vec3 {
 /// lake shore it slides *in* - so the start line demands genuinely flat ground
 /// well clear of the water, and is allowed to wander further to find it.
 fn place_start(terrain: &Terrain, ideal: Vec2, rng: &mut Rng) -> Vec3 {
-    place(terrain, ideal, rng, Siting { clearance: 7.0, good_enough: 0.10, attempts: 90, spread: 3.4 })
+    place(
+        terrain,
+        ideal,
+        rng,
+        Siting {
+            clearance: 7.0,
+            good_enough: 0.10,
+            attempts: 90,
+            spread: 3.4,
+        },
+    )
 }
 
 /// Finds a spot near `ideal` meeting `siting` as closely as it can.

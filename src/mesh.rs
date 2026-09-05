@@ -20,7 +20,11 @@ pub struct MeshBuilder {
 
 impl MeshBuilder {
     pub fn new() -> Self {
-        Self { vertices: Vec::new(), indices: Vec::new(), emissive: false }
+        Self {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            emissive: false,
+        }
     }
 
     /// Runs `body` with emissive surfaces enabled.
@@ -31,21 +35,27 @@ impl MeshBuilder {
     }
 
     pub fn finish(self) -> Mesh {
-        Mesh { vertices: self.vertices, indices: self.indices, texture: None }
+        Mesh {
+            vertices: self.vertices,
+            indices: self.indices,
+            texture: None,
+        }
     }
 
     /// Adds one triangle, wound counter-clockwise from `a`.
     pub fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3, base: Vec3, alpha: f32) {
         let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
         let first = self.push_face(normal, base, alpha, &[a, b, c]);
-        self.indices.extend_from_slice(&[first, first + 1, first + 2]);
+        self.indices
+            .extend_from_slice(&[first, first + 1, first + 2]);
     }
 
     /// Adds one quad, wound counter-clockwise from `a`.
     pub fn quad(&mut self, a: Vec3, b: Vec3, c: Vec3, d: Vec3, base: Vec3, alpha: f32) {
         let normal = (b - a).cross(d - a).normalize_or(Vec3::Y);
         let first = self.push_face(normal, base, alpha, &[a, b, c, d]);
-        self.indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
+        self.indices
+            .extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
     /// Appends the vertices of one flat face and returns the index of the first.
@@ -70,7 +80,15 @@ impl MeshBuilder {
 
     /// Adds an axis-aligned box in local space, transformed into the world by
     /// `pos` and `rot`.
-    pub fn box_at(&mut self, pos: Vec3, rot: Quat, centre: Vec3, half: Vec3, base: Vec3, alpha: f32) {
+    pub fn box_at(
+        &mut self,
+        pos: Vec3,
+        rot: Quat,
+        centre: Vec3,
+        half: Vec3,
+        base: Vec3,
+        alpha: f32,
+    ) {
         let corner = |x: f32, y: f32, z: f32| {
             pos + rot * (centre + Vec3::new(half.x * x, half.y * y, half.z * z))
         };
@@ -85,12 +103,54 @@ impl MeshBuilder {
         let top_front_right = corner(r, r, r);
         let top_front_left = corner(l, r, r);
 
-        self.quad(top_back_left, top_front_left, top_front_right, top_back_right, base, alpha);
-        self.quad(bottom_back_left, bottom_back_right, bottom_front_right, bottom_front_left, base * 0.55, alpha);
-        self.quad(bottom_front_left, bottom_front_right, top_front_right, top_front_left, base, alpha);
-        self.quad(bottom_back_right, bottom_back_left, top_back_left, top_back_right, base, alpha);
-        self.quad(bottom_back_left, bottom_front_left, top_front_left, top_back_left, base, alpha);
-        self.quad(bottom_front_right, bottom_back_right, top_back_right, top_front_right, base, alpha);
+        self.quad(
+            top_back_left,
+            top_front_left,
+            top_front_right,
+            top_back_right,
+            base,
+            alpha,
+        );
+        self.quad(
+            bottom_back_left,
+            bottom_back_right,
+            bottom_front_right,
+            bottom_front_left,
+            base * 0.55,
+            alpha,
+        );
+        self.quad(
+            bottom_front_left,
+            bottom_front_right,
+            top_front_right,
+            top_front_left,
+            base,
+            alpha,
+        );
+        self.quad(
+            bottom_back_right,
+            bottom_back_left,
+            top_back_left,
+            top_back_right,
+            base,
+            alpha,
+        );
+        self.quad(
+            bottom_back_left,
+            bottom_front_left,
+            top_front_left,
+            top_back_left,
+            base,
+            alpha,
+        );
+        self.quad(
+            bottom_front_right,
+            bottom_back_right,
+            top_back_right,
+            top_front_right,
+            base,
+            alpha,
+        );
     }
 
     /// Adds a cylinder centred on the world point `hub`, its axis along the X
@@ -117,7 +177,14 @@ impl MeshBuilder {
             let outer_right_0 = point(a0, half_width);
             let outer_right_1 = point(a1, half_width);
 
-            self.quad(outer_left_0, outer_right_0, outer_right_1, outer_left_1, tread, 1.0);
+            self.quad(
+                outer_left_0,
+                outer_right_0,
+                outer_right_1,
+                outer_left_1,
+                tread,
+                1.0,
+            );
             // End caps, as proper triangle fans. Building them as degenerate
             // quads collapses the cross product that derives the normal, and the
             // caps end up lit as though they faced straight up.

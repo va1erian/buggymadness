@@ -67,13 +67,8 @@ impl Terrain {
         let wx = value_noise(x * 0.0065, z * 0.0065, self.seed ^ 0x11_A7) * self.warp;
         let wz = value_noise(x * 0.0065 + 4.7, z * 0.0065 - 2.3, self.seed ^ 0x11_A8) * self.warp;
         let f = 1.0 / self.hill_scale;
-        let hills = fbm(
-            (x + wx) * f,
-            (z + wz) * f,
-            self.seed,
-            5,
-            self.roughness,
-        ) * self.hill_amplitude;
+        let hills =
+            fbm((x + wx) * f, (z + wz) * f, self.seed, 5, self.roughness) * self.hill_amplitude;
 
         // Layer 3: surface chatter, damped on steep ground so cliffs stay clean.
         let chatter = value_noise(x * 0.11, z * 0.11, self.seed ^ 0x5C_0F) * 0.22;

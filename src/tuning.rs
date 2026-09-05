@@ -330,7 +330,12 @@ pub fn draw_panel(tuning: &mut Tuning) {
                     ui.separator();
                     ui.label(None, current);
                 }
-                ui.slider(hash!(field.name), field.label, field.min..field.max, field.value);
+                ui.slider(
+                    hash!(field.name),
+                    field.label,
+                    field.min..field.max,
+                    field.value,
+                );
                 if INTEGER_FIELDS.contains(&field.name) {
                     *field.value = field.value.round();
                 }

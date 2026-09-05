@@ -44,7 +44,10 @@ struct Outcome {
 /// Runs `count` buggies for `seconds` of simulated time each and prints the
 /// results. Seeds are consecutive from `first_seed` so a run is reproducible.
 pub fn run(first_seed: u64, count: usize, seconds: f32) {
-    println!("fleet of {count} buggies, {seconds:.0}s each, seeds {first_seed}..{}", first_seed + count as u64 - 1);
+    println!(
+        "fleet of {count} buggies, {seconds:.0}s each, seeds {first_seed}..{}",
+        first_seed + count as u64 - 1
+    );
 
     let tuning = Tuning::load();
     let outcomes: Vec<Outcome> = thread::scope(|scope| {
@@ -54,7 +57,10 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
                 scope.spawn(move || drive(first_seed + index as u64, seconds, tuning))
             })
             .collect();
-        handles.into_iter().filter_map(|handle| handle.join().ok()).collect()
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
     });
 
     println!();
@@ -83,12 +89,19 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
     // Mean time between crashes over the whole fleet, which is the single
     // number worth watching: how long a buggy lasts before it goes over.
     let total_time = seconds * fleet;
-    let between = if crashes > 0 { total_time / crashes as f32 } else { total_time };
+    let between = if crashes > 0 {
+        total_time / crashes as f32
+    } else {
+        total_time
+    };
 
     println!();
     println!("  mean time between crashes  {between:>7.1}s");
     println!("  mean longest clean run     {mean_longest:>7.1}s");
-    println!("  mean time upright          {:>7.1}%", mean_upright * 100.0);
+    println!(
+        "  mean time upright          {:>7.1}%",
+        mean_upright * 100.0
+    );
     println!("  crashes across the fleet   {crashes:>7}");
     println!("  mean time in water         {:>7.1}%", mean_wet * 100.0);
     println!("  distance across the fleet  {distance:>7.0}m");

@@ -39,7 +39,11 @@ pub struct ChunkCache {
 
 impl ChunkCache {
     pub fn new(seed: u64, sun: Vec3) -> Self {
-        Self { chunks: HashMap::new(), seed, sun }
+        Self {
+            chunks: HashMap::new(),
+            seed,
+            sun,
+        }
     }
 
     /// Rebuilds the cache around `centre`, adding any chunk that has come into
@@ -108,7 +112,10 @@ impl ChunkCache {
 }
 
 fn world_to_chunk(p: Vec3) -> ChunkId {
-    ((p.x / CHUNK_SIZE).floor() as i32, (p.z / CHUNK_SIZE).floor() as i32)
+    (
+        (p.x / CHUNK_SIZE).floor() as i32,
+        (p.z / CHUNK_SIZE).floor() as i32,
+    )
 }
 
 /// Spacing of the baked lightmap lattice, in terrain cells.
@@ -137,7 +144,10 @@ impl Lightmap {
             for column in 0..stride {
                 let x = origin_x + column as f32 * spacing;
                 let z = origin_z + row as f32 * spacing;
-                samples.push((terrain.sky_openness(x, z), terrain.sun_visibility(x, z, sun)));
+                samples.push((
+                    terrain.sky_openness(x, z),
+                    terrain.sun_visibility(x, z, sun),
+                ));
             }
         }
 
@@ -153,9 +163,8 @@ impl Lightmap {
         let (fx, fz) = (u - x0 as f32, v - z0 as f32);
 
         let at = |x: usize, z: usize| self.samples[z * self.stride + x];
-        let blend = |a: (f32, f32), b: (f32, f32), t: f32| {
-            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
-        };
+        let blend =
+            |a: (f32, f32), b: (f32, f32), t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
         let top = blend(at(x0, z0), at(x1, z0), fx);
         let bottom = blend(at(x0, z1), at(x1, z1), fx);
         blend(top, bottom, fz)
@@ -191,8 +200,14 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
 
             // The texture coordinate carries the baked lighting: sky openness
             // in u, sun visibility in v.
-            let mut vertex =
-                Vertex::new(x, height, z, sky, sun, Color::new(albedo.x, albedo.y, albedo.z, 1.0));
+            let mut vertex = Vertex::new(
+                x,
+                height,
+                z,
+                sky,
+                sun,
+                Color::new(albedo.x, albedo.y, albedo.z, 1.0),
+            );
             vertex.normal = normal.extend(0.0);
             vertices.push(vertex);
         }
@@ -211,7 +226,11 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
     }
 
     append(&mut vertices, &mut indices, scenery(terrain, (cx, cz)));
-    Mesh { vertices, indices, texture: None }
+    Mesh {
+        vertices,
+        indices,
+        texture: None,
+    }
 }
 
 /// Scatters boulders and shrubs over one chunk.
@@ -228,7 +247,9 @@ fn scenery(terrain: &Terrain, (cx, cz): ChunkId) -> MeshBuilder {
     // Seeding from the chunk coordinates keeps scenery in place as chunks are
     // dropped and rebuilt while driving around.
     let mut rng = Rng::new(
-        terrain.seed ^ (cx as i64 as u64).wrapping_mul(0x9E37_79B9) ^ (cz as i64 as u64).wrapping_mul(0x85EB_CA6B),
+        terrain.seed
+            ^ (cx as i64 as u64).wrapping_mul(0x9E37_79B9)
+            ^ (cz as i64 as u64).wrapping_mul(0x85EB_CA6B),
     );
     let mut builder = MeshBuilder::new();
 
