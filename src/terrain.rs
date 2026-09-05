@@ -16,18 +16,21 @@
 //! 3. A fine *chatter* octave for surface texture, small enough to feel through
 //!    the suspension without shaking the camera apart.
 //!
-//! Nothing writes to the residual yet, so it is `0.0` everywhere and
-//! [`Terrain::height`] is, for now, exactly the analytic sum it always was.
-//! Every other method here - `normal`, `steepness`, `sun_visibility`,
-//! `sky_openness`, `nearest_dry_land` - already goes through `height` rather
-//! than touching the noise directly, so all of them pick up the residual (and
-//! whatever writes into it later - erosion, roads, building pads) for free.
+//! [`Terrain::new`] runs two pregen passes into the residual field before
+//! anything ever samples it: erosion and hydrology (see
+//! [`crate::world::erosion`]), which carve the height residual and flow
+//! layers, and biome provinces (see [`crate::world::biomes`]), which fill in
+//! the biome and surface layers from Worley cells and climate noise. Roads and
+//! building pads (later issues) will add more. Every other method here -
+//! `normal`, `steepness`, `sun_visibility`, `sky_openness`, `nearest_dry_land`,
+//! all going through `height` rather than touching the noise directly - picks
+//! up whatever every pass writes for free.
 
 use macroquad::math::{Vec2, Vec3};
 
 use crate::config::WATER_LEVEL;
-use crate::noise::{fbm, value_noise, Rng};
-use crate::world::WorldField;
+use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
+use crate::world::{biomes, WorldField};
 
 /// Central difference step used for analytic-ish normals, in metres.
 const NORMAL_EPS: f32 = 0.6;
@@ -108,12 +111,15 @@ pub struct Terrain {
 impl Terrain {
     /// Derives a terrain flavour from the seed, so different seeds give visibly
     /// different countryside rather than the same hills shuffled around, then
-    /// runs the pregen passes (erosion and hydrology - see
-    /// [`crate::world::erosion`]) that bake into the residual field before
-    /// anything ever samples it.
+    /// runs the pregen passes that bake into the field before anything ever
+    /// samples it: erosion and hydrology (see [`crate::world::erosion`]) carve
+    /// the height residual and flow layers, and biome provinces (see
+    /// [`crate::world::biomes`]) fill in the biome and surface layers. The two
+    /// write to disjoint grids, so the order between them does not matter.
     pub fn new(seed: u64) -> Self {
         let mut field = WorldField::empty(seed);
         crate::world::erosion::generate(&mut field, seed);
+        biomes::generate(&mut field, seed);
         Self {
             seed,
             params: AnalyticParams::derive(seed),
@@ -138,11 +144,35 @@ impl Terrain {
     /// it with a graded surface, not add a corridor-shaped bump on top of
     /// whatever hill happened to be there.
     pub fn height(&self, x: f32, z: f32) -> f32 {
-        let base = self.analytic_height(x, z) + self.field.height_residual_at(x, z);
+        let base = self.analytic_height(x, z)
+            + self.field.height_residual_at(x, z)
+            + self.alpine_ridge_term(x, z);
         match self.field.overlay().get(x, z) {
             Some(cell) if cell.weight > 0.0 => base + (cell.height - base) * cell.weight,
             _ => base,
         }
+    }
+
+    /// Sharp ridged-multifractal crest lines, faded in by how strongly the
+    /// alpine archetype claims this point - see the "Ridged terrain" section
+    /// of [`crate::world::biomes`] for why this lives here rather than in
+    /// [`Self::analytic_height`] or the height residual grid.
+    fn alpine_ridge_term(&self, x: f32, z: f32) -> f32 {
+        let alpine = &biomes::ARCHETYPES[biomes::ALPINE];
+        if alpine.ridge_amplitude <= 0.0 {
+            return 0.0;
+        }
+        let weight = self
+            .field
+            .biome()
+            .sample_archetype_weight(biomes::ALPINE as u8, x, z)
+            .unwrap_or(0.0);
+        if weight <= 0.0 {
+            return 0.0;
+        }
+        let f = 1.0 / self.params.hill_scale;
+        let ridge = ridged_multifractal(x * f, z * f, self.seed ^ 0xA1_9E_D6_E5, 4, 0.55);
+        ridge * alpine.ridge_amplitude * weight
     }
 
     /// The baked residual field, for a generation pass to read.
@@ -346,23 +376,71 @@ mod tests {
         }
     }
 
+    /// Zeroes every cell of a terrain's biome grid, undoing whatever the
+    /// biome-province pregen pass in [`crate::world::biomes`] wrote during
+    /// [`Terrain::new`] - in particular, this silences [`Terrain::alpine_ridge_term`],
+    /// since a zeroed cell decodes to zero weight for every archetype.
+    fn zero_biome(terrain: &mut Terrain) {
+        let resolution = terrain.field().biome().resolution();
+        for iz in 0..resolution {
+            for ix in 0..resolution {
+                terrain.field_mut().biome_mut().set_at(ix, iz, [0; 4]);
+            }
+        }
+    }
+
     #[test]
-    fn a_zeroed_residual_leaves_height_exactly_analytic() {
-        // The acceptance test for the sampler itself: with the residual back
-        // at zero, height() must be bit-for-bit the analytic sum, so every
-        // existing physics test and every generated course still has that
-        // guarantee to lean on. `Terrain::new` itself no longer leaves the
-        // residual at zero - the erosion pass (see `crate::world::erosion`)
-        // populates it as part of construction - so this test clears it back
-        // out first rather than asserting on a fresh `Terrain::new` directly.
+    fn a_zeroed_residual_and_biome_leaves_height_exactly_analytic() {
+        // The acceptance test for the sampler itself: with both pregen passes'
+        // contributions back at zero, height() must be bit-for-bit the
+        // analytic sum, so every existing physics test and every generated
+        // course still has that guarantee to lean on. `Terrain::new` itself no
+        // longer leaves either grid at zero - erosion and biome generation
+        // (see `crate::world::erosion` and `crate::world::biomes`) populate
+        // them as part of construction - so this test clears both back out
+        // first rather than asserting on a fresh `Terrain::new` directly.
         let mut terrain = Terrain::new(2024);
         zero_residual(&mut terrain);
+        zero_biome(&mut terrain);
         for (x, z) in sample_points() {
             assert_eq!(
                 terrain.height(x, z),
                 terrain.analytic_height(x, z),
-                "a zeroed residual changed the height at ({x}, {z})"
+                "a zeroed residual and biome grid changed the height at ({x}, {z})"
             );
+        }
+    }
+
+    #[test]
+    fn height_only_departs_from_analytic_by_the_alpine_ridge_term_once_residual_is_zeroed() {
+        // Isolates the ridge term specifically: with the residual (erosion's
+        // contribution) zeroed but the biome grid left exactly as
+        // `Terrain::new` generated it, whatever height still departs from the
+        // pure analytic sum can only be the alpine ridge term - bounded by its
+        // own amplitude, and exactly zero wherever the alpine archetype has no
+        // weight.
+        let mut terrain = Terrain::new(2024);
+        zero_residual(&mut terrain);
+        let ridge_amplitude =
+            crate::world::biomes::ARCHETYPES[crate::world::biomes::ALPINE].ridge_amplitude;
+        for (x, z) in sample_points() {
+            let alpine_weight = terrain
+                .field()
+                .biome()
+                .sample_archetype_weight(crate::world::biomes::ALPINE as u8, x, z)
+                .unwrap_or(0.0);
+            let diff = (terrain.height(x, z) - terrain.analytic_height(x, z)).abs();
+            if alpine_weight <= 0.0 {
+                assert!(
+                    diff < 1e-5,
+                    "height moved at ({x}, {z}) with no alpine weight present: {diff}"
+                );
+            } else {
+                assert!(
+                    diff <= ridge_amplitude + 1e-3,
+                    "ridge contribution at ({x}, {z}) exceeded its own amplitude bound: {diff}"
+                );
+            }
         }
     }
 
