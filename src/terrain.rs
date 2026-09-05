@@ -42,8 +42,16 @@ const SHADOW_STEPS: u32 = 18;
 /// Radius sampled when estimating how open the sky is above a point.
 const OCCLUSION_REACH: f32 = 26.0;
 
-pub struct Terrain {
-    pub seed: u64,
+/// Seed-derived shape parameters for the analytic hill layer: amplitude,
+/// wavelength, roughness and domain-warp strength.
+///
+/// Pulled out of [`Terrain`] into its own type so [`crate::world::erosion`]
+/// can recompute exactly the same analytic shape the erosion pass has to
+/// carve into. That pass runs on a bare [`WorldField`], before any `Terrain`
+/// exists to ask - `WorldField::empty` is built *inside* [`Terrain::new`] - so
+/// it needs its own way to derive "this seed's hills" without duplicating the
+/// formula and risking the two copies drifting apart.
+pub(crate) struct AnalyticParams {
     /// Peak-to-trough scale of the main hill layer.
     hill_amplitude: f32,
     /// Wavelength of the largest hill octave, in metres.
@@ -52,6 +60,46 @@ pub struct Terrain {
     roughness: f32,
     /// Strength of the domain warp, in metres.
     warp: f32,
+}
+
+impl AnalyticParams {
+    pub(crate) fn derive(seed: u64) -> Self {
+        let mut rng = Rng::new(seed ^ 0x7E44_A1F0);
+        Self {
+            hill_amplitude: rng.range(22.0, 38.0),
+            hill_scale: rng.range(80.0, 145.0),
+            roughness: rng.range(0.42, 0.56),
+            warp: rng.range(10.0, 34.0),
+        }
+    }
+}
+
+/// The pure analytic height, with no baked residual - the terrain shape this
+/// game shipped with before [`WorldField`] existed. A free function, shared by
+/// [`Terrain::analytic_height`] and the erosion pregen pass, rather than a
+/// method only `Terrain` can call.
+pub(crate) fn analytic_height(params: &AnalyticParams, seed: u64, x: f32, z: f32) -> f32 {
+    // Layer 1: continental basins. Slow, large, and responsible for lakes.
+    let basin = fbm(x * 0.0022, z * 0.0022, seed ^ 0xB4_51_11, 3, 0.5) * 34.0;
+
+    // Layer 2: domain-warped hills. Offsetting the sample position by another
+    // noise field bends the ridges into organic, non-blobby shapes.
+    let wx = value_noise(x * 0.0065, z * 0.0065, seed ^ 0x11_A7) * params.warp;
+    let wz = value_noise(x * 0.0065 + 4.7, z * 0.0065 - 2.3, seed ^ 0x11_A8) * params.warp;
+    let f = 1.0 / params.hill_scale;
+    let hills = fbm((x + wx) * f, (z + wz) * f, seed, 5, params.roughness) * params.hill_amplitude;
+
+    // Layer 3: surface chatter, damped on steep ground so cliffs stay clean.
+    let chatter = value_noise(x * 0.11, z * 0.11, seed ^ 0x5C_0F) * 0.22;
+
+    basin + hills + chatter
+}
+
+pub struct Terrain {
+    pub seed: u64,
+    /// Seed-derived hill shape, shared with the erosion pregen pass. See
+    /// [`AnalyticParams`].
+    params: AnalyticParams,
     /// The baked residual - erosion, roads, building pads - sampled and added
     /// to the analytic height. See [`crate::world`].
     field: WorldField,
@@ -59,16 +107,17 @@ pub struct Terrain {
 
 impl Terrain {
     /// Derives a terrain flavour from the seed, so different seeds give visibly
-    /// different countryside rather than the same hills shuffled around.
+    /// different countryside rather than the same hills shuffled around, then
+    /// runs the pregen passes (erosion and hydrology - see
+    /// [`crate::world::erosion`]) that bake into the residual field before
+    /// anything ever samples it.
     pub fn new(seed: u64) -> Self {
-        let mut rng = Rng::new(seed ^ 0x7E44_A1F0);
+        let mut field = WorldField::empty(seed);
+        crate::world::erosion::generate(&mut field, seed);
         Self {
             seed,
-            hill_amplitude: rng.range(22.0, 38.0),
-            hill_scale: rng.range(80.0, 145.0),
-            roughness: rng.range(0.42, 0.56),
-            warp: rng.range(10.0, 34.0),
-            field: WorldField::empty(seed),
+            params: AnalyticParams::derive(seed),
+            field,
         }
     }
 
@@ -77,21 +126,7 @@ impl Terrain {
     /// the residual and the overlay (both in [`Self::height`]) are additions on
     /// top of it, never a replacement for it.
     fn analytic_height(&self, x: f32, z: f32) -> f32 {
-        // Layer 1: continental basins. Slow, large, and responsible for lakes.
-        let basin = fbm(x * 0.0022, z * 0.0022, self.seed ^ 0xB4_51_11, 3, 0.5) * 34.0;
-
-        // Layer 2: domain-warped hills. Offsetting the sample position by
-        // another noise field bends the ridges into organic, non-blobby shapes.
-        let wx = value_noise(x * 0.0065, z * 0.0065, self.seed ^ 0x11_A7) * self.warp;
-        let wz = value_noise(x * 0.0065 + 4.7, z * 0.0065 - 2.3, self.seed ^ 0x11_A8) * self.warp;
-        let f = 1.0 / self.hill_scale;
-        let hills =
-            fbm((x + wx) * f, (z + wz) * f, self.seed, 5, self.roughness) * self.hill_amplitude;
-
-        // Layer 3: surface chatter, damped on steep ground so cliffs stay clean.
-        let chatter = value_noise(x * 0.11, z * 0.11, self.seed ^ 0x5C_0F) * 0.22;
-
-        basin + hills + chatter
+        analytic_height(&self.params, self.seed, x, z)
     }
 
     /// Ground height at a world position: the analytic base, plus the baked
@@ -297,17 +332,36 @@ mod tests {
         points
     }
 
+    /// Zeroes every cell of a terrain's residual, undoing whatever the erosion
+    /// pregen pass in [`crate::world::erosion`] wrote during [`Terrain::new`].
+    /// Several tests below want to reason about the sampler in isolation from
+    /// that pass - this is how they get back to the "nothing written yet"
+    /// state [`WorldField::empty`] itself still starts every field at.
+    fn zero_residual(terrain: &mut Terrain) {
+        let resolution = terrain.field().height_residual().resolution();
+        for iz in 0..resolution {
+            for ix in 0..resolution {
+                terrain.field_mut().height_residual_mut().set_at(ix, iz, 0);
+            }
+        }
+    }
+
     #[test]
-    fn an_untouched_field_leaves_height_exactly_analytic() {
-        // The acceptance test for the sampler itself: with nothing yet written
-        // into the field, height() must be bit-for-bit what it always was, so
-        // every existing physics test and every generated course is unchanged.
-        let terrain = Terrain::new(2024);
+    fn a_zeroed_residual_leaves_height_exactly_analytic() {
+        // The acceptance test for the sampler itself: with the residual back
+        // at zero, height() must be bit-for-bit the analytic sum, so every
+        // existing physics test and every generated course still has that
+        // guarantee to lean on. `Terrain::new` itself no longer leaves the
+        // residual at zero - the erosion pass (see `crate::world::erosion`)
+        // populates it as part of construction - so this test clears it back
+        // out first rather than asserting on a fresh `Terrain::new` directly.
+        let mut terrain = Terrain::new(2024);
+        zero_residual(&mut terrain);
         for (x, z) in sample_points() {
             assert_eq!(
                 terrain.height(x, z),
                 terrain.analytic_height(x, z),
-                "an empty field changed the height at ({x}, {z})"
+                "a zeroed residual changed the height at ({x}, {z})"
             );
         }
     }
@@ -315,6 +369,7 @@ mod tests {
     #[test]
     fn writing_the_residual_changes_height_by_exactly_that_much() {
         let mut terrain = Terrain::new(7);
+        zero_residual(&mut terrain);
         let (x, z) = (12.0, -6.0);
         let before = terrain.height(x, z);
 
@@ -351,7 +406,15 @@ mod tests {
                 surface: 1,
             },
         );
-        assert_eq!(terrain.height(x, z), 123.0);
+        // Not an exact `==`: `base + (cell.height - base) * weight` is only
+        // *mathematically* exactly `cell.height` at weight 1 - in floating
+        // point, cancellation against whatever `base` the erosion pass left
+        // under this point can be a bit off in the last few digits.
+        assert!(
+            (terrain.height(x, z) - 123.0).abs() < 1e-3,
+            "a full-weight overlay stamp did not override the ground under it: got {}",
+            terrain.height(x, z)
+        );
     }
 
     #[test]
