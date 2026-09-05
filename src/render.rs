@@ -27,14 +27,21 @@ const HUB_COLOUR: Vec3 = Vec3::new(0.72, 0.70, 0.66);
 /// Height of a flagpole, in metres.
 const POLE_HEIGHT: f32 = 5.0;
 
-/// Builds the buggy model in its current pose, wheels included.
+/// Builds the buggy model in its current pose, wheels included, in the
+/// default body colour.
 pub fn buggy_mesh(vehicle: &Vehicle) -> Mesh {
+    buggy_mesh_coloured(vehicle, BODY_COLOUR)
+}
+
+/// Builds the buggy model with `body_colour` in place of the default, so a
+/// fleet of CPU drivers can be told apart at a glance.
+pub fn buggy_mesh_coloured(vehicle: &Vehicle, body_colour: Vec3) -> Mesh {
     let mut builder = MeshBuilder::new();
     let (pos, rot) = (vehicle.pos, vehicle.rot);
 
     // Tub, nose and engine bay.
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.30, 0.10), Vec3::new(0.62, 0.26, 1.25), BODY_COLOUR, 1.0);
-    builder.box_at(pos, rot, Vec3::new(0.0, 0.40, -1.30), Vec3::new(0.52, 0.13, 0.30), BODY_COLOUR * 0.9, 1.0);
+    builder.box_at(pos, rot, Vec3::new(0.0, 0.30, 0.10), Vec3::new(0.62, 0.26, 1.25), body_colour, 1.0);
+    builder.box_at(pos, rot, Vec3::new(0.0, 0.40, -1.30), Vec3::new(0.52, 0.13, 0.30), body_colour * 0.9, 1.0);
     builder.box_at(pos, rot, Vec3::new(0.0, 0.64, 1.10), Vec3::new(0.40, 0.24, 0.34), TRIM_COLOUR, 1.0);
     builder.box_at(pos, rot, Vec3::new(0.0, 0.64, 0.25), Vec3::new(0.24, 0.22, 0.22), TRIM_COLOUR, 1.0);
 

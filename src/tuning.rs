@@ -204,6 +204,12 @@ tuning! {
         body_collision_friction = 0.26, 0.0, 1.5, "scrape mu";
     }
 
+    "Race" {
+        /// Autopilot buggies that lap the course alongside the player, each in
+        /// its own random colour. Rounded to the nearest whole car.
+        cpu_driver_count = 3.0, 0.0, 12.0, "CPU drivers";
+    }
+
     "Water" {
         /// Above 1, so a submerged buggy rises and floats where it can still be
         /// driven. Below 1 it sinks and stays there.
@@ -257,6 +263,11 @@ fn path() -> PathBuf {
     PathBuf::from(FILE_NAME)
 }
 
+/// Fields that count something rather than measure it, so a fractional value
+/// on the slider would be meaningless. Snapped to whole numbers as they are
+/// dragged rather than left to land wherever the mouse does.
+const INTEGER_FIELDS: &[&str] = &["cpu_driver_count"];
+
 /// Draws the tuning panel, editing `tuning` in place.
 ///
 /// macroquad renders `root_ui` at the very end of the frame, so this can be
@@ -300,6 +311,9 @@ pub fn draw_panel(tuning: &mut Tuning) {
                     ui.label(None, current);
                 }
                 ui.slider(hash!(field.name), field.label, field.min..field.max, field.value);
+                if INTEGER_FIELDS.contains(&field.name) {
+                    *field.value = field.value.round();
+                }
             }
         });
 

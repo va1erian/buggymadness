@@ -101,6 +101,17 @@ struct Game {
     /// game playable without a keyboard, which is how the handling gets checked
     /// on a machine that cannot drive it.
     demo: bool,
+    /// Autopilot buggies that lap the course alongside the player, each a
+    /// different random colour. Count is set live from the tuning panel.
+    cpu_drivers: Vec<CpuDriver>,
+}
+
+/// One CPU-driven buggy: the autopilot aims it at the flag the player is
+/// hunting, but it never advances the course itself, so a fleet of them can
+/// share the same race without stepping on each other's progress.
+struct CpuDriver {
+    vehicle: Vehicle,
+    colour: Vec3,
 }
 
 impl Game {
@@ -138,6 +149,7 @@ impl Game {
             show_tuning: false,
             last_controls: Controls::default(),
             demo: false,
+            cpu_drivers: Vec::new(),
         }
     }
 
@@ -150,6 +162,8 @@ impl Game {
         self.camera.snap(&self.vehicle);
         self.chunks.prime(&self.terrain, self.vehicle.pos);
         self.dust.clear();
+        self.cpu_drivers.clear();
+        self.sync_cpu_drivers();
 
         self.screen = Screen::Racing;
         self.clock = 0.0;
@@ -159,6 +173,34 @@ impl Game {
         self.paused = false;
         self.message = None;
         self.new_record = false;
+    }
+
+    /// Grows or shrinks the CPU fleet to match the tuning panel's slider,
+    /// without disturbing the drivers already on track.
+    fn sync_cpu_drivers(&mut self) {
+        let target = self.tuning.cpu_driver_count.round().max(0.0) as usize;
+        self.cpu_drivers.truncate(target);
+        while self.cpu_drivers.len() < target {
+            let index = self.cpu_drivers.len();
+            let driver = self.spawn_cpu_driver(index);
+            self.cpu_drivers.push(driver);
+        }
+    }
+
+    /// Places a new CPU buggy on the start line, fanned out sideways from the
+    /// player so a whole fleet doesn't spawn stacked on top of itself, and
+    /// gives it a colour drawn from the seed so the same race always looks
+    /// the same.
+    fn spawn_cpu_driver(&self, index: usize) -> CpuDriver {
+        let right = Quat::from_rotation_y(self.course.start_heading) * Vec3::X;
+        let lane = ((index / 2) as f32 + 1.0) * 4.0 * if index % 2 == 0 { 1.0 } else { -1.0 };
+        let start_xz = self.course.start + right * lane;
+        let pos = Vec3::new(start_xz.x, self.terrain.height(start_xz.x, start_xz.z) + 1.1, start_xz.z);
+
+        CpuDriver {
+            vehicle: Vehicle::new(pos, self.course.start_heading),
+            colour: random_colour(self.seed, index),
+        }
     }
 
     fn banner(&mut self, text: impl Into<String>, seconds: f32) {
@@ -239,6 +281,8 @@ impl Game {
             self.banner("RESPAWN", 1.0);
         }
 
+        self.sync_cpu_drivers();
+
         // The countdown holds the controls until the clock starts, so every run
         // on a seed begins from the same standing start.
         let racing = self.countdown <= 0.0;
@@ -257,7 +301,7 @@ impl Game {
         }
 
         self.last_controls = controls;
-        self.step_physics(controls, dt);
+        self.step_physics(controls, racing, dt);
 
         self.airtime = if self.vehicle.airborne() { self.airtime + dt } else { 0.0 };
         if self.vehicle.recovered {
@@ -288,13 +332,24 @@ impl Game {
 
     /// Runs the simulation on its own fixed timestep, independent of the frame
     /// rate. Leftover time is carried into the next frame rather than dropped.
-    fn step_physics(&mut self, controls: Controls, dt: f32) {
+    ///
+    /// The CPU fleet rides the same accumulator: each shares the player's
+    /// substeps rather than getting one lump step per frame, so they handle
+    /// bumps and landings exactly as well as the player's own buggy does.
+    fn step_physics(&mut self, controls: Controls, racing: bool, dt: f32) {
         self.accumulator += dt;
         let mut steps = 0;
         let mut impact: f32 = 0.0;
         while self.accumulator >= PHYSICS_DT && steps < MAX_PHYSICS_STEPS {
             self.vehicle.step(&self.terrain, &self.tuning, controls, PHYSICS_DT);
             impact = impact.max(self.vehicle.last_impact);
+
+            for driver in &mut self.cpu_drivers {
+                // Held at the line during the countdown, same as the player.
+                let cpu_controls = if racing { autopilot(&driver.vehicle, &self.course) } else { Controls::default() };
+                driver.vehicle.step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
+            }
+
             self.accumulator -= PHYSICS_DT;
             steps += 1;
         }
@@ -367,10 +422,13 @@ impl Game {
         let focus = self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0;
 
         let buggy = render::buggy_mesh(&self.vehicle);
+        let cpu_buggies: Vec<_> =
+            self.cpu_drivers.iter().map(|driver| render::buggy_mesh_coloured(&driver.vehicle, driver.colour)).collect();
         let casters = self
             .chunks
             .meshes_near(focus, gfx::shadow_radius())
-            .chain(std::iter::once(&buggy));
+            .chain(std::iter::once(&buggy))
+            .chain(cpu_buggies.iter());
         self.renderer.shadow_pass(focus, casters);
     }
 
@@ -391,6 +449,9 @@ impl Game {
         self.renderer.bind_world(eye, 0.85, 0.10);
         if self.camera.mode != camera::CameraMode::Cockpit {
             draw_mesh(&render::buggy_mesh(&self.vehicle));
+        }
+        for driver in &self.cpu_drivers {
+            draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
         }
 
         // Then everything see-through, drawn last so it blends over the world.
@@ -469,6 +530,36 @@ impl Game {
     fn parsed_seed(&self) -> u64 {
         self.seed_input.parse().unwrap_or(0)
     }
+}
+
+/// Picks a body colour for CPU driver `index` on `seed`.
+///
+/// Hashed from the seed and index rather than truly random, so a given race
+/// always fields the same-looking fleet - useful when comparing runs, and it
+/// means two CPU cars can never accidentally land on the same hue by chance
+/// on a later respawn.
+fn random_colour(seed: u64, index: usize) -> Vec3 {
+    let mut rng = Rng::new(seed ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xC0FF_EE00);
+    let hue = rng.next_f32() * 6.0;
+    let saturation = rng.range(0.55, 0.9);
+    let value = rng.range(0.55, 0.95);
+    hsv_to_rgb(hue, saturation, value)
+}
+
+/// Converts hue (0..6), saturation and value (each 0..1) to linear RGB.
+fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> Vec3 {
+    let chroma = value * saturation;
+    let x = chroma * (1.0 - (hue.rem_euclid(2.0) - 1.0).abs());
+    let m = value - chroma;
+    let (r, g, b) = match hue as i32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    Vec3::new(r + m, g + m, b + m)
 }
 
 /// Drives the buggy towards the active flag.
