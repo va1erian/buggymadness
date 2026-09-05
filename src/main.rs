@@ -235,9 +235,10 @@ impl Game {
     }
 
     /// Distances the fog starts creeping in and finishes hiding the world, in
-    /// metres, from the tuning panel.
+    /// metres, from the tuning panel - clamped so it can never expose the
+    /// streaming edge (see [`config::clamp_fog_range`]).
     fn fog_range(&self) -> Vec2 {
-        Vec2::new(self.tuning.fog_near, self.tuning.fog_far)
+        config::clamp_fog_range(self.tuning.fog_near, self.tuning.fog_far)
     }
 
     // -----------------------------------------------------------------------

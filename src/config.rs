@@ -8,7 +8,7 @@
 //! simulation timestep. Everything that governs how the buggy feels lives in
 //! [`crate::tuning::Tuning`] instead, and is editable from the F2 panel.
 
-use macroquad::math::Vec3;
+use macroquad::math::{Vec2, Vec3};
 
 // ---------------------------------------------------------------------------
 // World
@@ -23,6 +23,22 @@ pub const CHUNK_SIZE: f32 = 64.0;
 pub const CHUNK_CELLS: usize = 40;
 /// How many chunks are kept loaded in every direction around the camera.
 pub const CHUNK_RADIUS: i32 = 5;
+
+/// Clamps a fog window so it can never reach past the streaming radius.
+///
+/// `fog_far` and `fog_near` are tuning-panel sliders, and their ranges were
+/// picked independently of `CHUNK_RADIUS`: the far slider alone reaches 650 m,
+/// while the world is only ever built out to `CHUNK_RADIUS * CHUNK_SIZE` =
+/// 320 m. Past that there is no ground to fade - just the raw edge of nothing,
+/// or a chunk arriving at the edge of the world with no haze left to hide it
+/// in. One ring short of the loaded radius, since the outermost ring can still
+/// be mid-build when the buggy is moving.
+pub fn clamp_fog_range(near: f32, far: f32) -> Vec2 {
+    let max_far = (CHUNK_RADIUS - 1) as f32 * CHUNK_SIZE;
+    let far = far.min(max_far);
+    let near = near.min(far);
+    Vec2::new(near, far)
+}
 
 // ---------------------------------------------------------------------------
 // Vehicle geometry
@@ -94,3 +110,43 @@ pub const MAX_PHYSICS_STEPS: u32 = 8;
 pub const FLAG_PICKUP_RADIUS: f32 = 9.0;
 /// Vertical tolerance - you can jump over a flag, but not fly miles above it.
 pub const FLAG_PICKUP_HEIGHT: f32 = 14.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fog_never_reaches_past_the_streaming_edge() {
+        // The tuning panel's actual maximum for fog_far.
+        let clamped = clamp_fog_range(140.0, 650.0);
+        let max_far = (CHUNK_RADIUS - 1) as f32 * CHUNK_SIZE;
+        assert!(
+            clamped.y <= max_far,
+            "fog_far {} exceeds the streaming edge at {}",
+            clamped.y,
+            max_far
+        );
+    }
+
+    #[test]
+    fn an_unclamped_fog_window_is_left_alone() {
+        // Well inside the streaming radius (256 m, at CHUNK_RADIUS 5): nothing
+        // here should move.
+        let clamped = clamp_fog_range(140.0, 200.0);
+        assert_eq!(clamped, Vec2::new(140.0, 200.0));
+    }
+
+    #[test]
+    fn fog_near_never_exceeds_fog_far() {
+        // The sliders' ranges overlap, so this combination is reachable from
+        // the panel even though it makes no sense: fog starting farther out
+        // than it finishes.
+        let clamped = clamp_fog_range(400.0, 120.0);
+        assert!(
+            clamped.x <= clamped.y,
+            "fog_near {} exceeds fog_far {}",
+            clamped.x,
+            clamped.y
+        );
+    }
+}
