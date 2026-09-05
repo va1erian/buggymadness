@@ -129,8 +129,15 @@ that matters:
   heightfield towards the sun on a coarse world-aligned lattice and interpolates
   the result across its vertices, so long slope shadows have no resolution and
   therefore no aliasing, at no per-frame cost. The same pass bakes sky occlusion
-  to keep ambient light out of the creases. The shadow map is left to the moving
-  objects it is actually good at.
+  to keep ambient light out of the creases. Static scenery - the rocks and
+  shrubs scattered over each chunk - gets the same two terms sampled directly
+  at its own vertices, per vertex against that vertex's height rather than once
+  at the object's base, so a boulder standing in a ridge's shadow reads as
+  shaded from any distance instead of glowing against the dark slope behind it.
+  The shadow map is left to the moving objects it is actually good at - the
+  buggy, the CPU-driven fleet, the flags and the beacon all stay fully open to
+  the sky in this bake, since they are lit by the shadow map every frame
+  instead.
 - **Lighting** - per pixel, with hemisphere ambient, Blinn-Phong highlights, and
   sun-tinted aerial perspective.
 - **Surface detail** - value-noise fBm evaluated in the fragment shader at two

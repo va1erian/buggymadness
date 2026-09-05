@@ -193,3 +193,35 @@ impl MeshBuilder {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pins down `push_face`'s fully-open default: the buggy, the CPU-driven
+    /// fleet, the flags and the beacon all build through `MeshBuilder` and
+    /// must keep this - the dynamic shadow map is what lights moving objects,
+    /// and nothing here should quietly start baking terrain lighting into
+    /// them the way `chunks::bake_static_lighting` does for static scenery
+    /// after the fact.
+    #[test]
+    fn a_plain_builder_leaves_every_vertex_fully_open() {
+        let mut builder = MeshBuilder::new();
+        builder.box_at(
+            Vec3::new(3.0, 1.0, -2.0),
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            Vec3::splat(1.0),
+            Vec3::splat(0.5),
+            1.0,
+        );
+        assert!(!builder.vertices.is_empty(), "box_at produced no vertices");
+        for vertex in &builder.vertices {
+            assert_eq!(
+                (vertex.uv.x, vertex.uv.y),
+                (1.0, 1.0),
+                "a mover-style vertex was not left fully open to the sky"
+            );
+        }
+    }
+}
