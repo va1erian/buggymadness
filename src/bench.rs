@@ -36,6 +36,9 @@ struct Outcome {
     flags: usize,
     /// Ground covered, in metres.
     distance: f32,
+    /// Fraction of the run spent significantly underwater - the thing the
+    /// autopilot's water avoidance is meant to drive towards zero.
+    wet: f32,
 }
 
 /// Runs `count` buggies for `seconds` of simulated time each and prints the
@@ -55,10 +58,10 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
     });
 
     println!();
-    println!("  seed   crashes  recover  longest   upright   flags   distance");
+    println!("  seed   crashes  recover  longest   upright   flags   distance     wet");
     for outcome in &outcomes {
         println!(
-            "  {:<6} {:>7} {:>8} {:>7.1}s {:>8.1}% {:>7} {:>9.0}m",
+            "  {:<6} {:>7} {:>8} {:>7.1}s {:>8.1}% {:>7} {:>9.0}m {:>6.1}%",
             outcome.seed,
             outcome.crashes,
             outcome.recoveries,
@@ -66,6 +69,7 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
             outcome.upright * 100.0,
             outcome.flags,
             outcome.distance,
+            outcome.wet * 100.0,
         );
     }
 
@@ -74,6 +78,7 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
     let mean_upright = outcomes.iter().map(|o| o.upright).sum::<f32>() / fleet;
     let mean_longest = outcomes.iter().map(|o| o.longest_clean).sum::<f32>() / fleet;
     let distance: f32 = outcomes.iter().map(|o| o.distance).sum();
+    let mean_wet = outcomes.iter().map(|o| o.wet).sum::<f32>() / fleet;
 
     // Mean time between crashes over the whole fleet, which is the single
     // number worth watching: how long a buggy lasts before it goes over.
@@ -85,6 +90,7 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
     println!("  mean longest clean run     {mean_longest:>7.1}s");
     println!("  mean time upright          {:>7.1}%", mean_upright * 100.0);
     println!("  crashes across the fleet   {crashes:>7}");
+    println!("  mean time in water         {:>7.1}%", mean_wet * 100.0);
     println!("  distance across the fleet  {distance:>7.0}m");
 }
 
@@ -101,6 +107,7 @@ fn drive(seed: u64, seconds: f32, tuning: &Tuning) -> Outcome {
     let mut longest_clean: f32 = 0.0;
     let mut clean_since = 0.0;
     let mut distance = 0.0;
+    let mut wet_time = 0.0;
     let mut previous = vehicle.pos;
 
     let steps = (seconds / PHYSICS_DT) as u32;
@@ -114,6 +121,9 @@ fn drive(seed: u64, seconds: f32, tuning: &Tuning) -> Outcome {
 
         if vehicle.recovered {
             recoveries += 1;
+        }
+        if vehicle.submersion > 0.5 {
+            wet_time += PHYSICS_DT;
         }
 
         let attitude = vehicle.up().y;
@@ -147,5 +157,6 @@ fn drive(seed: u64, seconds: f32, tuning: &Tuning) -> Outcome {
         upright: upright_time / seconds,
         flags: course.next,
         distance,
+        wet: wet_time / seconds,
     }
 }

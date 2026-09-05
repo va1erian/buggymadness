@@ -638,18 +638,44 @@ fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> Vec3 {
     Vec3::new(r + m, g + m, b + m)
 }
 
-/// Candidate headings fanned out from the direct line to the flag, checked in
-/// order of increasing deviation so the first clear one is also the straightest.
-/// Radians.
-const AVOIDANCE_FAN: [f32; 7] = [0.0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1];
+/// Magnitudes fanned out from a base heading, checked in order of increasing
+/// deviation so the first clear one is also the straightest. Wide enough
+/// (past 90 degrees) to turn back along a shoreline that runs across the
+/// whole line to the flag rather than just dodging its near edge. Radians.
+const AVOIDANCE_MAGNITUDES: [f32; 5] = [0.3, 0.6, 0.9, 1.3, 1.8];
 
-/// How far ahead to probe for water when picking a heading, in metres.
+/// Spacing between samples taken along a candidate heading, in metres. Finer
+/// than a car-length so a probe can't jump clean over a narrow spit of water.
+const AVOIDANCE_STEP: f32 = 5.0;
+
+/// How far ahead to look for water when picking a heading, in metres.
 ///
 /// Scales with speed: a crawling buggy only needs to see a few car-lengths
-/// ahead, but a fast one needs enough warning to actually turn before it
-/// reaches the shore instead of steering into the lake it just spotted.
+/// ahead, but at anything near top speed it needs several seconds of warning
+/// to actually turn before it reaches the shore instead of steering into the
+/// lake it just spotted.
 fn avoidance_lookahead(speed: f32) -> f32 {
-    (speed * 1.4 + 10.0).min(40.0)
+    (speed * 2.0 + 15.0).min(90.0)
+}
+
+/// Whether every sample along the ray from `pos` towards `dir` out to
+/// `lookahead` stays clear of water.
+fn path_is_dry(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> bool {
+    clear_distance(terrain, pos, dir, lookahead) >= lookahead
+}
+
+/// How far the ray from `pos` towards `dir` gets before hitting water, capped
+/// at `lookahead`. Equal to `lookahead` itself when the whole ray is dry.
+fn clear_distance(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> f32 {
+    let steps = (lookahead / AVOIDANCE_STEP).ceil() as u32;
+    for step in 1..=steps {
+        let distance = (step as f32 * AVOIDANCE_STEP).min(lookahead);
+        let probe = pos + dir * distance;
+        if terrain.is_underwater(probe.x, probe.y) {
+            return distance - AVOIDANCE_STEP;
+        }
+    }
+    lookahead
 }
 
 /// Drives the buggy towards the active flag.
@@ -663,27 +689,77 @@ pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Contr
     let pos = Vec2::new(vehicle.pos.x, vehicle.pos.z);
     let to_flag = Vec2::new(flag.pos.x - vehicle.pos.x, flag.pos.z - vehicle.pos.z);
     let flag_dir = to_flag.normalize_or(Vec2::new(0.0, 1.0));
-    let flag_angle = flag_dir.y.atan2(flag_dir.x);
-
-    // Walk the fan from straightest to widest and steer at the first heading
-    // that does not run into water, so the buggy routes around a lake rather
-    // than paddling straight into it. If every direction in the fan is wet
-    // (mid-lake, or a lake dead ahead in every direction), just aim at the
-    // flag as before - the vehicle's own recovery handles being stuck in water.
-    let lookahead = avoidance_lookahead(vehicle.speed());
-    let mut desired = flag_dir;
-    for offset in AVOIDANCE_FAN {
-        let angle = flag_angle + offset;
-        let candidate = Vec2::new(angle.cos(), angle.sin());
-        let probe = pos + candidate * lookahead;
-        if !terrain.is_underwater(probe.x, probe.y) {
-            desired = candidate;
-            break;
-        }
-    }
-
     let heading = vehicle.forward();
-    let facing = Vec2::new(heading.x, heading.z);
+    let facing = Vec2::new(heading.x, heading.z).normalize_or(flag_dir);
+
+    let desired = if terrain.is_underwater(pos.x, pos.y) {
+        // Already in the water: the logic below only prevents driving in, it
+        // does nothing once that has already happened. Head straight for the
+        // nearest shore instead of continuing towards a flag that is likely
+        // still across the lake. This only actually steers anything while the
+        // wheels still touch bottom - once genuinely afloat, the vehicle
+        // treats itself as airborne and stops taking steering input at all,
+        // so getting fished out at that point is down to the drowning
+        // recovery rather than the autopilot.
+        let shore = terrain.nearest_dry_land(pos.x, pos.y);
+        (shore - pos).normalize_or(flag_dir)
+    } else {
+        let lookahead = avoidance_lookahead(vehicle.speed());
+        if path_is_dry(terrain, pos, flag_dir, lookahead) {
+            flag_dir
+        } else {
+            // Water blocks the direct line to the flag. Fan out from the way
+            // the car is *already pointing* - not from the bearing to the
+            // flag - and commit to the smallest deviation that stays dry.
+            //
+            // Fanning from the flag bearing instead seems more direct, but
+            // that bearing swings around fast as the car closes in, so the
+            // smallest clear deviation it finds can flip from a gentle nudge
+            // to a near U-turn one physics step apart. A car doing 15 m/s
+            // cannot act on that in the distance left before the water - it
+            // just carries on mostly forward under its own momentum and ends
+            // up in the lake anyway. Current heading barely moves step to
+            // step, so anchoring here keeps every correction a small,
+            // physically achievable nudge from whatever the car is already
+            // doing, and the chosen heading rotates smoothly as the car
+            // actually turns into it, which is what skirts the shore instead
+            // of beaching on it.
+            //
+            // Ties are broken towards whichever side the flag is on, so the
+            // detour still drifts back towards the flag rather than away.
+            //
+            // A lake wide enough that nothing in the fan gets fully clear
+            // (a shoreline running the whole width of the search, rather than
+            // a headland poking into the direct line) used to fall back to
+            // aiming straight at the flag - which is exactly the direction
+            // already known to be wet. Tracking the *distance* each candidate
+            // stays dry, not just whether it fully clears, means that even
+            // then the car turns to nose along whichever heading buys it the
+            // most room, instead of driving flat out into the water it
+            // cannot get around.
+            let facing_angle = facing.y.atan2(facing.x);
+            let side = (facing.x * flag_dir.y - facing.y * flag_dir.x).signum();
+            let side = if side == 0.0 { 1.0 } else { side };
+
+            let mut chosen = facing;
+            let mut best = clear_distance(terrain, pos, facing, lookahead);
+            'search: for &magnitude in &AVOIDANCE_MAGNITUDES {
+                for offset in [side * magnitude, -side * magnitude] {
+                    let angle = facing_angle + offset;
+                    let candidate = Vec2::new(angle.cos(), angle.sin());
+                    let clear = clear_distance(terrain, pos, candidate, lookahead);
+                    if clear > best {
+                        best = clear;
+                        chosen = candidate;
+                    }
+                    if clear >= lookahead {
+                        break 'search;
+                    }
+                }
+            }
+            chosen
+        }
+    };
 
     // Signed angle from where we are pointing to where we want to go, positive
     // when the target direction is off to the right.
