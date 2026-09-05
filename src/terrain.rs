@@ -1,10 +1,13 @@
 //! The procedural heightfield.
 //!
-//! The terrain is an analytic function of `(x, z)` - there is no stored
-//! heightmap. The physics samples it directly, and the renderer tessellates the
-//! same function into mesh chunks, so what you drive on is exactly what you see.
+//! The terrain is an analytic function of `(x, z)` plus a baked residual from
+//! [`crate::world::WorldField`] - there is no stored heightmap of the analytic
+//! part, but the residual is exactly that: a small grid a pre-generation pass
+//! writes into, sampled and added on. The physics samples the combined result
+//! directly, and the renderer tessellates the same function into mesh chunks,
+//! so what you drive on is exactly what you see.
 //!
-//! Shape is built in three layers:
+//! The analytic part is built in three layers:
 //!
 //! 1. A very low frequency *basin* term that decides where the land masses and
 //!    lakes are.
@@ -12,11 +15,19 @@
 //!    ramps the buggy actually plays on.
 //! 3. A fine *chatter* octave for surface texture, small enough to feel through
 //!    the suspension without shaking the camera apart.
+//!
+//! Nothing writes to the residual yet, so it is `0.0` everywhere and
+//! [`Terrain::height`] is, for now, exactly the analytic sum it always was.
+//! Every other method here - `normal`, `steepness`, `sun_visibility`,
+//! `sky_openness`, `nearest_dry_land` - already goes through `height` rather
+//! than touching the noise directly, so all of them pick up the residual (and
+//! whatever writes into it later - erosion, roads, building pads) for free.
 
 use macroquad::math::{Vec2, Vec3};
 
 use crate::config::WATER_LEVEL;
 use crate::noise::{fbm, value_noise, Rng};
+use crate::world::WorldField;
 
 /// Central difference step used for analytic-ish normals, in metres.
 const NORMAL_EPS: f32 = 0.6;
@@ -41,6 +52,9 @@ pub struct Terrain {
     roughness: f32,
     /// Strength of the domain warp, in metres.
     warp: f32,
+    /// The baked residual - erosion, roads, building pads - sampled and added
+    /// to the analytic height. See [`crate::world`].
+    field: WorldField,
 }
 
 impl Terrain {
@@ -54,11 +68,15 @@ impl Terrain {
             hill_scale: rng.range(80.0, 145.0),
             roughness: rng.range(0.42, 0.56),
             warp: rng.range(10.0, 34.0),
+            field: WorldField::empty(seed),
         }
     }
 
-    /// Ground height at a world position.
-    pub fn height(&self, x: f32, z: f32) -> f32 {
+    /// The pure analytic height, with no baked residual - the terrain shape
+    /// this game shipped with before [`WorldField`] existed. Kept separate so
+    /// the residual and the overlay (both in [`Self::height`]) are additions on
+    /// top of it, never a replacement for it.
+    fn analytic_height(&self, x: f32, z: f32) -> f32 {
         // Layer 1: continental basins. Slow, large, and responsible for lakes.
         let basin = fbm(x * 0.0022, z * 0.0022, self.seed ^ 0xB4_51_11, 3, 0.5) * 34.0;
 
@@ -74,6 +92,35 @@ impl Terrain {
         let chatter = value_noise(x * 0.11, z * 0.11, self.seed ^ 0x5C_0F) * 0.22;
 
         basin + hills + chatter
+    }
+
+    /// Ground height at a world position: the analytic base, plus the baked
+    /// residual, plus a road or building-pad stamp from the fine overlay if
+    /// one covers this point.
+    ///
+    /// The overlay check is a full override rather than another additive term,
+    /// blended by its own weight - a road wants to *replace* the ground under
+    /// it with a graded surface, not add a corridor-shaped bump on top of
+    /// whatever hill happened to be there.
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let base = self.analytic_height(x, z) + self.field.height_residual_at(x, z);
+        match self.field.overlay().get(x, z) {
+            Some(cell) if cell.weight > 0.0 => base + (cell.height - base) * cell.weight,
+            _ => base,
+        }
+    }
+
+    /// The baked residual field, for a generation pass to read.
+    pub fn field(&self) -> &WorldField {
+        &self.field
+    }
+
+    /// The baked residual field, for a generation pass to write into. Meant
+    /// for the one-off pregen step after [`Terrain::new`], not for mutating a
+    /// terrain the game is already running on: every cached chunk mesh and the
+    /// course layout were built against whatever the field held at the time.
+    pub fn field_mut(&mut self) -> &mut WorldField {
+        &mut self.field
     }
 
     /// Upward surface normal, from central differences of [`Terrain::height`].
@@ -230,5 +277,96 @@ impl Terrain {
         // Beach band just above the waterline.
         let shore = 1.0 - ((height - WATER_LEVEL) / 2.5).clamp(0.0, 1.0);
         base.lerp(SAND, shore * (1.0 - rockiness))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::OverlayCell;
+
+    /// A grid of points spanning several hill wavelengths, used wherever a
+    /// test wants "somewhere on the map" rather than one specific spot.
+    fn sample_points() -> Vec<(f32, f32)> {
+        let mut points = Vec::new();
+        for x in [-900.0, -140.0, -3.0, 0.0, 77.0, 260.0, 910.0] {
+            for z in [-880.0, -90.0, 4.0, 210.0, 700.0] {
+                points.push((x, z));
+            }
+        }
+        points
+    }
+
+    #[test]
+    fn an_untouched_field_leaves_height_exactly_analytic() {
+        // The acceptance test for the sampler itself: with nothing yet written
+        // into the field, height() must be bit-for-bit what it always was, so
+        // every existing physics test and every generated course is unchanged.
+        let terrain = Terrain::new(2024);
+        for (x, z) in sample_points() {
+            assert_eq!(
+                terrain.height(x, z),
+                terrain.analytic_height(x, z),
+                "an empty field changed the height at ({x}, {z})"
+            );
+        }
+    }
+
+    #[test]
+    fn writing_the_residual_changes_height_by_exactly_that_much() {
+        let mut terrain = Terrain::new(7);
+        let (x, z) = (12.0, -6.0);
+        let before = terrain.height(x, z);
+
+        // Stamp a uniform 2 m rise across the whole grid rather than one cell,
+        // so a bicubic sample anywhere near (x, z) reads back the same 2 m
+        // regardless of exactly which cells its stencil touches.
+        let resolution = terrain.field().height_residual().resolution();
+        for iz in 0..resolution {
+            for ix in 0..resolution {
+                terrain.field_mut().height_residual_mut().set_at(ix, iz, 200);
+            }
+        }
+
+        assert!(
+            (terrain.height(x, z) - (before + 2.0)).abs() < 1e-2,
+            "residual did not add through to height: before {before}, after {}",
+            terrain.height(x, z)
+        );
+    }
+
+    #[test]
+    fn a_full_weight_overlay_stamp_overrides_the_ground_under_it() {
+        let mut terrain = Terrain::new(7);
+        let (x, z) = (40.0, 40.0);
+        terrain.field_mut().overlay_mut().set(
+            x,
+            z,
+            OverlayCell { height: 123.0, weight: 1.0, surface: 1 },
+        );
+        assert_eq!(terrain.height(x, z), 123.0);
+    }
+
+    #[test]
+    fn normal_and_steepness_react_to_the_residual_too() {
+        // Neither of these has its own code path into the field - they only
+        // ever call height() - so this is really a test that nobody adds a
+        // second one later that bypasses it.
+        let mut terrain = Terrain::new(7);
+        let flat_normal = terrain.normal(0.0, 0.0);
+
+        let resolution = terrain.field().height_residual().resolution();
+        for iz in 0..resolution {
+            for ix in 0..resolution {
+                // A residual that climbs steeply along x only.
+                terrain.field_mut().height_residual_mut().set_at(ix, iz, (ix as i16) * 50);
+            }
+        }
+
+        let tilted_normal = terrain.normal(0.0, 0.0);
+        assert!(
+            (tilted_normal.x - flat_normal.x).abs() > 1e-3,
+            "a residual slope did not change the surface normal"
+        );
     }
 }

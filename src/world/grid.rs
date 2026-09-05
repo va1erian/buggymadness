@@ -1,0 +1,225 @@
+//! A square, regularly spaced grid of cells centred on the world origin.
+//!
+//! Every coarse layer in [`super::WorldField`] is one of these at its own
+//! resolution and cell type: they differ only in what they store, never in how
+//! a world position maps to a cell index. Keeping that mapping in one place
+//! means every layer agrees on where the arena's edge is.
+
+use std::hash::{Hash, Hasher};
+
+/// One dimension of a Catmull-Rom spline through four evenly spaced samples,
+/// at fractional position `t` in `[0, 1]` between the middle two.
+///
+/// This is what makes height sampling C1 - continuous in slope, not just in
+/// value - rather than the C0 a bilinear lookup gives. A suspension sampled at
+/// 240 Hz feels a C0 seam at every cell edge as a washboard; a spline through
+/// the surrounding four points does not have one to feel.
+fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+/// A square grid of `resolution * resolution` cells, `spacing` metres apart,
+/// covering `[-half_extent, +half_extent]` on each axis.
+#[derive(Clone)]
+pub struct Grid<T> {
+    cells: Vec<T>,
+    resolution: usize,
+    spacing: f32,
+}
+
+impl<T: Copy> Grid<T> {
+    /// A grid with every cell set to `value`.
+    pub fn filled(resolution: usize, spacing: f32, value: T) -> Self {
+        assert!(resolution >= 2, "a grid needs at least a 2x2 stencil to sample");
+        Self { cells: vec![value; resolution * resolution], resolution, spacing }
+    }
+
+    pub fn resolution(&self) -> usize {
+        self.resolution
+    }
+
+    pub fn spacing(&self) -> f32 {
+        self.spacing
+    }
+
+    /// Distance from the centre to the last valid sample coordinate, in
+    /// metres.
+    ///
+    /// The grid holds `resolution` sample *points* per edge, `spacing` metres
+    /// apart - not `resolution` cells - so the last one sits `resolution - 1`
+    /// spacings from the first, and this is exactly half of that. Using
+    /// `resolution * spacing / 2` instead is the classic fencepost error: it
+    /// overshoots by one spacing, and [`Self::cell_coord`] would then report a
+    /// position as in-bounds right up to an edge no sample actually reaches.
+    pub fn half_extent(&self) -> f32 {
+        (self.resolution - 1) as f32 * self.spacing / 2.0
+    }
+
+    /// The fractional cell coordinate for a world position, or `None` if it
+    /// falls outside the grid entirely.
+    fn cell_coord(&self, x: f32, z: f32) -> Option<(f32, f32)> {
+        let half = self.half_extent();
+        let last = (self.resolution - 1) as f32;
+        let u = (x + half) / self.spacing;
+        let v = (z + half) / self.spacing;
+        if u < 0.0 || v < 0.0 || u > last || v > last {
+            None
+        } else {
+            Some((u, v))
+        }
+    }
+
+    /// The cell at integer coordinates, clamped to the grid's own edge.
+    ///
+    /// Clamping rather than panicking or wrapping is deliberate: this is only
+    /// ever called for the four points of a sampling stencil around an
+    /// in-bounds position, and the stencil legitimately overhangs the grid by
+    /// up to one cell right at the arena's own border. Clamping there just
+    /// repeats the edge cell, which is exactly what you want a spline to do at
+    /// a boundary it was never given data past.
+    fn at(&self, ix: i32, iz: i32) -> T {
+        let last = self.resolution as i32 - 1;
+        let ix = ix.clamp(0, last) as usize;
+        let iz = iz.clamp(0, last) as usize;
+        self.cells[iz * self.resolution + ix]
+    }
+
+    /// Overwrites one cell by its integer coordinates. Out-of-range coordinates
+    /// are ignored rather than panicking, since callers stamping a footprint
+    /// near the arena's edge should not have to clip it themselves.
+    pub fn set_at(&mut self, ix: usize, iz: usize, value: T) {
+        if ix < self.resolution && iz < self.resolution {
+            self.cells[iz * self.resolution + ix] = value;
+        }
+    }
+
+    /// The integer cell coordinate a world position rounds to, if it falls
+    /// inside the grid.
+    pub fn index_at(&self, x: f32, z: f32) -> Option<(usize, usize)> {
+        let (u, v) = self.cell_coord(x, z)?;
+        Some((u.round() as usize, v.round() as usize))
+    }
+}
+
+impl<T: Copy + Hash> Grid<T> {
+    /// Feeds the grid's shape and every cell, in row-major order, into
+    /// `hasher`. Row-major order over a dense `Vec` is inherently deterministic
+    /// - unlike the sparse [`super::Overlay`], there is no hash-map ordering to
+    /// account for here.
+    pub fn hash_into<H: Hasher>(&self, hasher: &mut H) {
+        self.resolution.hash(hasher);
+        self.spacing.to_bits().hash(hasher);
+        for cell in &self.cells {
+            cell.hash(hasher);
+        }
+    }
+}
+
+impl Grid<i16> {
+    /// Catmull-Rom bicubic sample of a height-residual grid storing
+    /// centimetres, returned in metres. `None` outside the grid's extent.
+    pub fn sample_height_metres(&self, x: f32, z: f32) -> Option<f32> {
+        let (u, v) = self.cell_coord(x, z)?;
+        let ix = u.floor() as i32;
+        let iz = v.floor() as i32;
+        let tx = u - ix as f32;
+        let tz = v - iz as f32;
+
+        let sample = |dx: i32, dz: i32| self.at(ix + dx, iz + dz) as f32 * 0.01;
+
+        let mut rows = [0.0f32; 4];
+        for (row, dz) in (-1..=2).enumerate() {
+            rows[row] = catmull_rom(sample(-1, dz), sample(0, dz), sample(1, dz), sample(2, dz), tx);
+        }
+        Some(catmull_rom(rows[0], rows[1], rows[2], rows[3], tz))
+    }
+
+    /// Bilinear sample of the same grid, in metres. Only ever used to
+    /// demonstrate what the bicubic sampler avoids - see the module's tests -
+    /// production code always goes through [`Self::sample_height_metres`].
+    #[cfg(test)]
+    fn sample_height_bilinear_metres(&self, x: f32, z: f32) -> Option<f32> {
+        let (u, v) = self.cell_coord(x, z)?;
+        let ix = u.floor() as i32;
+        let iz = v.floor() as i32;
+        let (tx, tz) = (u - ix as f32, v - iz as f32);
+
+        let sample = |dx: i32, dz: i32| self.at(ix + dx, iz + dz) as f32 * 0.01;
+        let top = sample(0, 0) + (sample(1, 0) - sample(0, 0)) * tx;
+        let bottom = sample(0, 1) + (sample(1, 1) - sample(0, 1)) * tx;
+        Some(top + (bottom - top) * tz)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flat_grid_samples_flat_everywhere() {
+        let grid = Grid::filled(8, 4.0, 250i16); // 2.50 m, uniformly
+        for i in 0..20 {
+            let x = -10.0 + i as f32;
+            assert!((grid.sample_height_metres(x, 0.3).unwrap() - 2.5).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn sampling_outside_the_grid_returns_none() {
+        let grid = Grid::filled(8, 4.0, 0i16);
+        let half = grid.half_extent();
+        assert!(grid.sample_height_metres(half + 50.0, 0.0).is_none());
+        assert!(grid.sample_height_metres(0.0, -half - 50.0).is_none());
+    }
+
+    #[test]
+    fn bicubic_sampling_smooths_a_step_that_bilinear_leaves_sharp() {
+        // A single raised cell in the middle of an otherwise flat grid - the
+        // synthetic version of a levelled pad or a road stamp, without needing
+        // the actual stamping feature (#32/#36) to exist yet.
+        let mut grid = Grid::filled(16, 4.0, 0i16);
+        grid.set_at(8, 8, 300); // a 3 m step at the centre cell
+
+        // Walk a fine line straight across the step and track the largest
+        // change in *slope* between consecutive samples - the thing an
+        // under-damped suspension at 240 Hz actually feels. A true C0 seam
+        // shows up as a slope change that does not shrink as the step gets
+        // finer; a C1 curve's does.
+        let probe = |sampler: &dyn Fn(f32, f32) -> Option<f32>| -> f32 {
+            let step = 0.05;
+            let mut heights = Vec::new();
+            let mut x = -4.0;
+            while x <= 4.0 {
+                heights.push(sampler(x, 0.0).unwrap());
+                x += step;
+            }
+            let slopes: Vec<f32> =
+                heights.windows(2).map(|w| (w[1] - w[0]) / step).collect();
+            slopes
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max)
+        };
+
+        let bicubic_kink = probe(&|x, z| grid.sample_height_metres(x, z));
+        let bilinear_kink = probe(&|x, z| grid.sample_height_bilinear_metres(x, z));
+
+        assert!(
+            bicubic_kink < bilinear_kink * 0.5,
+            "bicubic sampling ({bicubic_kink:.3}) did not meaningfully smooth the step \
+             bilinear sampling ({bilinear_kink:.3}) leaves sharp"
+        );
+    }
+
+    #[test]
+    fn writes_outside_the_grid_are_ignored_not_panics() {
+        let mut grid = Grid::filled(4, 4.0, 0i16);
+        grid.set_at(999, 999, 42); // must not panic
+        assert!(grid.sample_height_metres(0.0, 0.0).unwrap().abs() < 1e-6);
+    }
+}

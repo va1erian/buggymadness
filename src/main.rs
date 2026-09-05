@@ -27,6 +27,7 @@ mod shaders;
 mod terrain;
 mod tuning;
 mod vehicle;
+mod world;
 
 use macroquad::prelude::*;
 use macroquad::text::Font;
