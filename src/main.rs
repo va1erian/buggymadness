@@ -442,9 +442,9 @@ impl Game {
     /// This is the same scene as [`Game::draw_world`] minus the things that
     /// would not survive being seen upside down through a rippling surface: the
     /// water itself, the dust, and the procedural ground detail, which is fine
-    /// grain that the reflection's half resolution and the ripple distortion
-    /// throw away anyway. The renderer clips everything below the waterline for
-    /// the duration of the pass, so the lake bed does not fold up into the sky.
+    /// grain the ripples throw away anyway. The renderer clips everything below
+    /// the waterline for the duration of the pass, so the lake bed does not fold
+    /// up into the sky.
     fn reflection_pass(&mut self, camera3d: &Camera3D, time: f32) {
         let Some(eye) = self.renderer.begin_reflection(camera3d) else { return };
 
@@ -458,6 +458,9 @@ impl Game {
 
         self.renderer.bind_world(eye, 0.85, 0.0);
         draw_mesh(&render::buggy_mesh(&self.vehicle));
+        for driver in &self.cpu_drivers {
+            draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
+        }
 
         self.renderer.bind_world(eye, 0.0, 0.0);
         if let Some(mesh) = render::beacon_mesh(&self.course, time) {

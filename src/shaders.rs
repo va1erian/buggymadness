@@ -526,30 +526,38 @@ void main() {{
 
     // Planar reflection.
     //
-    // The buffer was rendered from the camera mirrored in the *flat* water
-    // plane, which makes it exact for a point on that plane: whatever such a
-    // point reflects was drawn at that point's own screen position. So the
-    // lookup is anchored to `v_plane`, the fragment's undisplaced footprint,
-    // and not to the wave-lifted surface - anchoring it to the displaced
-    // position instead ties the whole reflected world to the swell and slides
-    // it around the lake as the waves roll through.
+    // The buffer was rendered with the camera matrix `view_projection * R`,
+    // where R mirrors the world in the water plane. So the point the reflected
+    // ray lands on, `v_plane + bounce * reach`, sits in that buffer wherever
+    // `view_projection * R` puts it - and since R leaves `v_plane` alone and
+    // only flips the ray's vertical component, that is this: walk the *mirrored*
+    // ray out from the fragment's footprint on the plane, and project the result
+    // with the ordinary camera.
     //
-    // The ripples then tilt the surface, bending the reflected ray away from
-    // the flat one. Rather than smearing the lookup sideways by some arbitrary
-    // screen-space offset, the bent ray is followed for `reflection_reach`
-    // metres and that point is projected back through the same camera. The
-    // wobble then shrinks with distance, turns with the camera and dies out on
-    // flat water without any of that having to be dialled in.
-    vec3 flat_bounce = reflect(-view, vec3(0.0, 1.0, 0.0));
+    // Anchoring to `v_plane`, the undisplaced footprint, rather than to the
+    // wave-lifted surface is what keeps the reflected world still: the mirror
+    // identity only holds for points on the plane, and looking up at the
+    // displaced position instead ties the reflection to the swell.
+    //
+    // On flat water the mirrored ray is exactly the view ray continued, so the
+    // lookup lands back on the fragment's own screen position whatever `reach`
+    // is - the reflection is then the exact mirror, and `reach` only ever
+    // scales how far the ripples bend it away from that.
     vec3 bounce = reflect(-view, sheen);
-    vec4 lookup = view_projection
-                * vec4(v_plane + (bounce - flat_bounce) * reflection_reach, 1.0);
+    vec3 probe = v_plane + vec3(bounce.x, -bounce.y, bounce.z) * reflection_reach;
+    vec4 lookup = view_projection * vec4(probe, 1.0);
     vec2 uv = lookup.xy / lookup.w * 0.5 + 0.5;
 
     // Past the edge of the buffer there is nothing to reflect, so fade back to
-    // the sky instead of smearing the border pixel out across the water.
-    vec2 inside = smoothstep(0.0, 0.06, uv) * smoothstep(1.0, 0.94, uv);
-    float usable = inside.x * inside.y * step(0.0, lookup.w) * reflection_amount;
+    // the sky instead of smearing the border pixel out across the water. The
+    // test is how far the sample fell *outside*, not how close it sits to the
+    // border: fading on proximity to the edge instead strips the reflection off
+    // a wide band down every side of the frame, where the water is perfectly
+    // reflective and the buffer has the content to prove it.
+    vec2 over = max(-uv, uv - vec2(1.0));
+    float outside = max(max(over.x, over.y), 0.0);
+    float usable = (1.0 - smoothstep(0.0, 0.03, outside))
+                 * step(0.0, lookup.w) * reflection_amount;
 
     vec3 mirrored = texture2D(reflection, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
 

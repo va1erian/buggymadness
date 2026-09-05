@@ -54,10 +54,14 @@ const SEABED_STRIDE: usize = 2;
 const REFLECTION_DIVISOR: u32 = 1;
 
 /// How far a bent reflection ray is followed before being projected back onto
-/// the reflection buffer, in metres. See the water fragment shader: this stands
-/// in for the distance to whatever is being reflected, and sets how far the
-/// ripples push the reflected world about.
-const REFLECTION_REACH: f32 = 6.0;
+/// the reflection buffer, in metres.
+///
+/// It stands in for the distance to whatever is being reflected, which nothing
+/// here knows. It only ever scales how far the ripples push the reflected world
+/// about: on flat water the lookup is the exact mirror whatever this is set to.
+/// Higher is more physical for a distant shore and less legible - past twenty
+/// or so the reflection stops holding together as an image and reads as noise.
+const REFLECTION_REACH: f32 = 12.0;
 
 /// How far below the surface the reflection pass keeps drawing.
 ///
@@ -352,24 +356,10 @@ impl Renderer {
         self.water.as_ref()?;
         self.resize_targets();
 
-        let mirror = |p: Vec3| Vec3::new(p.x, 2.0 * WATER_LEVEL - p.y, p.z);
-        let position = mirror(camera.position);
-
-        let mirrored = Camera3D {
-            position,
-            target: mirror(camera.target),
-            // The mirror flips the up vector along with everything else. It also
-            // flips the handedness of the world, so triangles come out wound the
-            // other way round - which costs nothing here, since none of these
-            // pipelines cull faces.
-            up: Vec3::new(camera.up.x, -camera.up.y, camera.up.z),
-            fovy: camera.fovy,
-            aspect: camera.aspect,
-            projection: camera.projection,
-            z_near: camera.z_near,
-            z_far: camera.z_far,
-            render_target: Some(self.reflection.clone()),
-            viewport: camera.viewport,
+        let mirrored = MirrorCamera {
+            base: camera.matrix(),
+            plane: WATER_LEVEL,
+            target: self.reflection.clone(),
         };
 
         set_camera(&mirrored);
@@ -378,7 +368,15 @@ impl Renderer {
         // should read as distance rather than as a hole.
         clear_background(to_color(HAZE));
         self.clip_height = WATER_LEVEL - REFLECTION_CLIP_BIAS;
-        Some(position)
+
+        // The geometry is drawn unmoved and the mirror lives in the matrix, but
+        // the shading still has to be evaluated from where the reflected view
+        // actually sees the world from - which is the mirrored eye.
+        Some(Vec3::new(
+            camera.position.x,
+            2.0 * WATER_LEVEL - camera.position.y,
+            camera.position.z,
+        ))
     }
 
     /// Closes the reflection pass and marks its buffer as usable.
@@ -494,6 +492,60 @@ impl Renderer {
 
     pub fn unbind(&self) {
         gl_use_default_material();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mirrored camera
+// ---------------------------------------------------------------------------
+
+/// Renders the world as seen in the water's surface.
+///
+/// The obvious way to do this is to hand [`Camera3D`] a mirrored eye, target and
+/// up vector, and it very nearly works: the geometry lands in the right place
+/// and the horizon lines up along the shore. It is also wrong, and wrong in a
+/// way that hides. `Camera3D` builds its view with `look_at_rh`, which derives
+/// the right vector from a cross product and so always returns a *right-handed*
+/// basis - while a reflection reverses handedness. What comes back is therefore
+/// the true mirror with its right vector negated: the reflection, flipped left
+/// to right. On a still lake facing a roughly symmetric shore that is invisible.
+/// Turn the camera and it is not - the reflected world slides the opposite way
+/// to the real one, at about twice the rate.
+///
+/// No choice of `up` fixes it, because `look_at_rh` cannot express an improper
+/// transform at all. So the reflection is applied to the world instead of to the
+/// camera: same image, expressible as a matrix, and the geometry keeps its true
+/// world coordinates for the shader to light and clip with.
+struct MirrorCamera {
+    /// View-projection of the camera being mirrored.
+    base: Mat4,
+    /// Height of the mirror plane.
+    plane: f32,
+    target: RenderTarget,
+}
+
+impl Camera for MirrorCamera {
+    fn matrix(&self) -> Mat4 {
+        // y -> 2 * plane - y, and nothing else moves.
+        let reflect = Mat4::from_cols(
+            Vec4::new(1.0, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, -1.0, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0, 0.0),
+            Vec4::new(0.0, 2.0 * self.plane, 0.0, 1.0),
+        );
+        self.base * reflect
+    }
+
+    fn depth_enabled(&self) -> bool {
+        true
+    }
+
+    fn render_pass(&self) -> Option<macroquad::texture::RenderPass> {
+        Some(self.target.render_pass.clone())
+    }
+
+    fn viewport(&self) -> Option<(i32, i32, i32, i32)> {
+        None
     }
 }
 
