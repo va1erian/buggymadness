@@ -204,7 +204,8 @@ impl Game {
     /// the same.
     fn spawn_cpu_driver(&self, index: usize) -> CpuDriver {
         let right = Quat::from_rotation_y(self.course.start_heading) * Vec3::X;
-        let lane = ((index / 2) as f32 + 1.0) * 4.0 * if index % 2 == 0 { 1.0 } else { -1.0 };
+        let lane =
+            ((index / 2) as f32 + 1.0) * 4.0 * if index.is_multiple_of(2) { 1.0 } else { -1.0 };
         let start_xz = self.course.start + right * lane;
         let pos = Vec3::new(
             start_xz.x,
