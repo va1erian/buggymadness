@@ -39,9 +39,9 @@ const WATER_CELLS: usize = 128;
 ///
 /// Depth over the bed varies over tens of metres, so it does not need a sample
 /// per vertex - and it must not have one, because `Terrain::height` is eleven
-/// octaves of noise and the grid is sixteen thousand vertices. Sampling coarsely
-/// and interpolating smoothly is also what removes the creases: interpolating
-/// linearly straight to the vertices leaves a kink along every lattice line.
+/// octaves of noise and the grid is sixteen thousand vertices. At this stride
+/// the lattice costs the same 4k samples the old ten-metre grid did, and the
+/// render mesh is four times finer than the lattice for free.
 const SEABED_STRIDE: usize = 2;
 
 /// The planar reflection is rendered at this fraction of the window size.
@@ -141,12 +141,15 @@ pub struct Renderer {
     /// Unit direction for each sky dome vertex, used to re-centre the dome on
     /// the camera every frame.
     dome_directions: Vec<Vec3>,
-    /// The water grid, and the cell the camera was in when it was built. The
-    /// grid is snapped to whole cells, so it only changes when the camera
+    /// The water grid, with the terrain seed and camera cell it was built for.
+    /// The grid is snapped to whole cells, so it only changes when the camera
     /// crosses one - rebuilding it every frame is thousands of terrain samples
-    /// for a mesh that is usually identical to the last one.
+    /// for a mesh that is usually identical to the last one. The seed is in the
+    /// key because a new race can start in the same cell over a different
+    /// seabed, and a cache that missed that would float the old shoreline on
+    /// the new lake.
     water_mesh: Option<Mesh>,
-    water_cell: Option<(i32, i32)>,
+    water_cell: Option<(u64, i32, i32)>,
 
     bright: Option<Material>,
     blur: Option<Material>,
@@ -483,11 +486,12 @@ impl Renderer {
             (camera_position.x / cell).floor() as i32,
             (camera_position.z / cell).floor() as i32,
         );
-        if self.water_cell == Some(origin) && self.water_mesh.is_some() {
+        let key = (terrain.seed, origin.0, origin.1);
+        if self.water_cell == Some(key) && self.water_mesh.is_some() {
             return;
         }
         self.water_mesh = Some(water_grid(terrain, origin, cell));
-        self.water_cell = Some(origin);
+        self.water_cell = Some(key);
     }
 
     pub fn unbind(&self) {
@@ -828,11 +832,9 @@ fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
 ///
 /// Each vertex carries the ground height beneath it in the unused `normal.w`
 /// slot, which the shader uses to fade the water out over shallows and to pick
-/// the depth tint. That height comes off a coarser lattice with smooth weights
-/// rather than one `Terrain::height` call per vertex: sampling every vertex
-/// would be sixteen thousand noise evaluations, and interpolating the coarse
-/// lattice linearly would leave a crease along every lattice line for the
-/// shoreline colours to break along.
+/// the depth tint. That height is interpolated off a coarser lattice rather than
+/// being one `Terrain::height` call per vertex, which would be sixteen thousand
+/// noise evaluations per rebuild.
 fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
     let origin_x = origin.0 as f32 * cell - WATER_EXTENT * 0.5;
     let origin_z = origin.1 as f32 * cell - WATER_EXTENT * 0.5;
@@ -851,15 +853,17 @@ fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
         }
     }
 
-    // Bilinear across the lattice, but with smoothstep weights: the plain
-    // linear blend is what puts a visible kink in the shallows at every
-    // lattice line, and this costs two multiplies to remove it.
+    // Bilinear across the lattice. What took the facets out of the shallows was
+    // the finer mesh and the move to interpolating over lattice *squares*: the
+    // old grid ran the seabed straight into the vertices and interpolated it
+    // linearly across triangles, so the shoreline colours creased along every
+    // diagonal as well as every edge. An easing curve on the weights would be
+    // smoother still, but not at this stride - the only interior sample sits at
+    // t = 0.5, where every symmetric curve agrees with the linear one.
     let sample = |column: usize, row: usize| -> f32 {
         let (cx, fx) = (column / SEABED_STRIDE, (column % SEABED_STRIDE) as f32);
         let (cz, fz) = (row / SEABED_STRIDE, (row % SEABED_STRIDE) as f32);
-        let tx = fx / SEABED_STRIDE as f32;
-        let tz = fz / SEABED_STRIDE as f32;
-        let (wx, wz) = (tx * tx * (3.0 - 2.0 * tx), tz * tz * (3.0 - 2.0 * tz));
+        let (wx, wz) = (fx / SEABED_STRIDE as f32, fz / SEABED_STRIDE as f32);
 
         let x1 = (cx + 1).min(lattice - 1);
         let z1 = (cz + 1).min(lattice - 1);
