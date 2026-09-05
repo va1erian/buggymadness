@@ -151,6 +151,7 @@ uniform vec2 fog_range;
 uniform vec2 shadow_texel;
 uniform float specular_strength;
 uniform float detail_strength;
+uniform float clip_height;
 
 {PACK}
 {NOISE}
@@ -192,6 +193,15 @@ float shadow_factor(vec3 surface_normal) {{
 }}
 
 void main() {{
+    // Clip plane, used by the reflection pass: when the world is drawn from the
+    // mirrored camera, anything below the water surface would fold up into the
+    // reflection and show through it, so it is thrown away here. GLSL ES 1.00
+    // has no `gl_ClipDistance`, so the cut is a discard rather than a real
+    // hardware clip. `clip_height` is far below the world for every other pass.
+    if (v_world.y < clip_height) {{
+        discard;
+    }}
+
     vec3 albedo = v_color.rgb;
     vec3 normal = normalize(v_normal);
 
@@ -351,6 +361,15 @@ void main() {
 // ---------------------------------------------------------------------------
 // Water
 // ---------------------------------------------------------------------------
+//
+// The target is the water of Far Cry 1: a real planar reflection of the world
+// rather than a sky stand-in, two scrolling bump layers riding on top of the
+// swell, a Fresnel blend from reflection at grazing angles to the water body
+// looking straight down, and a hard sun glint. The one piece of that setup this
+// does not have is a refraction render target - there is no second copy of the
+// scene to sample - so the view *into* the water is still the analytic
+// depth-tinted body colour, wobbled by the same ripple normal a refraction
+// lookup would have been distorted by.
 
 /// Sums three travelling sine waves and returns both the height offset and the
 /// surface normal. Shared by the vertex and fragment stages so the displaced
@@ -397,6 +416,7 @@ uniform mat4 Model;
 uniform mat4 Projection;
 
 varying highp vec3 v_world;
+varying highp vec3 v_plane;
 varying highp float v_depth;
 varying highp float v_seabed;
 
@@ -407,6 +427,9 @@ void main() {{
     // The ground height under this vertex is baked into the mesh, and drives the
     // shallow-water fade at the shoreline.
     v_seabed = normal.w;
+    // The grid sits flat on the water plane before the waves lift it, so this is
+    // the fragment's footprint on the plane the reflection was mirrored in.
+    v_plane = world.xyz;
     world.y += wave_height(world.xz);
     v_world = world.xyz;
 
@@ -423,10 +446,16 @@ pub fn water_fragment() -> String {
 precision highp float;
 
 varying highp vec3 v_world;
+varying highp vec3 v_plane;
 varying highp float v_depth;
 varying highp float v_seabed;
 
 uniform sampler2D Texture;
+// The world rendered from the camera mirrored in the water plane.
+uniform sampler2D reflection;
+// The camera matrix that buffer was rendered with, for projecting a bent
+// reflection ray back onto it.
+uniform mat4 view_projection;
 uniform vec3 sun_direction;
 uniform vec3 sun_color;
 uniform vec3 zenith_color;
@@ -435,38 +464,130 @@ uniform vec3 camera_position;
 uniform vec2 fog_range;
 uniform vec3 shallow_color;
 uniform vec3 deep_color;
+// 1 when the reflection pass ran this frame, 0 when it could not, in which case
+// the shader falls back to the sky gradient it used before.
+uniform float reflection_amount;
+// How far a bent reflection ray is followed before being projected back, in
+// metres. Stands in for the distance to whatever is being reflected.
+uniform float reflection_reach;
 
 {WAVES}
+{NOISE}
+
+// The fine ripple, as a slope in world space.
+//
+// Two noise fields scrolling across each other at different scales, rates and
+// directions - the procedural stand-in for the pair of animated bump maps the
+// look is borrowed from. One layer alone reads as a repeating pattern being
+// dragged across the lake; two crossing layers do not.
+vec2 ripple_slope(vec2 p) {{
+    vec2 a = p * 0.85 + vec2(time * 0.055, time * 0.032);
+    vec2 b = p * 2.30 - vec2(time * 0.042, time * 0.071);
+    float e = 0.09;
+
+    float ax = surface_noise(a + vec2(e, 0.0)) - surface_noise(a - vec2(e, 0.0));
+    float az = surface_noise(a + vec2(0.0, e)) - surface_noise(a - vec2(0.0, e));
+    float bx = surface_noise(b + vec2(e, 0.0)) - surface_noise(b - vec2(e, 0.0));
+    float bz = surface_noise(b + vec2(0.0, e)) - surface_noise(b - vec2(0.0, e));
+
+    return vec2(ax, az) * 0.62 + vec2(bx, bz) * 0.38;
+}}
 
 void main() {{
-    vec3 normal = wave_normal(v_world.xz);
+    // The ripple has to fade out with distance or it aliases into a shimmering
+    // mess long before the fog would have hidden it.
+    float detail = 1.0 - smoothstep(45.0, 240.0, v_depth);
+
+    vec2 slope = ripple_slope(v_world.xz) * detail;
+    vec3 swell = wave_normal(v_world.xz);
+    vec3 ripple = vec3(-slope.x, 0.0, -slope.y);
+
+    // Two normals off the same surface. The highlight wants every last capillary
+    // ripple - that is where the glitter comes from. The reflection wants far
+    // less of them: a mirror bent by all of it stops being a mirror and becomes
+    // noise, and the reflected world no longer holds together as you drive past.
+    vec3 chop = normalize(swell + ripple * 2.60);
+    vec3 sheen = normalize(swell + ripple * 0.55);
+
     vec3 view = normalize(camera_position - v_world);
 
-    // Deeper water is darker and less transparent.
-    float depth_below = clamp((v_world.y - v_seabed) / 9.0, 0.0, 1.0);
+    // --- What is under the surface -----------------------------------------
+
+    // Deeper water is darker and less transparent. Nudging the depth read with
+    // the ripple slope is what a refraction lookup would have done for free:
+    // the seabed seen through the surface wobbles instead of sitting still.
+    float depth_below = clamp((v_world.y - v_seabed) / 9.0 + slope.x * 0.55, 0.0, 1.0);
     vec3 body = mix(shallow_color, deep_color, depth_below);
+    // Light scattering back up out of the shallows, which is what keeps the
+    // edges of a lake green rather than simply pale.
+    body += shallow_color * pow(1.0 - depth_below, 3.0) * 0.30;
 
-    // Schlick's approximation: glancing angles reflect the sky, steep angles
+    // --- What is on top of it ----------------------------------------------
+
+    // Planar reflection.
+    //
+    // The buffer was rendered from the camera mirrored in the *flat* water
+    // plane, which makes it exact for a point on that plane: whatever such a
+    // point reflects was drawn at that point's own screen position. So the
+    // lookup is anchored to `v_plane`, the fragment's undisplaced footprint,
+    // and not to the wave-lifted surface - anchoring it to the displaced
+    // position instead ties the whole reflected world to the swell and slides
+    // it around the lake as the waves roll through.
+    //
+    // The ripples then tilt the surface, bending the reflected ray away from
+    // the flat one. Rather than smearing the lookup sideways by some arbitrary
+    // screen-space offset, the bent ray is followed for `reflection_reach`
+    // metres and that point is projected back through the same camera. The
+    // wobble then shrinks with distance, turns with the camera and dies out on
+    // flat water without any of that having to be dialled in.
+    vec3 flat_bounce = reflect(-view, vec3(0.0, 1.0, 0.0));
+    vec3 bounce = reflect(-view, sheen);
+    vec4 lookup = view_projection
+                * vec4(v_plane + (bounce - flat_bounce) * reflection_reach, 1.0);
+    vec2 uv = lookup.xy / lookup.w * 0.5 + 0.5;
+
+    // Past the edge of the buffer there is nothing to reflect, so fade back to
+    // the sky instead of smearing the border pixel out across the water.
+    vec2 inside = smoothstep(0.0, 0.06, uv) * smoothstep(1.0, 0.94, uv);
+    float usable = inside.x * inside.y * step(0.0, lookup.w) * reflection_amount;
+
+    vec3 mirrored = texture2D(reflection, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+
+    // Fallback: the same sky gradient the dome draws, along the reflected ray.
+    vec3 sky = mix(fog_color.rgb, zenith_color, pow(clamp(bounce.y, 0.0, 1.0), 0.42));
+    sky += sun_color * pow(max(dot(bounce, sun_direction), 0.0), 8.0) * 0.35;
+
+    vec3 mirror = mix(sky, mirrored, usable);
+
+    // Schlick's approximation: glancing angles reflect the world, steep angles
     // look into the water.
-    float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(sheen, view), 0.0), 5.0);
 
-    // Stand-in for a reflection: the same sky gradient the dome uses, sampled
-    // along the reflected ray.
-    vec3 reflected = reflect(-view, normal);
-    vec3 sky = mix(fog_color.rgb, zenith_color, pow(clamp(reflected.y, 0.0, 1.0), 0.42));
-
+    // Two specular lobes. The tight one is the sun's disc sitting on the water;
+    // the broad one is the sheen around it that stops the glint reading as a
+    // single hot pixel crawling over the waves.
     vec3 half_vector = normalize(sun_direction + view);
-    float glint = pow(max(dot(normal, half_vector), 0.0), 220.0);
+    float ndoth = max(dot(chop, half_vector), 0.0);
+    float glint = pow(ndoth, 420.0) * 2.6 + pow(ndoth, 48.0) * 0.09;
 
-    vec3 colour = mix(body, sky, fresnel) + sun_color * glint * 1.6;
+    vec3 colour = mix(body, mirror, fresnel) + sun_color * glint;
+
+    // Foam where the water thins out over the seabed, broken up by drifting
+    // noise so the waterline is a ragged edge rather than a contour line.
+    float shallowness = 1.0 - clamp((v_world.y - v_seabed) / 1.6, 0.0, 1.0);
+    float froth = surface_noise(v_world.xz * 0.75 + vec2(time * 0.09, -time * 0.06));
+    float foam = smoothstep(0.62, 1.0, shallowness * (0.45 + froth * 0.90));
+    colour = mix(colour, vec3(0.90, 0.95, 0.97), foam * 0.75);
 
     float fog = clamp((v_depth - fog_range.x) / (fog_range.y - fog_range.x), 0.0, 1.0);
     fog = fog * fog * (3.0 - 2.0 * fog);
     colour = mix(colour, fog_color.rgb, fog);
 
     // Fade out over shallows so the shoreline is a wet edge, not a cut line.
+    // Foam is opaque: spray sits on the water rather than in it.
     float shore = clamp((v_world.y - v_seabed) / 1.2, 0.0, 1.0);
-    gl_FragColor = vec4(colour, mix(0.35, 0.93, shore) * (1.0 - fog * 0.4) + fog * 0.6);
+    float alpha = mix(0.35, 0.93, shore) * (1.0 - fog * 0.4) + fog * 0.6;
+    gl_FragColor = vec4(colour, max(alpha, foam));
 }}"#
     )
 }

@@ -49,9 +49,10 @@ const COUNTDOWN: f32 = 3.0;
 const MAX_FRAME_TIME: f32 = 0.1;
 
 /// Size of macroquad's geometry batch. Must exceed the largest single mesh the
-/// game draws, which is a terrain chunk.
+/// game draws, which is the water grid: 128 cells square, so 16k vertices and
+/// 98k indices.
 const MAX_BATCH_VERTICES: usize = 32_768;
-const MAX_BATCH_INDICES: usize = 65_536;
+const MAX_BATCH_INDICES: usize = 131_072;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -399,11 +400,15 @@ impl Game {
         // the rest would be wasted work.
         self.shadow_pass(&camera3d);
 
-        // Pass two: the world from the camera, into the offscreen scene target.
+        // Pass two: the world from the camera mirrored in the lake surface, into
+        // the reflection buffer the water shader samples.
+        self.reflection_pass(&camera3d, time);
+
+        // Pass three: the world from the camera, into the offscreen scene target.
         self.renderer.begin_scene(&camera3d);
         self.draw_world(&camera3d, time);
 
-        // Pass three: resolve the offscreen scene onto the screen through the
+        // Pass four: resolve the offscreen scene onto the screen through the
         // bloom and tone mapping chain, then the interface on top of that.
         self.renderer.present(self.vehicle.speed() / self.tuning.top_speed);
         self.draw_interface(&camera3d);
@@ -432,6 +437,36 @@ impl Game {
         self.renderer.shadow_pass(focus, casters);
     }
 
+    /// Draws the world into the reflection buffer, from underneath the lake.
+    ///
+    /// This is the same scene as [`Game::draw_world`] minus the things that
+    /// would not survive being seen upside down through a rippling surface: the
+    /// water itself, the dust, and the procedural ground detail, which is fine
+    /// grain that the reflection's half resolution and the ripple distortion
+    /// throw away anyway. The renderer clips everything below the waterline for
+    /// the duration of the pass, so the lake bed does not fold up into the sky.
+    fn reflection_pass(&mut self, camera3d: &Camera3D, time: f32) {
+        let Some(eye) = self.renderer.begin_reflection(camera3d) else { return };
+
+        self.renderer.draw_sky(eye);
+
+        self.renderer.bind_world(eye, 0.15, 0.0);
+        for mesh in self.chunks.meshes() {
+            draw_mesh(mesh);
+        }
+        draw_mesh(&render::flags_mesh(&self.course, time));
+
+        self.renderer.bind_world(eye, 0.85, 0.0);
+        draw_mesh(&render::buggy_mesh(&self.vehicle));
+
+        self.renderer.bind_world(eye, 0.0, 0.0);
+        if let Some(mesh) = render::beacon_mesh(&self.course, time) {
+            draw_mesh(&mesh);
+        }
+
+        self.renderer.end_reflection();
+    }
+
     fn draw_world(&mut self, camera3d: &Camera3D, time: f32) {
         let eye = camera3d.position;
 
@@ -455,7 +490,7 @@ impl Game {
         }
 
         // Then everything see-through, drawn last so it blends over the world.
-        self.renderer.draw_water(&self.terrain, eye, time);
+        self.renderer.draw_water(&self.terrain, camera3d, time);
 
         self.renderer.bind_world(eye, 0.0, 0.0);
         if let Some(mesh) = render::beacon_mesh(&self.course, time) {

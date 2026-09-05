@@ -1,8 +1,9 @@
 //! The renderer: materials, the shadow pass, the sky and the water surface.
 //!
-//! Lighting is per pixel. The world is drawn twice each frame - once from the
-//! sun into a shadow map, once from the camera - and the shadow map is sampled
-//! with a nine-tap filter to soften its edges.
+//! Lighting is per pixel. The world is drawn three times each frame - once from
+//! the sun into a shadow map, once from the camera mirrored in the water plane
+//! into the reflection buffer, and once from the camera itself - and the shadow
+//! map is sampled with a nine-tap filter to soften its edges.
 //!
 //! Everything here is deliberately failure-tolerant: if a shader will not
 //! compile on the host's driver, the material is simply absent and the affected
@@ -26,8 +27,47 @@ const SHADOW_EXTENT: f32 = 85.0;
 const SHADOW_DEPTH: f32 = 420.0;
 
 /// Side length of the water grid, in metres, and how many cells it is cut into.
+///
+/// The cell size is what the shoreline is drawn at: the depth of water over the
+/// seabed is a per-vertex value, so at ten metres a cell the shallows break up
+/// into visible triangles. At five they do not.
 const WATER_EXTENT: f32 = 620.0;
-const WATER_CELLS: usize = 64;
+const WATER_CELLS: usize = 128;
+
+/// The seabed under the water grid is sampled every this many cells and
+/// interpolated across the vertices in between.
+///
+/// Depth over the bed varies over tens of metres, so it does not need a sample
+/// per vertex - and it must not have one, because `Terrain::height` is eleven
+/// octaves of noise and the grid is sixteen thousand vertices. Sampling coarsely
+/// and interpolating smoothly is also what removes the creases: interpolating
+/// linearly straight to the vertices leaves a kink along every lattice line.
+const SEABED_STRIDE: usize = 2;
+
+/// The planar reflection is rendered at this fraction of the window size.
+///
+/// Full size, because halving it buys nothing. The pass is a second run over
+/// the whole visible world and it is bound by that geometry, not by fill: on a
+/// lake view it measured 2.5 ms either way, while against a scene target that
+/// is itself 1.5x oversampled a half-size buffer lands three times magnified on
+/// screen. Paying the same for visible blocks is not a trade.
+const REFLECTION_DIVISOR: u32 = 1;
+
+/// How far a bent reflection ray is followed before being projected back onto
+/// the reflection buffer, in metres. See the water fragment shader: this stands
+/// in for the distance to whatever is being reflected, and sets how far the
+/// ripples push the reflected world about.
+const REFLECTION_REACH: f32 = 6.0;
+
+/// How far below the surface the reflection pass keeps drawing.
+///
+/// The cut has to sit slightly under the water plane rather than exactly on it:
+/// the surface itself is displaced by waves, so a cut at the flat plane opens a
+/// hairline gap along every shore where the reflection has nothing to show.
+const REFLECTION_CLIP_BIAS: f32 = 0.6;
+
+/// `clip_height` for every pass that is not the reflection: below the world.
+const NO_CLIP: f32 = -1.0e9;
 
 /// The world is rendered at this multiple of the window size and downsampled on
 /// the way to the screen. Supersampling costs fill rate and nothing else, and it
@@ -82,12 +122,27 @@ pub struct Renderer {
     water: Option<Material>,
     /// Sun's-eye depth buffer, written each frame by [`Renderer::shadow_pass`].
     shadow_map: RenderTarget,
+    /// The world seen from the camera mirrored in the water plane, written by
+    /// [`Renderer::begin_reflection`] and sampled by the water shader.
+    reflection: RenderTarget,
+    /// Whether [`Renderer::begin_reflection`] has filled that buffer. Until it
+    /// has, the water falls back to shading its reflection from the sky.
+    reflection_ready: bool,
+    /// World height below which lit geometry is discarded. Only the reflection
+    /// pass sets this; every other pass leaves it far under the terrain.
+    clip_height: f32,
     /// Light view-projection matrix matching the current shadow map contents.
     light_matrix: Mat4,
     sky_dome: Mesh,
     /// Unit direction for each sky dome vertex, used to re-centre the dome on
     /// the camera every frame.
     dome_directions: Vec<Vec3>,
+    /// The water grid, and the cell the camera was in when it was built. The
+    /// grid is snapped to whole cells, so it only changes when the camera
+    /// crosses one - rebuilding it every frame is thousands of terrain samples
+    /// for a mesh that is usually identical to the last one.
+    water_mesh: Option<Mesh>,
+    water_cell: Option<(i32, i32)>,
 
     bright: Option<Material>,
     blur: Option<Material>,
@@ -111,7 +166,7 @@ impl Renderer {
 
         let (sky_dome, dome_directions) = build_sky_dome();
         let size = screen_size();
-        let (scene, bloom) = build_scene_targets(size);
+        let (scene, bloom, reflection) = build_scene_targets(size);
 
         Self {
             world: build_world_material(),
@@ -119,9 +174,14 @@ impl Renderer {
             sky: build_sky_material(),
             water: build_water_material(),
             shadow_map,
+            reflection,
+            reflection_ready: false,
+            clip_height: NO_CLIP,
             light_matrix: Mat4::IDENTITY,
             sky_dome,
             dome_directions,
+            water_mesh: None,
+            water_cell: None,
 
             bright: build_bright_material(),
             blur: build_blur_material(),
@@ -138,9 +198,13 @@ impl Renderer {
         if size == self.target_size {
             return;
         }
-        let (scene, bloom) = build_scene_targets(size);
+        let (scene, bloom, reflection) = build_scene_targets(size);
         self.scene = scene;
         self.bloom = bloom;
+        self.reflection = reflection;
+        // The old reflection is gone with its buffer; the water shades from the
+        // sky for the one frame it takes to fill the new one.
+        self.reflection_ready = false;
         self.target_size = size;
     }
 
@@ -266,6 +330,65 @@ impl Renderer {
     }
 
     // -----------------------------------------------------------------------
+    // Reflection pass
+    // -----------------------------------------------------------------------
+
+    /// Aims the world at the reflection buffer and returns the eye position to
+    /// draw it from, or `None` if there is no water shader to consume it.
+    ///
+    /// The camera is reflected in the water plane, so the mirrored render lines
+    /// up with the screen: whatever the water shows at a pixel is what the
+    /// mirrored camera drew at that same pixel. That is what lets the water
+    /// shader look its reflection up by its own screen position instead of
+    /// tracing anything.
+    ///
+    /// Everything drawn between this and [`Renderer::end_reflection`] must go
+    /// through [`Renderer::bind_world`] or [`Renderer::draw_sky`], which are
+    /// what apply the clip plane that keeps the lake bed out of the sky.
+    pub fn begin_reflection(&mut self, camera: &Camera3D) -> Option<Vec3> {
+        // Nothing samples the buffer without the water material, so do not fill
+        // it. Losing that shader is already a fallback path; this keeps it from
+        // also being the most expensive one.
+        self.water.as_ref()?;
+        self.resize_targets();
+
+        let mirror = |p: Vec3| Vec3::new(p.x, 2.0 * WATER_LEVEL - p.y, p.z);
+        let position = mirror(camera.position);
+
+        let mirrored = Camera3D {
+            position,
+            target: mirror(camera.target),
+            // The mirror flips the up vector along with everything else. It also
+            // flips the handedness of the world, so triangles come out wound the
+            // other way round - which costs nothing here, since none of these
+            // pipelines cull faces.
+            up: Vec3::new(camera.up.x, -camera.up.y, camera.up.z),
+            fovy: camera.fovy,
+            aspect: camera.aspect,
+            projection: camera.projection,
+            z_near: camera.z_near,
+            z_far: camera.z_far,
+            render_target: Some(self.reflection.clone()),
+            viewport: camera.viewport,
+        };
+
+        set_camera(&mirrored);
+        // Haze, not black: the water samples this buffer through a distorted
+        // lookup, so the pixels it reaches for past the edge of the geometry
+        // should read as distance rather than as a hole.
+        clear_background(to_color(HAZE));
+        self.clip_height = WATER_LEVEL - REFLECTION_CLIP_BIAS;
+        Some(position)
+    }
+
+    /// Closes the reflection pass and marks its buffer as usable.
+    pub fn end_reflection(&mut self) {
+        self.clip_height = NO_CLIP;
+        self.reflection_ready = true;
+        gl_use_default_material();
+    }
+
+    // -----------------------------------------------------------------------
     // Scene passes
     // -----------------------------------------------------------------------
 
@@ -311,6 +434,7 @@ impl Renderer {
         world.set_uniform("shadow_texel", Vec2::splat(1.0 / SHADOW_RESOLUTION as f32));
         world.set_uniform("specular_strength", specular);
         world.set_uniform("detail_strength", detail);
+        world.set_uniform("clip_height", self.clip_height);
         // Scaled to the shadow map texel size, so the offset stays about a texel
         // wide however the volume is configured.
         world.set_uniform(
@@ -322,9 +446,16 @@ impl Renderer {
     }
 
     /// Draws the lake surface: a camera-following grid displaced by travelling
-    /// waves, shaded with a Fresnel mix of water body and sky.
-    pub fn draw_water(&self, terrain: &Terrain, camera_position: Vec3, time: f32) {
-        let Some(water) = &self.water else { return };
+    /// waves, shaded with a Fresnel mix of the water body and the planar
+    /// reflection filled in by [`Renderer::begin_reflection`].
+    ///
+    /// The camera is needed whole, not just its position: the shader projects
+    /// bent reflection rays back onto the reflection buffer, which means it
+    /// needs the matrix that buffer was rendered with.
+    pub fn draw_water(&mut self, terrain: &Terrain, camera: &Camera3D, time: f32) {
+        self.build_water_mesh(terrain, camera.position);
+        let (Some(water), Some(mesh)) = (&self.water, &self.water_mesh) else { return };
+        let camera_position = camera.position;
 
         water.set_uniform("time", time);
         water.set_uniform("sun_direction", sun_direction());
@@ -335,10 +466,30 @@ impl Renderer {
         water.set_uniform("camera_position", camera_position);
         water.set_uniform("shallow_color", SHALLOW_WATER);
         water.set_uniform("deep_color", DEEP_WATER);
+        water.set_uniform("reflection_amount", if self.reflection_ready { 1.0f32 } else { 0.0 });
+        water.set_uniform("reflection_reach", REFLECTION_REACH);
+        // The mirrored camera reuses the main camera's projection, so this is
+        // the matrix the reflection buffer was drawn with as well.
+        water.set_uniform("view_projection", camera.matrix());
+        water.set_texture("reflection", self.reflection.texture.clone());
 
         gl_use_material(water);
-        draw_mesh(&water_grid(terrain, camera_position));
+        draw_mesh(mesh);
         gl_use_default_material();
+    }
+
+    /// Rebuilds the water grid if the camera has moved into a new cell.
+    fn build_water_mesh(&mut self, terrain: &Terrain, camera_position: Vec3) {
+        let cell = WATER_EXTENT / WATER_CELLS as f32;
+        let origin = (
+            (camera_position.x / cell).floor() as i32,
+            (camera_position.z / cell).floor() as i32,
+        );
+        if self.water_cell == Some(origin) && self.water_mesh.is_some() {
+            return;
+        }
+        self.water_mesh = Some(water_grid(terrain, origin, cell));
+        self.water_cell = Some(origin);
     }
 
     pub fn unbind(&self) {
@@ -405,6 +556,7 @@ fn build_world_material() -> Option<Material> {
                 UniformDesc::new("specular_strength", UniformType::Float1),
                 UniformDesc::new("detail_strength", UniformType::Float1),
                 UniformDesc::new("shadow_normal_offset", UniformType::Float1),
+                UniformDesc::new("clip_height", UniformType::Float1),
             ],
         },
     )
@@ -491,6 +643,7 @@ fn build_water_material() -> Option<Material> {
         &crate::shaders::water_fragment(),
         MaterialParams {
             pipeline_params: pipeline(true),
+            textures: vec!["reflection".to_string()],
             uniforms: vec![
                 UniformDesc::new("time", UniformType::Float1),
                 UniformDesc::new("sun_direction", UniformType::Float3),
@@ -501,8 +654,10 @@ fn build_water_material() -> Option<Material> {
                 UniformDesc::new("camera_position", UniformType::Float3),
                 UniformDesc::new("shallow_color", UniformType::Float3),
                 UniformDesc::new("deep_color", UniformType::Float3),
+                UniformDesc::new("reflection_amount", UniformType::Float1),
+                UniformDesc::new("reflection_reach", UniformType::Float1),
+                UniformDesc::new("view_projection", UniformType::Mat4),
             ],
-            ..Default::default()
         },
     )
 }
@@ -515,7 +670,9 @@ fn screen_size() -> (u32, u32) {
     (screen_width().max(1.0) as u32, screen_height().max(1.0) as u32)
 }
 
-fn build_scene_targets((width, height): (u32, u32)) -> (RenderTarget, [RenderTarget; 2]) {
+fn build_scene_targets(
+    (width, height): (u32, u32),
+) -> (RenderTarget, [RenderTarget; 2], RenderTarget) {
     // The scene target carries depth and multisampling, and is rendered larger
     // than the window; the bloom targets are plain colour buffers at a fraction
     // of the window size.
@@ -535,7 +692,17 @@ fn build_scene_targets((width, height): (u32, u32)) -> (RenderTarget, [RenderTar
         target
     });
 
-    (scene, bloom)
+    // The reflection buffer keeps the window's aspect ratio: the mirrored
+    // camera reuses the main camera's projection, which macroquad derives from
+    // the window rather than from whatever it is drawing into.
+    let reflection = render_target_ex(
+        (width / REFLECTION_DIVISOR).max(1),
+        (height / REFLECTION_DIVISOR).max(1),
+        RenderTargetParams { depth: true, sample_count: 1 },
+    );
+    reflection.texture.set_filter(FilterMode::Linear);
+
+    (scene, bloom, reflection)
 }
 
 /// Runs one full-screen pass: draws `source` through `material` into `target`,
@@ -608,12 +775,46 @@ fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
 /// cells so its vertices do not swim as you drive.
 ///
 /// Each vertex carries the ground height beneath it in the unused `normal.w`
-/// slot, which the shader uses to fade the water out over shallows.
-fn water_grid(terrain: &Terrain, camera_position: Vec3) -> Mesh {
-    let cell = WATER_EXTENT / WATER_CELLS as f32;
-    let origin_x = (camera_position.x / cell).floor() * cell - WATER_EXTENT * 0.5;
-    let origin_z = (camera_position.z / cell).floor() * cell - WATER_EXTENT * 0.5;
+/// slot, which the shader uses to fade the water out over shallows and to pick
+/// the depth tint. That height comes off a coarser lattice with smooth weights
+/// rather than one `Terrain::height` call per vertex: sampling every vertex
+/// would be sixteen thousand noise evaluations, and interpolating the coarse
+/// lattice linearly would leave a crease along every lattice line for the
+/// shoreline colours to break along.
+fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
+    let origin_x = origin.0 as f32 * cell - WATER_EXTENT * 0.5;
+    let origin_z = origin.1 as f32 * cell - WATER_EXTENT * 0.5;
     let stride = WATER_CELLS + 1;
+
+    // The seabed lattice, one sample every SEABED_STRIDE cells.
+    let lattice = WATER_CELLS / SEABED_STRIDE + 1;
+    let span = SEABED_STRIDE as f32 * cell;
+    let mut seabed = Vec::with_capacity(lattice * lattice);
+    for row in 0..lattice {
+        for column in 0..lattice {
+            seabed.push(terrain.height(
+                origin_x + column as f32 * span,
+                origin_z + row as f32 * span,
+            ));
+        }
+    }
+
+    // Bilinear across the lattice, but with smoothstep weights: the plain
+    // linear blend is what puts a visible kink in the shallows at every
+    // lattice line, and this costs two multiplies to remove it.
+    let sample = |column: usize, row: usize| -> f32 {
+        let (cx, fx) = (column / SEABED_STRIDE, (column % SEABED_STRIDE) as f32);
+        let (cz, fz) = (row / SEABED_STRIDE, (row % SEABED_STRIDE) as f32);
+        let tx = fx / SEABED_STRIDE as f32;
+        let tz = fz / SEABED_STRIDE as f32;
+        let (wx, wz) = (tx * tx * (3.0 - 2.0 * tx), tz * tz * (3.0 - 2.0 * tz));
+
+        let x1 = (cx + 1).min(lattice - 1);
+        let z1 = (cz + 1).min(lattice - 1);
+        let top = seabed[cz * lattice + cx] * (1.0 - wx) + seabed[cz * lattice + x1] * wx;
+        let bottom = seabed[z1 * lattice + cx] * (1.0 - wx) + seabed[z1 * lattice + x1] * wx;
+        top * (1.0 - wz) + bottom * wz
+    };
 
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
@@ -621,7 +822,7 @@ fn water_grid(terrain: &Terrain, camera_position: Vec3) -> Mesh {
             let x = origin_x + column as f32 * cell;
             let z = origin_z + row as f32 * cell;
             let mut vertex = Vertex::new(x, WATER_LEVEL, z, 0.0, 0.0, WHITE);
-            vertex.normal = Vec4::new(0.0, 1.0, 0.0, terrain.height(x, z));
+            vertex.normal = Vec4::new(0.0, 1.0, 0.0, sample(column, row));
             vertices.push(vertex);
         }
     }

@@ -137,8 +137,19 @@ that matters:
   scales, perturbing both albedo and normal, faded out with distance before it
   can alias. There are no image assets anywhere in the project.
 - **Sky** - a procedural gradient dome with forward scattering and a sun disc.
-- **Water** - a camera-following grid displaced by travelling waves, shaded with
-  a Fresnel mix of water body and sky, plus a specular glint.
+- **Water** - after Far Cry 1. A camera-following grid displaced by travelling
+  waves, carrying two procedural bump layers that scroll across each other, and
+  shaded with a Fresnel mix of the water body and a *real* planar reflection:
+  the world is redrawn each frame from the camera mirrored in the lake surface,
+  clipped at the waterline, and sampled back at each fragment's footprint on
+  that plane - the undisplaced one, not the wave-lifted surface, or the whole
+  reflected world swims about with the swell. The ripples bend the reflected ray
+  instead, and the bent ray is followed a few metres and projected back through
+  the same camera, so the wobble shrinks with distance and turns with the camera
+  on its own. On top of that, a depth-tinted body colour, drifting shore foam
+  and a hard sun glint. The one piece missing from the
+  original setup is a refraction target - there is no second copy of the scene
+  to sample - so the view into the water stays analytic.
 - **Post** - the scene renders 1.5x oversampled with 4x MSAA, then goes through
   a bright pass, a separable Gaussian bloom, ACES tone mapping, saturation
   recovery, a speed-driven radial blur and a vignette.
