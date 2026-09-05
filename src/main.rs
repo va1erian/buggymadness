@@ -16,11 +16,13 @@ mod camera;
 mod chunks;
 mod config;
 mod course;
+mod debugview;
 mod effects;
 mod gfx;
 mod hud;
 mod mesh;
 mod noise;
+mod pregen;
 mod records;
 mod render;
 mod shaders;
@@ -37,6 +39,7 @@ use camera::ChaseCamera;
 use chunks::ChunkCache;
 use config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
 use course::{Course, Progress};
+use debugview::FieldView;
 use effects::Dust;
 use hud::HudInfo;
 use noise::Rng;
@@ -44,6 +47,7 @@ use records::Records;
 use terrain::Terrain;
 use tuning::Tuning;
 use vehicle::{Controls, Vehicle};
+use world::{Grid, WorldField};
 
 /// Seconds of "3, 2, 1, GO" before the clock starts.
 const COUNTDOWN: f32 = 3.0;
@@ -98,6 +102,10 @@ struct Game {
     /// Live physics values, and whether the F2 panel that edits them is open.
     tuning: Tuning,
     show_tuning: bool,
+    /// The F4 field inspector: an orthographic top-down view of the
+    /// `WorldField` layer currently selected, for debugging generation passes
+    /// with no gameplay in the way. See [`debugview`].
+    field_view: FieldView,
     /// Driver inputs from the most recent update, for that overlay.
     last_controls: Controls,
     /// Hands the controls to the autopilot. A development aid: it makes the
@@ -157,6 +165,7 @@ impl Game {
             show_debug: false,
             tuning,
             show_tuning: false,
+            field_view: FieldView::new(),
             last_controls: Controls::default(),
             demo: false,
             cpu_drivers: Vec::new(),
@@ -310,6 +319,12 @@ impl Game {
         if is_key_pressed(KeyCode::F2) {
             self.show_tuning = !self.show_tuning;
         }
+        if is_key_pressed(KeyCode::F4) {
+            self.field_view.toggle();
+        }
+        if self.field_view.active && is_key_pressed(KeyCode::Tab) {
+            self.field_view.cycle_layer();
+        }
         if is_key_pressed(KeyCode::R) {
             self.vehicle.reset(&self.terrain);
             self.camera.snap(&self.vehicle);
@@ -438,6 +453,11 @@ impl Game {
     // -----------------------------------------------------------------------
 
     fn draw(&mut self) {
+        if self.screen == Screen::Racing && self.field_view.active {
+            self.draw_field_view();
+            return;
+        }
+
         let camera3d = self.camera.camera3d();
         let time = get_time() as f32;
         let sun = self.sun();
@@ -634,6 +654,29 @@ impl Game {
             font: self.font.as_ref(),
         };
         hud::draw_race_hud(&info);
+    }
+
+    /// Draws the F4 field inspector instead of the usual scene: a straight-down
+    /// orthographic view of the whole generated arena, coloured by whichever
+    /// `WorldField` layer is selected.
+    ///
+    /// Bypasses `gfx::Renderer` entirely - the shadow pass, reflection pass and
+    /// bloom chain all exist to light a scene, and there is nothing to light
+    /// here, just raw field data drawn with macroquad's default vertex-coloured
+    /// material. That keeps this a self-contained detour from the normal draw
+    /// path rather than another mode threaded through the whole pipeline.
+    fn draw_field_view(&mut self) {
+        clear_background(BLACK);
+
+        let field = self.terrain.field();
+        let half_extent = debugview::layer_half_extent(field, self.field_view.layer);
+        let mesh = debugview::build_mesh(field, self.field_view.layer);
+
+        set_camera(&debugview::top_down_camera(half_extent));
+        draw_mesh(&mesh);
+        set_default_camera();
+
+        hud::draw_field_view_hud(self.field_view.layer.label(), self.font.as_ref());
     }
 
     /// The "3 / 2 / 1" banner, which takes priority over any other message.
@@ -880,6 +923,8 @@ struct Options {
     bench: Option<usize>,
     /// Seconds each benchmark buggy drives for.
     bench_seconds: f32,
+    /// Time pregeneration phases and print them, instead of opening a window.
+    pregen_bench: bool,
 }
 
 fn parse_args() -> Options {
@@ -889,6 +934,7 @@ fn parse_args() -> Options {
         demo: false,
         bench: None,
         bench_seconds: 60.0,
+        pregen_bench: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -899,6 +945,7 @@ fn parse_args() -> Options {
             "--seed" => options.seed = args.next().and_then(|value| value.parse().ok()),
             "--inspect" => options.inspect = true,
             "--demo" => options.demo = true,
+            "--pregen-bench" => options.pregen_bench = true,
             // Fleet size is optional; 16 matches a typical core count.
             "--bench" => {
                 options.bench = Some(16);
@@ -925,7 +972,9 @@ fn parse_args() -> Options {
 
 /// Prints the layout of a seed's course, for checking a map without driving it.
 fn inspect(seed: u64) {
+    let pregen_start = std::time::Instant::now();
     let terrain = Terrain::new(seed);
+    let pregen_elapsed = pregen_start.elapsed();
     let course = Course::generate(seed, &terrain);
 
     println!("seed {seed}");
@@ -954,6 +1003,51 @@ fn inspect(seed: u64) {
             leg
         );
     }
+
+    println!();
+    println!("pregen: {:.3} ms", pregen_elapsed.as_secs_f64() * 1000.0);
+    println!(
+        "field content hash: {:016x}",
+        terrain.field().content_hash()
+    );
+    print_field_stats(terrain.field());
+}
+
+/// Prints resolution and extent for every `WorldField` layer that exists
+/// today, plus the sparse overlay's cell count.
+///
+/// Extend this - not `inspect` itself - when a later generation pass adds a
+/// layer or a summary statistic worth reporting on: network length and
+/// settlement count once roads exist (#31/#32), a biome split once biome
+/// provinces are written (#30), a tree count once scenery is baked into the
+/// field rather than scattered per chunk. Each is one more `println!` here.
+fn print_field_stats(field: &WorldField) {
+    println!("world field layers:");
+    print_grid_stats("height residual", field.height_residual());
+    print_grid_stats("flow accumulation", field.flow());
+    print_grid_stats("surface class", field.surface());
+    print_grid_stats("biome weights", field.biome());
+    println!(
+        "  {:<18} {} cells stamped",
+        "overlay (sparse)",
+        field.overlay().len()
+    );
+
+    // Future stats, once the passes that produce them land:
+    // println!("  road network length   ... m");                  // #31/#32
+    // println!("  settlement count      ...");                     // later
+    // println!("  biome split           grass .. / forest .. / ..."); // #30
+    // println!("  tree count            ...");                      // later
+}
+
+fn print_grid_stats<T: Copy>(name: &str, grid: &Grid<T>) {
+    println!(
+        "  {name:<18} {res}x{res} cells  {spacing:.1} m spacing  {extent:.0} m extent",
+        name = name,
+        res = grid.resolution(),
+        spacing = grid.spacing(),
+        extent = grid.half_extent() * 2.0
+    );
 }
 
 /// Looks for a display font on the host system, preferring Impact - the game
@@ -1010,6 +1104,11 @@ async fn main() {
 
     if options.inspect {
         inspect(seed);
+        return;
+    }
+
+    if options.pregen_bench {
+        pregen::run(seed);
         return;
     }
 

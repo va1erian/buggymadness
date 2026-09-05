@@ -670,4 +670,38 @@ mod tests {
             "no shadowed footprint under this seed's hills cleared its shadow by climbing"
         );
     }
+
+    /// The determinism regression test every later generation pass has to
+    /// keep passing. Erosion, biome provinces and road generation (later
+    /// issues) each write into the same `WorldField` this constructs, often
+    /// by accumulating floating point sums whose last bit can depend on
+    /// iteration order - the kind of nondeterminism that is invisible in a
+    /// single run and only shows up as `records.txt` personal bests quietly
+    /// going stale because the same seed stopped producing the same world.
+    /// If this test ever fails, the bug is in whichever pass most recently
+    /// touched `Terrain::new` or `WorldField`, not in this test.
+    #[test]
+    fn two_terrains_from_the_same_seed_hash_identically() {
+        let a = Terrain::new(2024);
+        let b = Terrain::new(2024);
+        assert_eq!(
+            a.field().content_hash(),
+            b.field().content_hash(),
+            "two Terrain::new(2024) calls produced different WorldField content - \
+             a generation pass introduced nondeterminism"
+        );
+    }
+
+    /// A different seed, purely so the hash equality test above cannot pass
+    /// by the two fields simply always hashing to the same constant.
+    #[test]
+    fn different_seeds_do_not_collide_by_construction() {
+        let a = Terrain::new(2024);
+        let b = Terrain::new(99);
+        // Erosion and biome generation both write substantial, seed-derived
+        // content now, so this is no longer just the seed value folded into
+        // an otherwise-empty hash (see `WorldField::content_hash`) - but the
+        // claim is the same one, and even more clearly true.
+        assert_ne!(a.field().content_hash(), b.field().content_hash());
+    }
 }
