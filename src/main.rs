@@ -315,7 +315,7 @@ impl Game {
         let racing = self.countdown <= 0.0;
         let controls = match (racing, self.demo) {
             (false, _) => Controls::default(),
-            (true, true) => autopilot(&self.vehicle, &self.course),
+            (true, true) => autopilot(&self.vehicle, &self.course, &self.terrain),
             (true, false) => read_controls(),
         };
         if !racing {
@@ -373,7 +373,11 @@ impl Game {
 
             for driver in &mut self.cpu_drivers {
                 // Held at the line during the countdown, same as the player.
-                let cpu_controls = if racing { autopilot(&driver.vehicle, &self.course) } else { Controls::default() };
+                let cpu_controls = if racing {
+                    autopilot(&driver.vehicle, &self.course, &self.terrain)
+                } else {
+                    Controls::default()
+                };
                 driver.vehicle.step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
             }
 
@@ -634,21 +638,57 @@ fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> Vec3 {
     Vec3::new(r + m, g + m, b + m)
 }
 
+/// Candidate headings fanned out from the direct line to the flag, checked in
+/// order of increasing deviation so the first clear one is also the straightest.
+/// Radians.
+const AVOIDANCE_FAN: [f32; 7] = [0.0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1];
+
+/// How far ahead to probe for water when picking a heading, in metres.
+///
+/// Scales with speed: a crawling buggy only needs to see a few car-lengths
+/// ahead, but a fast one needs enough warning to actually turn before it
+/// reaches the shore instead of steering into the lake it just spotted.
+fn avoidance_lookahead(speed: f32) -> f32 {
+    (speed * 1.4 + 10.0).min(40.0)
+}
+
 /// Drives the buggy towards the active flag.
 ///
-/// Deliberately simple: aim at the flag, lift off when badly out of shape. It
-/// exists to exercise the simulation, not to set records.
-pub fn autopilot(vehicle: &Vehicle, course: &Course) -> Controls {
+/// Deliberately simple: aim at the flag, steering around any water in the
+/// way, and lift off when badly out of shape. It exists to exercise the
+/// simulation, not to set records.
+pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Controls {
     let Some(flag) = course.target() else { return Controls::default() };
 
+    let pos = Vec2::new(vehicle.pos.x, vehicle.pos.z);
     let to_flag = Vec2::new(flag.pos.x - vehicle.pos.x, flag.pos.z - vehicle.pos.z);
+    let flag_dir = to_flag.normalize_or(Vec2::new(0.0, 1.0));
+    let flag_angle = flag_dir.y.atan2(flag_dir.x);
+
+    // Walk the fan from straightest to widest and steer at the first heading
+    // that does not run into water, so the buggy routes around a lake rather
+    // than paddling straight into it. If every direction in the fan is wet
+    // (mid-lake, or a lake dead ahead in every direction), just aim at the
+    // flag as before - the vehicle's own recovery handles being stuck in water.
+    let lookahead = avoidance_lookahead(vehicle.speed());
+    let mut desired = flag_dir;
+    for offset in AVOIDANCE_FAN {
+        let angle = flag_angle + offset;
+        let candidate = Vec2::new(angle.cos(), angle.sin());
+        let probe = pos + candidate * lookahead;
+        if !terrain.is_underwater(probe.x, probe.y) {
+            desired = candidate;
+            break;
+        }
+    }
+
     let heading = vehicle.forward();
     let facing = Vec2::new(heading.x, heading.z);
 
     // Signed angle from where we are pointing to where we want to go, positive
-    // when the flag is off to the right.
-    let error = (facing.x * to_flag.y - facing.y * to_flag.x)
-        .atan2(facing.x * to_flag.x + facing.y * to_flag.y);
+    // when the target direction is off to the right.
+    let error = (facing.x * desired.y - facing.y * desired.x)
+        .atan2(facing.x * desired.x + facing.y * desired.y);
     let steer = (error * 2.0).clamp(-1.0, 1.0);
 
     // Back off the power when pointing well away from the flag, so the car can

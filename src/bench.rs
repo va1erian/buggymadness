@@ -106,7 +106,7 @@ fn drive(seed: u64, seconds: f32, tuning: &Tuning) -> Outcome {
     let steps = (seconds / PHYSICS_DT) as u32;
     for step in 0..steps {
         let elapsed = step as f32 * PHYSICS_DT;
-        let controls = crate::autopilot(&vehicle, &course);
+        let controls = crate::autopilot(&vehicle, &course, &terrain);
         vehicle.step(&terrain, tuning, controls, PHYSICS_DT);
 
         distance += (vehicle.pos - previous).length();
