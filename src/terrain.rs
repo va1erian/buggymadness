@@ -330,12 +330,23 @@ impl Terrain {
         fbm(x * 0.013, z * 0.013, self.seed ^ 0x9A_11_CE, 2, 0.5)
     }
 
-    /// Surface colour before lighting, chosen from altitude, slope and a
-    /// large-scale patchiness term.
+    /// Surface colour before lighting, chosen from altitude, slope, a
+    /// large-scale patchiness term, and which biome province `(x, z)` falls
+    /// in.
     ///
     /// Steep faces show bare rock, low flat ground is grassy, high ground dries
-    /// out to pale scrub, and the shoreline gets a sand band.
-    pub fn surface_color(&self, height: f32, steepness: f32, patch: f32) -> Vec3 {
+    /// out to pale scrub, and the shoreline gets a sand band - all still true
+    /// in every biome, which is why the archetype's influence (see
+    /// [`Self::biome_signal`]) is applied two ways rather than as a flat
+    /// colour swap: its *moisture* biases how far along the grass -> dry
+    /// scrub ramp a point sits before altitude gets a say at all - so a dune
+    /// or mesa point reads as arid even down at sea level, and a boreal or
+    /// wetland point stays green well up a hillside - and its *colour* tints
+    /// the grass and dry-scrub layers themselves. Both stop short of snow,
+    /// rock and the shoreline sand band: a mesa cliff face still reads as
+    /// bare rock and an alpine summit still reads as snow, the same the world
+    /// over regardless of biome.
+    pub fn surface_color(&self, x: f32, z: f32, height: f32, steepness: f32, patch: f32) -> Vec3 {
         const GRASS: Vec3 = Vec3::new(0.34, 0.46, 0.20);
         const DRY: Vec3 = Vec3::new(0.55, 0.52, 0.29);
         const ROCK: Vec3 = Vec3::new(0.42, 0.38, 0.35);
@@ -344,13 +355,29 @@ impl Terrain {
 
         const LUSH: Vec3 = Vec3::new(0.24, 0.40, 0.15);
 
-        // Patchiness first: it shifts how dry the ground reads before altitude
-        // and slope get their say.
-        let grass = GRASS.lerp(LUSH, (patch * 0.5 + 0.5).clamp(0.0, 1.0));
+        // How strongly the archetype colour tints grass and dry scrub. Grass
+        // takes more of it than dry scrub: parched ground already reads as
+        // tan-ish regardless of biome, so it has less to gain from the tint
+        // and more to lose in looking oversaturated.
+        const GRASS_TINT: f32 = 0.65;
+        const DRY_TINT: f32 = 0.45;
+        // How much a fully dry (moisture -1) or fully wet (moisture +1)
+        // archetype shifts the altitude-driven dryness ramp.
+        const MOISTURE_BIAS: f32 = 0.4;
+
+        let signal = self.biome_signal(x, z);
+        let mut grass = GRASS.lerp(LUSH, (patch * 0.5 + 0.5).clamp(0.0, 1.0));
+        let mut dry = DRY;
+        let mut moisture_term = 0.0;
+        if let Some((tint, moisture)) = signal {
+            grass = grass.lerp(tint, GRASS_TINT);
+            dry = dry.lerp(tint, DRY_TINT);
+            moisture_term = -moisture * MOISTURE_BIAS;
+        }
 
         // Altitude ramp: grass -> dry scrub -> snow on the highest peaks.
-        let dryness = ((height - 6.0) / 26.0 + patch * 0.22).clamp(0.0, 1.0);
-        let mut base = grass.lerp(DRY, dryness);
+        let dryness = ((height - 6.0) / 26.0 + patch * 0.22 + moisture_term).clamp(0.0, 1.0);
+        let mut base = grass.lerp(dry, dryness);
         let snow = ((height - 40.0) / 16.0).clamp(0.0, 1.0);
         base = base.lerp(SNOW, snow);
 
@@ -361,6 +388,29 @@ impl Terrain {
         // Beach band just above the waterline.
         let shore = 1.0 - ((height - WATER_LEVEL) / 2.5).clamp(0.0, 1.0);
         base.lerp(SAND, shore * (1.0 - rockiness))
+    }
+
+    /// The dominant (and, near a province border, secondary) biome
+    /// archetype's colour and climate moisture at a world position, blended
+    /// by the same weight [`crate::debugview::biome_color`] uses for its
+    /// overlay - `None` past the biome grid's edge or before biome
+    /// generation has run (a zeroed field in a test, say), so a caller can
+    /// fall back to its own biome-agnostic look rather than blend towards
+    /// archetype `0` by coincidence of an all-zero cell.
+    fn biome_signal(&self, x: f32, z: f32) -> Option<(Vec3, f32)> {
+        let biome = self.field.biome();
+        let (ix, iz) = biome.index_at(x, z)?;
+        let [dominant, dominant_weight, secondary, secondary_weight] = biome.get_at(ix, iz);
+        let total = dominant_weight as u32 + secondary_weight as u32;
+        if total == 0 {
+            return None;
+        }
+        let t = secondary_weight as f32 / total as f32;
+        let a = biomes::ARCHETYPES[dominant as usize];
+        let b = biomes::ARCHETYPES[secondary as usize];
+        let color = a.color.lerp(b.color, t);
+        let moisture = a.climate.1 + (b.climate.1 - a.climate.1) * t;
+        Some((color, moisture))
     }
 }
 
@@ -703,5 +753,85 @@ mod tests {
         // an otherwise-empty hash (see `WorldField::content_hash`) - but the
         // claim is the same one, and even more clearly true.
         assert_ne!(a.field().content_hash(), b.field().content_hash());
+    }
+
+    /// Stamps a single fully-dominant biome cell (weight 255, no secondary)
+    /// at `(x, z)` - the test-side equivalent of what a real province's
+    /// interior looks like, without needing a seed that happens to place one
+    /// there.
+    fn stamp_archetype(terrain: &mut Terrain, x: f32, z: f32, archetype: usize) {
+        let biome = terrain.field().biome();
+        let (ix, iz) = biome
+            .index_at(x, z)
+            .expect("test point must fall inside the biome grid");
+        terrain
+            .field_mut()
+            .biome_mut()
+            .set_at(ix, iz, [archetype as u8, 255, 0, 0]);
+    }
+
+    #[test]
+    fn two_archetypes_colour_the_same_ground_differently() {
+        // Same height, steepness and patchiness throughout - only the biome
+        // underfoot changes - so any difference in the result can only come
+        // from the archetype tint `surface_color` blends in.
+        let mut terrain = Terrain::new(2024);
+        stamp_archetype(&mut terrain, 0.0, 0.0, biomes::ALPINE);
+        let alpine = terrain.surface_color(0.0, 0.0, 4.0, 0.0, 0.0);
+        stamp_archetype(&mut terrain, 0.0, 0.0, 4); // dune
+        let dune = terrain.surface_color(0.0, 0.0, 4.0, 0.0, 0.0);
+
+        let distance = (alpine - dune).length();
+        assert!(
+            distance > 0.1,
+            "alpine and dune coloured the same low, flat, unpatched ground almost identically: \
+             {alpine:?} vs {dune:?}"
+        );
+    }
+
+    #[test]
+    fn a_dry_archetype_reads_drier_than_a_wet_one_at_the_same_height() {
+        // The whole point of folding archetype moisture into the dryness
+        // ramp (see `surface_color`'s doc comment): a desert should not need
+        // altitude to look parched, and a marsh should not need altitude to
+        // stay green. Low, flat, unpatched ground isolates that from the
+        // altitude/slope/patchiness terms that also feed the ramp.
+        let mut terrain = Terrain::new(2024);
+        const DRY_ARCHETYPE: usize = 4; // dune: climate.1 = -0.85
+        const WET_ARCHETYPE: usize = 5; // wetland: climate.1 = 0.85
+        stamp_archetype(&mut terrain, 0.0, 0.0, DRY_ARCHETYPE);
+        let dry = terrain.surface_color(0.0, 0.0, 4.0, 0.0, 0.0);
+        stamp_archetype(&mut terrain, 0.0, 0.0, WET_ARCHETYPE);
+        let wet = terrain.surface_color(0.0, 0.0, 4.0, 0.0, 0.0);
+
+        const DRY_REFERENCE: Vec3 = Vec3::new(0.55, 0.52, 0.29);
+        const GRASS_REFERENCE: Vec3 = Vec3::new(0.34, 0.46, 0.20);
+        assert!(
+            (dry - DRY_REFERENCE).length() < (dry - GRASS_REFERENCE).length(),
+            "the dry archetype's colour {dry:?} sat closer to grass than to dry scrub"
+        );
+        assert!(
+            (wet - GRASS_REFERENCE).length() < (wet - DRY_REFERENCE).length(),
+            "the wet archetype's colour {wet:?} sat closer to dry scrub than to grass"
+        );
+        assert_ne!(
+            dry, wet,
+            "a dry and a wet archetype produced the same colour"
+        );
+    }
+
+    #[test]
+    fn surface_color_falls_back_gracefully_with_no_biome_data() {
+        // `biome_signal` returning `None` (a zeroed grid, or a point past its
+        // edge) must not panic or silently tint towards archetype 0 - it
+        // should just skip the tint, leaving the pre-biome look in place.
+        let mut terrain = Terrain::new(2024);
+        zero_biome(&mut terrain);
+        let far_past_the_grid = terrain.surface_color(1_000_000.0, 1_000_000.0, 4.0, 0.0, 0.0);
+        let zeroed = terrain.surface_color(0.0, 0.0, 4.0, 0.0, 0.0);
+        assert_eq!(
+            far_past_the_grid, zeroed,
+            "a point off the biome grid and a zeroed-out cell should both fall back identically"
+        );
     }
 }

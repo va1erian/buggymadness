@@ -238,7 +238,7 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
             let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
             let tint = if grid == 0 { 1.0 } else { 0.96 };
             let patch = terrain.patchiness(x, z);
-            let albedo = terrain.surface_color(height, 1.0 - normal.y, patch) * tint;
+            let albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
 
             // The texture coordinate carries the baked lighting: sky openness
             // in u, sun visibility in v.

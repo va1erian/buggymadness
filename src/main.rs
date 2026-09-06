@@ -49,7 +49,7 @@ use records::Records;
 use terrain::Terrain;
 use tuning::Tuning;
 use vehicle::{Controls, Vehicle};
-use world::{Grid, WorldField};
+use world::{biomes, Grid, WorldField};
 
 /// Seconds of "3, 2, 1, GO" before the clock starts.
 const COUNTDOWN: f32 = 3.0;
@@ -1104,6 +1104,9 @@ struct Options {
     /// Fly a scripted camera path over the course, timing steady-state frame
     /// times at each stop and saving a screenshot, then exit.
     render_bench: bool,
+    /// Fly to each biome archetype's most representative point and save a
+    /// screenshot of each, then exit.
+    biome_tour: bool,
 }
 
 fn parse_args() -> Options {
@@ -1116,6 +1119,7 @@ fn parse_args() -> Options {
         pregen_bench: false,
         geom_stats: false,
         render_bench: false,
+        biome_tour: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1129,6 +1133,7 @@ fn parse_args() -> Options {
             "--pregen-bench" => options.pregen_bench = true,
             "--geom-stats" => options.geom_stats = true,
             "--render-bench" => options.render_bench = true,
+            "--biome-tour" => options.biome_tour = true,
             // Fleet size is optional; 16 matches a typical core count.
             "--bench" => {
                 options.bench = Some(16);
@@ -1335,9 +1340,10 @@ fn save_screenshot(label: &str) -> String {
     path
 }
 
-/// One stop on [`render_bench`]'s scripted flythrough.
+/// One stop on a scripted flythrough - [`render_bench`]'s course tour or
+/// [`biome_tour`]'s archetype tour.
 struct Waypoint {
-    label: &'static str,
+    label: String,
     eye: Vec3,
     look_at: Vec3,
 }
@@ -1381,12 +1387,120 @@ fn render_bench_waypoints(course: &Course, terrain: &Terrain) -> Vec<Waypoint> {
             eye + Vec3::X
         };
         waypoints.push(Waypoint {
-            label,
+            label: label.to_string(),
             eye,
             look_at,
         });
     }
     waypoints
+}
+
+/// The world position, within one archetype's province, where that
+/// archetype's dominance weight peaks - the most representative spot to
+/// stand and look at it, and never a border blend with some other
+/// archetype's colour bleeding in. Underwater candidates are skipped
+/// outright rather than accepted and nudged ashore afterwards: a lake can
+/// sit anywhere regardless of archetype, and the peak-weight cell often
+/// lands right at one, but a point merely *nudged* to the nearest shore is
+/// still typically standing at the water's edge - accepting only a dry
+/// candidate to begin with means the whole neighbourhood around it, not just
+/// the exact point, is actually representative of the archetype. `None` if
+/// the archetype never won a single dry biome-grid cell in this seed's world
+/// at all.
+fn find_archetype_point(terrain: &Terrain, archetype: usize) -> Option<Vec2> {
+    let biome = terrain.field().biome();
+    let mut best: Option<(Vec2, u8)> = None;
+    for iz in 0..biome.resolution() {
+        for ix in 0..biome.resolution() {
+            let cell = biome.get_at(ix, iz);
+            if cell[0] as usize != archetype {
+                continue;
+            }
+            if best.is_none_or(|(_, weight)| cell[1] > weight) {
+                let (x, z) = biome.world_pos(ix, iz);
+                if terrain.is_underwater(x, z) {
+                    continue;
+                }
+                best = Some((Vec2::new(x, z), cell[1]));
+            }
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+/// Builds a tour of every archetype that actually appears in this seed's
+/// world, hovering above each one's most representative point (see
+/// [`find_archetype_point`]) and looking mostly straight down at it.
+///
+/// High and steep rather than at eye level looking at the horizon: the
+/// peak-weight point can land right next to a lake or another province
+/// (biome provinces are a few hundred metres across, and water pools
+/// wherever the heightfield dips regardless of archetype), and an eye-level
+/// shot in the wrong direction ends up looking across the water at some
+/// *other* biome's hills instead of the one it was meant to show off. An
+/// oblique aerial view keeps the actual point of interest filling the frame
+/// no matter what happens to sit past it.
+fn biome_tour_waypoints(terrain: &Terrain) -> Vec<Waypoint> {
+    const EYE_HEIGHT: f32 = 45.0;
+    const FORWARD_REACH: f32 = 25.0;
+
+    let mut waypoints = Vec::new();
+    for (index, archetype) in biomes::ARCHETYPES.iter().enumerate() {
+        let Some(xz) = find_archetype_point(terrain, index) else {
+            continue;
+        };
+        // Nudge off any patch of water the peak-weight cell happened to
+        // land on - a lake can sit anywhere, biome archetype notwithstanding.
+        let xz = terrain.nearest_dry_land(xz.x, xz.y);
+        let eye = Vec3::new(xz.x, terrain.height(xz.x, xz.y) + EYE_HEIGHT, xz.y);
+        // A fixed compass heading rather than looking at the map centre:
+        // the point itself might *be* the map centre, which would leave
+        // `look_at` undefined.
+        let look_at = eye + Vec3::new(FORWARD_REACH, -EYE_HEIGHT * 0.85, FORWARD_REACH);
+        waypoints.push(Waypoint {
+            label: archetype.name.to_string(),
+            eye,
+            look_at,
+        });
+    }
+    waypoints
+}
+
+/// Flies to each archetype's most representative point in turn and saves a
+/// screenshot, for eyeballing whether the biomes actually read as distinct
+/// country rather than a uniform wash with different trees on top - see
+/// `Terrain::biome_tint`.
+async fn biome_tour(seed: u64) {
+    gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
+    let font = load_display_font().await;
+    let mut game = Game::new(seed, font);
+    game.start_race(seed);
+    game.noclip = true;
+
+    let waypoints = biome_tour_waypoints(&game.terrain);
+    println!(
+        "biome-tour: seed {seed}, {} of {} archetypes present",
+        waypoints.len(),
+        biomes::ARCHETYPES.len()
+    );
+
+    const SETTLE_FRAMES: usize = 30;
+
+    for waypoint in &waypoints {
+        game.free_cam.position = waypoint.eye;
+        game.free_cam.look_towards(waypoint.look_at);
+        game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
+
+        for frame in 0..SETTLE_FRAMES {
+            let dt = get_frame_time().min(MAX_FRAME_TIME);
+            game.update(dt);
+            game.draw();
+            if frame == SETTLE_FRAMES - 1 {
+                save_screenshot(&format!("biome_{}", waypoint.label));
+            }
+            next_frame().await;
+        }
+    }
 }
 
 /// Flies a scripted camera path over the course at a fixed seed, timing
@@ -1495,6 +1609,11 @@ async fn main() {
 
     if options.render_bench {
         render_bench(seed).await;
+        return;
+    }
+
+    if options.biome_tour {
+        biome_tour(seed).await;
         return;
     }
 

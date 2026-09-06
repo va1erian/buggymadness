@@ -122,24 +122,18 @@ const MOISTURE_SALT: u64 = 0x33AA_99CC_1020_3040;
 /// One biome archetype: a distinct kind of country the map can be made of.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Archetype {
-    /// Human-readable identifier - shown in diagnostics, not gameplay.
-    ///
-    /// Not read anywhere yet, same as `color` below - allowed dead rather
-    /// than wired to a fake consumer, since its real one (a debug overlay or
-    /// `--inspect` line naming the province underfoot) belongs to whichever
-    /// later issue adds a reason to look at biomes while playing.
-    #[allow(dead_code)]
+    /// Human-readable identifier - shown in diagnostics (`--biome-tour`'s
+    /// screenshot labels), not gameplay.
     pub name: &'static str,
     /// The `(temperature, moisture)` point in climate space this archetype is
     /// drawn towards. See [`climate_weights`].
     pub climate: (f32, f32),
-    /// Colour hook for later rendering work - biome colour blending into
-    /// [`crate::terrain::Terrain::surface_color`] is a later issue, but the
-    /// palette is settled now, per-archetype, so that work has something to
-    /// blend towards instead of inventing its own. Not wired to the shader or
-    /// `surface_color` in this issue; see `name` above for why it is marked
-    /// dead rather than given a placeholder reader.
-    #[allow(dead_code)]
+    /// Tint blended into grass and dry scrub by
+    /// [`crate::terrain::Terrain::surface_color`] - see that method's doc
+    /// comment for why only those two layers take it, and
+    /// [`crate::terrain::Terrain::biome_signal`] for how a point's colour is
+    /// decoded from the two archetypes (and border weight) the biome grid
+    /// actually stores per cell.
     pub color: macroquad::math::Vec3,
     /// Surface class written into [`super::WorldField::surface`] wherever this
     /// archetype is dominant. `0` is reserved for "no override" by

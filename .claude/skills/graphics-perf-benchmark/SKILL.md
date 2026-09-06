@@ -94,6 +94,35 @@ way to confirm a geometry change didn't just get cheaper, but still looks
 like what it's supposed to (a tree that got cheaper by losing its canopy
 entirely "fixed" the frame-time regression too).
 
+### `--biome-tour [--seed N]` - same pattern, for visual (not perf) review
+
+Not a perf tool - this is the same "fly somewhere on a fixed seed and
+screenshot it" pattern applied to a different question: does each biome
+archetype actually look distinct? It finds each archetype's peak-dominance,
+dry-land point (`find_archetype_point` in `main.rs` - skips underwater
+candidates outright rather than accepting one and nudging it ashore, so the
+whole neighbourhood in frame is representative, not just the exact point),
+hovers above it looking down at an angle, and saves
+`screenshots/biome_<archetype>_<epoch-ms>.png` for each one present in that
+seed's world.
+
+```bash
+./target/release/buggymadness.exe --biome-tour --seed 1000
+```
+
+Reach for this after any change to `Terrain::surface_color`,
+`Terrain::biome_signal`, or `biomes::Archetype`'s per-archetype data (colour,
+climate) - the kind of change that's easy to get subtly wrong in a way that
+still compiles and still looks "fine" in isolation, but reads as a uniform
+wash once you actually stand two archetypes next to each other. This is
+exactly what caught the original gap: trees varied by biome from the start,
+but the ground underneath was a pure function of height/slope/patchiness with
+no biome input at all, so every province looked the same with different
+trees on top. The fix (`Terrain::surface_color` blending the archetype's
+`color` into grass/dry-scrub, and its climate `moisture` into the
+grass-to-dry-scrub ramp itself) is what `--biome-tour` was built to verify by
+eye across every archetype at once, in one command.
+
 ### F9 - manual screenshot during normal play
 
 Press F9 any time during a normal (non-benchmark) run to save
