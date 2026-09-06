@@ -382,10 +382,10 @@ impl Renderer {
     /// the world's x/z/y: `look_at_rh` builds those from the sun direction, so
     /// they only line up with the world axes when the sun sits on a cardinal
     /// azimuth. Flooring world-space coordinates instead left the sample grid
-    /// sliding under the light for every other azimuth, which is most of them
-    /// - the dynamic shadow on a static decoration a texel or two from the
-    /// moving focus would crawl frame to frame, reading as a flicker at the
-    /// edge of the shadow volume.
+    /// sliding under the light for every other azimuth, which is most of
+    /// them: the dynamic shadow on a static decoration a texel or two from
+    /// the moving focus would crawl frame to frame, reading as a flicker at
+    /// the edge of the shadow volume.
     pub fn shadow_pass<'a>(
         &mut self,
         focus: Vec3,
