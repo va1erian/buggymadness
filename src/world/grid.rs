@@ -96,6 +96,14 @@ impl<T: Copy> Grid<T> {
         self.cells[iz * self.resolution + ix]
     }
 
+    /// Reads one cell by its integer coordinates, clamped to the grid's own
+    /// edge exactly like the internal sampling stencil - see [`Self::at`].
+    /// Public because callers outside this module (generation passes, tests)
+    /// sometimes need the raw cell rather than a world-position sample.
+    pub fn get_at(&self, ix: usize, iz: usize) -> T {
+        self.at(ix as i32, iz as i32)
+    }
+
     /// Overwrites one cell by its integer coordinates. Out-of-range coordinates
     /// are ignored rather than panicking, since callers stamping a footprint
     /// near the arena's edge should not have to clip it themselves.
