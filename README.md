@@ -19,6 +19,7 @@ cargo run --release
 | `--demo` | Skip the menu and let the autopilot drive |
 | `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
 | `--seconds <s>` | How long each benchmark buggy drives (default 60) |
+| `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
 
 ## Controls
 
@@ -37,6 +38,8 @@ keys work on any layout.
 | `C` | Cycle chase / wide / cockpit camera |
 | `F1` | Diagnostic overlay: live inputs, grounded wheels, position |
 | `F2` | Tuning panel - every physics value, editable while driving |
+| `F4` | Field inspector: orthographic map view coloured by a `WorldField` layer |
+| `Tab` (in the field inspector) | Cycle the layer being shown |
 | `Esc` | Pause |
 
 On the title screen, type digits to set a seed, `Tab` for a random one, `Enter`

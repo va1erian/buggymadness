@@ -454,6 +454,33 @@ fn draw_panel(x: f32, y: f32, w: f32, h: f32) {
     draw_rectangle(x, y, w, h, PANEL);
 }
 
+/// HUD for the F4 field inspector: which layer is showing and how to move
+/// between them. Deliberately plain - this is a debugging tool, not something
+/// a player driving the course is meant to see.
+pub fn draw_field_view_hud(layer_label: &str, font: Option<&Font>) {
+    let width = screen_width();
+    let height = screen_height();
+
+    draw_panel(0.0, 0.0, width, 56.0);
+    centred_text(
+        &format!("FIELD VIEW - {layer_label}"),
+        38.0,
+        30.0,
+        ACCENT,
+        font,
+    );
+
+    draw_panel(0.0, height - 40.0, width, 40.0);
+    text(
+        "F4 close field view    Tab next layer",
+        16.0,
+        height - 14.0,
+        18.0,
+        DIM,
+        font,
+    );
+}
+
 fn centred_text(s: &str, y: f32, size: f32, colour: Color, font: Option<&Font>) {
     let width_px = text_width(s, size, font);
     text(s, (screen_width() - width_px) * 0.5, y, size, colour, font);

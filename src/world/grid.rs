@@ -130,6 +130,18 @@ impl<T: Copy> Grid<T> {
             iz as f32 * self.spacing - half,
         )
     }
+
+    /// The raw value of the cell nearest `(x, z)`, or `None` outside the
+    /// grid's extent.
+    ///
+    /// Unlike [`Grid::sample_height_metres`] this does no interpolation - it
+    /// exists for callers that want to look at exactly what a cell holds
+    /// rather than a smoothed height, such as the field inspector's debug
+    /// view colouring the ground by whichever raw layer is selected.
+    pub fn sample_nearest(&self, x: f32, z: f32) -> Option<T> {
+        let (u, v) = self.cell_coord(x, z)?;
+        Some(self.at(u.round() as i32, v.round() as i32))
+    }
 }
 
 impl<T: Copy + Hash> Grid<T> {
@@ -336,5 +348,16 @@ mod tests {
             max_jump < 0.05,
             "archetype weight jumped by {max_jump} between {step} m samples - a visible seam"
         );
+    }
+
+    #[test]
+    fn sample_nearest_reads_the_written_cell_back_raw() {
+        let mut grid = Grid::filled(8, 4.0, 0u8);
+        let (ix, iz) = grid.index_at(0.0, 0.0).unwrap();
+        grid.set_at(ix, iz, 7);
+        assert_eq!(grid.sample_nearest(0.0, 0.0), Some(7));
+
+        let half = grid.half_extent();
+        assert_eq!(grid.sample_nearest(half + 50.0, 0.0), None);
     }
 }
