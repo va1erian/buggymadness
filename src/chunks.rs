@@ -266,7 +266,9 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
         }
     }
 
-    append(&mut vertices, &mut indices, scenery(terrain, (cx, cz)));
+    let mut scenery = scenery(terrain, (cx, cz));
+    bake_static_lighting(&mut scenery, terrain, sun);
+    append(&mut vertices, &mut indices, scenery);
     Mesh {
         vertices,
         indices,
@@ -274,16 +276,45 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
     }
 }
 
+/// Writes each vertex's own baked sky openness and sun visibility into its
+/// `uv`, the same convention [`build_chunk`] uses for the terrain mesh - u for
+/// sky, v for sun.
+///
+/// This is what makes a rock or a shrub sitting in a ridge's shadow read as
+/// shaded rather than glowing against a dark slope behind it: unlike the
+/// buggy or the flags, which [`MeshBuilder::push_face`] leaves fully open to
+/// the sky because the dynamic shadow map already covers them, static scenery
+/// never moves, so it can - and should - carry the same baked terrain
+/// lighting the ground under it does.
+///
+/// Sampled per vertex rather than once per object, and at each vertex's own
+/// world height rather than the ground's: [`scenery`] only scatters boulders
+/// and shrubs today, both short enough that this barely matters, but a taller
+/// prop added later (a building, a tree) would have its canopy or roofline
+/// wrongly pinned to its base's shadow otherwise - a tall object's top can
+/// clear a ridge shadow its foot sits inside. Doing it right now, while it is
+/// cheap, is what lets that later code reuse this function unchanged.
+fn bake_static_lighting(builder: &mut MeshBuilder, terrain: &Terrain, sun: Vec3) {
+    for vertex in &mut builder.vertices {
+        let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
+        vertex.uv.x = terrain.sky_openness_at(x, z, y);
+        vertex.uv.y = terrain.sun_visibility_at(x, z, y, sun);
+    }
+}
+
 /// Rewrites an already-built chunk's baked sun term for a new sun direction.
 ///
-/// Everything else - height, normal, albedo, sky openness, and the scenery
-/// [`build_chunk`] appends after the terrain grid - is left exactly as it was.
-/// Scenery in particular is not touched: it carries the fixed, fully-open
-/// texture coordinate [`crate::mesh::MeshBuilder`] gives every model vertex, so
-/// there is nothing baked on it to redo. This is the whole reason relighting is
-/// cheap next to a rebuild: it recomputes one coarse lattice per chunk instead
-/// of every terrain vertex's height, normal, patchiness and albedo, and skips
-/// the scenery scatter entirely.
+/// Everything else - height, normal, albedo, and sky openness - is left
+/// exactly as it was: only the sun depends on where the sun is. That holds for
+/// the scenery [`build_chunk`] appends after the terrain grid too, since
+/// [`bake_static_lighting`] gives it the same two baked terms; its sun column
+/// is redone here right alongside the terrain's, just sampled directly rather
+/// than through the coarse lattice, since there are only a handful of prop
+/// vertices per chunk. This is still the whole reason relighting is cheap next
+/// to a rebuild: it recomputes one coarse lattice plus a few dozen point
+/// samples instead of every terrain vertex's height, normal, patchiness and
+/// albedo, and skips the scenery scatter - the expensive, RNG-driven part -
+/// entirely.
 fn relight_chunk(mesh: &mut Mesh, terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) {
     let origin_x = cx as f32 * CHUNK_SIZE;
     let origin_z = cz as f32 * CHUNK_SIZE;
@@ -291,14 +322,15 @@ fn relight_chunk(mesh: &mut Mesh, terrain: &Terrain, (cx, cz): ChunkId, sun: Vec
 
     let stride = CHUNK_CELLS + 1;
     let lattice = 1.0 / LIGHTMAP_STEP as f32;
-    // Only the first stride*stride vertices are the terrain grid, written in
-    // this exact row-major order by build_chunk; anything past that is
-    // scenery and is skipped.
-    for row in 0..stride {
-        for column in 0..stride {
-            let index = row * stride + column;
-            mesh.vertices[index].uv.y =
-                sun_lattice.sample(column as f32 * lattice, row as f32 * lattice);
+    // The first stride*stride vertices are the terrain grid, written in this
+    // exact row-major order by build_chunk; anything past that is scenery.
+    for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
+        if index < stride * stride {
+            let (column, row) = (index % stride, index / stride);
+            vertex.uv.y = sun_lattice.sample(column as f32 * lattice, row as f32 * lattice);
+        } else {
+            let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
+            vertex.uv.y = terrain.sun_visibility_at(x, z, y, sun);
         }
     }
 }
@@ -471,5 +503,150 @@ mod tests {
             any_changed,
             "sun visibility did not change after moving the sun"
         );
+    }
+
+    /// Finds a chunk near the seed's origin whose scenery scatter actually
+    /// produced something, since [`scenery`] is attempt-and-reject and an
+    /// unlucky chunk can come back empty.
+    fn a_chunk_with_scenery(terrain: &Terrain) -> MeshBuilder {
+        for radius in 0..8 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let builder = scenery(terrain, (dx, dz));
+                    if !builder.vertices.is_empty() {
+                        return builder;
+                    }
+                }
+            }
+        }
+        panic!("no scenery found within 8 chunks of the origin");
+    }
+
+    #[test]
+    fn static_scenery_carries_the_terrains_own_baked_lighting() {
+        // The acceptance test for the plumbing itself: a static prop's
+        // vertices must actually be sampled from the terrain's own
+        // sun_visibility/sky_openness, at that vertex's own position and
+        // height - not left at MeshBuilder::push_face's fully-open (1, 1)
+        // default, which is what a mover like the buggy or the flags keeps.
+        let terrain = Terrain::new(7);
+        let sun = sun_direction(20.0, 55.0);
+        let mut builder = a_chunk_with_scenery(&terrain);
+        bake_static_lighting(&mut builder, &terrain, sun);
+
+        let mut any_shaded = false;
+        for vertex in &builder.vertices {
+            let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
+            let expected_sky = terrain.sky_openness_at(x, z, y);
+            let expected_sun = terrain.sun_visibility_at(x, z, y, sun);
+            assert!(
+                (vertex.uv.x - expected_sky).abs() < 1e-5,
+                "sky term at ({x}, {y}, {z}) was not sampled from the terrain"
+            );
+            assert!(
+                (vertex.uv.y - expected_sun).abs() < 1e-5,
+                "sun term at ({x}, {y}, {z}) was not sampled from the terrain"
+            );
+            if expected_sun < 0.999 || expected_sky < 0.999 {
+                any_shaded = true;
+            }
+        }
+        assert!(
+            any_shaded,
+            "every sampled scenery vertex came back fully open - the test terrain or sun \
+             picked did not actually exercise shading"
+        );
+    }
+
+    #[test]
+    fn build_chunk_bakes_lighting_into_its_scenery_not_just_its_terrain_grid() {
+        // build_chunk must actually call the baking step above on the scenery
+        // it appends, rather than leaving it at the MeshBuilder default -
+        // this pins that wiring down, since a chunk that forgot to call
+        // bake_static_lighting would still compile and look identical to a
+        // reviewer skimming build_chunk's terrain-grid loop.
+        let terrain = Terrain::new(7);
+        let sun = sun_direction(20.0, 55.0);
+        let stride = CHUNK_CELLS + 1;
+
+        let mut found_prop = false;
+        for radius in 0..8 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let mesh = build_chunk(&terrain, (dx, dz), sun);
+                    for vertex in mesh.vertices.iter().skip(stride * stride) {
+                        found_prop = true;
+                        let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
+                        let expected_sun = terrain.sun_visibility_at(x, z, y, sun);
+                        assert!(
+                            (vertex.uv.y - expected_sun).abs() < 1e-5,
+                            "a scenery vertex in the built chunk still carried an \
+                             unbaked sun term"
+                        );
+                    }
+                    if found_prop {
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("no scenery found within 8 chunks of the origin");
+    }
+
+    #[test]
+    fn relighting_a_chunk_also_updates_its_scenerys_sun_term() {
+        // relight_chunk exists so a moved sun does not force a full rebuild;
+        // now that scenery carries a baked sun term too, leaving it behind on
+        // relight would mean a rock or shrub keeps yesterday's shadow forever
+        // after the first relight, silently drifting out of sync with the
+        // ground under it.
+        let terrain = Terrain::new(7);
+        let dawn = sun_direction(10.0, 60.0);
+        let noon = sun_direction(60.0, 60.0);
+        let stride = CHUNK_CELLS + 1;
+
+        let mut id = None;
+        let mut mesh = None;
+        for radius in 0..8 {
+            'search: for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let candidate = build_chunk(&terrain, (dx, dz), dawn);
+                    if candidate.vertices.len() > stride * stride {
+                        id = Some((dx, dz));
+                        mesh = Some(candidate);
+                        break 'search;
+                    }
+                }
+            }
+            if mesh.is_some() {
+                break;
+            }
+        }
+        let id = id.expect("no chunk with scenery found within 8 chunks of the origin");
+        let mut mesh = mesh.unwrap();
+        let before: Vec<f32> = mesh.vertices[stride * stride..]
+            .iter()
+            .map(|v| v.uv.y)
+            .collect();
+
+        relight_chunk(&mut mesh, &terrain, id, noon);
+
+        let after: Vec<f32> = mesh.vertices[stride * stride..]
+            .iter()
+            .map(|v| v.uv.y)
+            .collect();
+        assert_ne!(
+            before, after,
+            "relighting left every scenery vertex's sun term untouched"
+        );
+
+        for (vertex, expected) in mesh.vertices[stride * stride..].iter().zip(&after) {
+            let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
+            let recomputed = terrain.sun_visibility_at(x, z, y, noon);
+            assert!(
+                (expected - recomputed).abs() < 1e-5,
+                "relit scenery sun term did not match a fresh sample"
+            );
+        }
     }
 }
