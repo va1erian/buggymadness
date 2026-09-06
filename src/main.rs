@@ -387,7 +387,14 @@ impl Game {
                 set_cursor_grab(self.noclip);
                 show_mouse(!self.noclip);
             }
-            self.banner(if self.noclip { "NOCLIP ON" } else { "NOCLIP OFF" }, 1.0);
+            self.banner(
+                if self.noclip {
+                    "NOCLIP ON"
+                } else {
+                    "NOCLIP OFF"
+                },
+                1.0,
+            );
         }
         if self.noclip {
             self.free_cam.update(dt);
