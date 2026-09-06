@@ -466,10 +466,17 @@ fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3)
 /// side of the seam, and is never wrong in a way that reads as more broken
 /// than the crack it is hiding would have.
 ///
-/// Each skirt vertex copies its edge vertex's colour and baked lighting
-/// outright rather than resampling anything - a few metres of vertical drop
-/// is not worth another `Terrain` query, and nothing this vertex is hiding
-/// needs to be lit correctly, only plausibly.
+/// Each skirt vertex's albedo is darkened from its edge vertex's own colour
+/// rather than resampling anything - a few metres of vertical drop is not
+/// worth another `Terrain` query - but its normal and baked lighting are
+/// deliberately *not* carried over too. Both were authored for a horizontal,
+/// sun-facing surface; kept on a vertical wall verbatim, the world shader's
+/// own lighting can read the wall as *brighter* than the ground it exists to
+/// hide, not darker - a lit-up wedge poking out of a hillside is worse than
+/// the crack it replaces. Facing every skirt vertex straight down instead
+/// guarantees the direct sun term reads as zero no matter where the sun
+/// actually sits, so only the (already darkened) albedo and ambient light
+/// show through - a flat shadowed drop, which is the entire point.
 fn add_skirt(vertices: &mut Vec<Vertex>, indices: &mut Vec<u16>, stride: usize) {
     /// How far below the true surface the skirt hangs. Comfortably past the
     /// height difference two independently-sampled analytic surfaces a few
@@ -477,9 +484,20 @@ fn add_skirt(vertices: &mut Vec<Vertex>, indices: &mut Vec<u16>, stride: usize) 
     /// `AnalyticParams`'s hill amplitude and the chatter octave in
     /// `analytic_height` for the terrain's own bound on that.
     const SKIRT_DEPTH: f32 = 6.0;
+    /// Fraction of the true edge's albedo a skirt vertex keeps.
+    const DARKEN: f32 = 0.45;
+
+    let darken = |mut vertex: Vertex| -> Vertex {
+        for channel in &mut vertex.color[..3] {
+            *channel = (*channel as f32 * DARKEN) as u8;
+        }
+        vertex.normal = Vec3::NEG_Y.extend(0.0);
+        vertex
+    };
 
     let mut wall = |vertices: &mut Vec<Vertex>, a: usize, b: usize| {
-        let (top_a, top_b) = (vertices[a], vertices[b]);
+        let top_a = darken(vertices[a]);
+        let top_b = darken(vertices[b]);
         let mut bottom_a = top_a;
         bottom_a.position.y -= SKIRT_DEPTH;
         let mut bottom_b = top_b;
