@@ -1018,9 +1018,10 @@ fn inspect(seed: u64) {
 ///
 /// Extend this - not `inspect` itself - when a later generation pass adds a
 /// layer or a summary statistic worth reporting on: network length and
-/// settlement count once roads exist (#31/#32), a biome split once biome
-/// provinces are written (#30), a tree count once scenery is baked into the
-/// field rather than scattered per chunk. Each is one more `println!` here.
+/// settlement count once roads exist (#31/#32), a tree count once scenery is
+/// baked into the field rather than scattered per chunk. A per-archetype
+/// biome split is a natural next addition now that biome provinces (#30) are
+/// live, just not one this pass added. Each is one more `println!` here.
 fn print_field_stats(field: &WorldField) {
     println!("world field layers:");
     print_grid_stats("height residual", field.height_residual());
@@ -1034,10 +1035,10 @@ fn print_field_stats(field: &WorldField) {
     );
 
     // Future stats, once the passes that produce them land:
-    // println!("  road network length   ... m");                  // #31/#32
-    // println!("  settlement count      ...");                     // later
-    // println!("  biome split           grass .. / forest .. / ..."); // #30
-    // println!("  tree count            ...");                      // later
+    // println!("  road network length   ... m");     // #31/#32
+    // println!("  settlement count      ...");        // later
+    // println!("  biome split   alpine .. / mesa .. / ..."); // decode field.biome() per archetype
+    // println!("  tree count            ...");         // later
 }
 
 fn print_grid_stats<T: Copy>(name: &str, grid: &Grid<T>) {
