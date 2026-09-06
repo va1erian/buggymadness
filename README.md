@@ -42,6 +42,10 @@ keys work on any layout.
 | `Tab` (in the field inspector) | Cycle the layer being shown |
 | `Esc` | Pause |
 
+A connected gamepad works alongside the keyboard: left stick to steer, the
+analog triggers for throttle and brake, left bumper for handbrake, right
+bumper for boost, and `Start` to pause.
+
 On the title screen, type digits to set a seed, `Tab` for a random one, `Enter`
 to drive. Fastest times are stored per seed in `records.txt` next to the
 executable.

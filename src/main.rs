@@ -35,6 +35,8 @@ use macroquad::prelude::*;
 use macroquad::text::Font;
 use macroquad::window::gl_set_drawcall_buffer_capacity;
 
+use gilrs::{Axis, Button, Gilrs};
+
 use camera::ChaseCamera;
 use chunks::ChunkCache;
 use config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
@@ -120,6 +122,9 @@ struct Game {
     /// back to that built-in font, so a machine with none of the candidates
     /// installed still gets a working HUD.
     font: Option<Font>,
+    /// Gamepad input, if a working backend was found on this machine. `None`
+    /// just means the game falls back to keyboard-only, not an error.
+    gilrs: Option<Gilrs>,
 }
 
 /// One CPU-driven buggy: the autopilot aims it at the flag the player is
@@ -170,6 +175,7 @@ impl Game {
             demo: false,
             cpu_drivers: Vec::new(),
             font,
+            gilrs: Gilrs::new().ok(),
         }
     }
 
@@ -297,7 +303,19 @@ impl Game {
     }
 
     fn update_race(&mut self, dt: f32) {
-        if is_key_pressed(KeyCode::Escape) {
+        // Drain gilrs's event queue so its per-gamepad state stays current;
+        // `ButtonPressed` doubles as the edge-triggered pause toggle below,
+        // matching `is_key_pressed`'s just-this-frame semantics.
+        let mut start_pressed = false;
+        if let Some(gilrs) = &mut self.gilrs {
+            while let Some(event) = gilrs.next_event() {
+                if let gilrs::EventType::ButtonPressed(Button::Start, _) = event.event {
+                    start_pressed = true;
+                }
+            }
+        }
+
+        if is_key_pressed(KeyCode::Escape) || start_pressed {
             self.paused = !self.paused;
         }
         if self.paused {
@@ -339,7 +357,7 @@ impl Game {
         let controls = match (racing, self.demo) {
             (false, _) => Controls::default(),
             (true, true) => autopilot(&self.vehicle, &self.course, &self.terrain),
-            (true, false) => read_controls(),
+            (true, false) => read_controls(self.gilrs.as_ref()),
         };
         if !racing {
             self.countdown -= dt;
@@ -882,7 +900,7 @@ pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Contr
 /// labelled `Z`, and the one where QWERTY has `A` is `Q`, so a QWERTY-only
 /// mapping leaves a French keyboard unable to accelerate or turn left. Arrow
 /// keys work on every layout and are the reliable fallback.
-fn read_controls() -> Controls {
+fn read_controls(gilrs: Option<&Gilrs>) -> Controls {
     /// WASD, ZQSD (AZERTY), and the arrow keys.
     const FORWARD: &[KeyCode] = &[KeyCode::W, KeyCode::Z, KeyCode::Up];
     const BACKWARD: &[KeyCode] = &[KeyCode::S, KeyCode::Down];
@@ -901,7 +919,7 @@ fn read_controls() -> Controls {
     };
 
     let throttle = axis(FORWARD, BACKWARD);
-    Controls {
+    let keyboard = Controls {
         throttle,
         steer: axis(RIGHT, LEFT),
         handbrake: is_key_down(KeyCode::Space),
@@ -909,7 +927,59 @@ fn read_controls() -> Controls {
         // Nose up on throttle, nose down on brake - the natural mapping when you
         // are already holding the accelerator off a jump.
         air_pitch: throttle,
+    };
+
+    let Some(gamepad) = read_gamepad_controls(gilrs) else {
+        return keyboard;
+    };
+
+    // Keyboard and gamepad simply add: either one alone drives normally, and
+    // pressing both at once just saturates at full deflection instead of one
+    // silently overriding the other.
+    let throttle = (keyboard.throttle + gamepad.throttle).clamp(-1.0, 1.0);
+    Controls {
+        throttle,
+        steer: (keyboard.steer + gamepad.steer).clamp(-1.0, 1.0),
+        handbrake: keyboard.handbrake || gamepad.handbrake,
+        boost: keyboard.boost || gamepad.boost,
+        air_pitch: throttle,
     }
+}
+
+/// Maps the first connected gamepad to normalised driver inputs, or `None` if
+/// no backend is available or no pad is connected.
+///
+/// Steering comes from the left stick's analog deflection. Throttle and brake
+/// are the analog triggers rather than digital buttons, so easing off the gas
+/// into a corner works the way it does with a real pedal. The shoulder
+/// buttons are left free for handbrake and boost, matching the arcade-racer
+/// convention of "triggers accelerate, bumpers do everything else".
+fn read_gamepad_controls(gilrs: Option<&Gilrs>) -> Option<Controls> {
+    /// Small stick deflections are noise, not intent - every physical stick
+    /// rests slightly off-centre.
+    const DEADZONE: f32 = 0.15;
+
+    let gilrs = gilrs?;
+    let (_, gamepad) = gilrs.gamepads().find(|(_, pad)| pad.is_connected())?;
+
+    let deadzone = |value: f32| if value.abs() < DEADZONE { 0.0 } else { value };
+    let trigger = |button| {
+        gamepad
+            .button_data(button)
+            .map(|data| data.value())
+            .unwrap_or(0.0)
+    };
+
+    let steer = deadzone(gamepad.value(Axis::LeftStickX));
+    let throttle = trigger(Button::RightTrigger2) - trigger(Button::LeftTrigger2);
+
+    Some(Controls {
+        throttle,
+        steer,
+        handbrake: gamepad.is_pressed(Button::LeftTrigger),
+        boost: gamepad.is_pressed(Button::RightTrigger),
+        air_pitch: throttle,
+    })
 }
 
 /// Command line options.
