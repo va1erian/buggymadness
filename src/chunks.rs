@@ -30,6 +30,7 @@ use crate::config::{CHUNK_CELLS, CHUNK_RADIUS, CHUNK_SIZE, WATER_LEVEL};
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::terrain::Terrain;
+use crate::world::biomes;
 
 /// Integer chunk coordinate on the world grid.
 type ChunkId = (i32, i32);
@@ -335,7 +336,188 @@ fn relight_chunk(mesh: &mut Mesh, terrain: &Terrain, (cx, cz): ChunkId, sun: Vec
     }
 }
 
-/// Scatters boulders and shrubs over one chunk.
+/// One archetype's tree character: what a tree rolled in that biome looks
+/// like and how often greenery becomes one at all.
+///
+/// Indexed in parallel with [`biomes::ARCHETYPES`] by [`TREE_SPECIES`] - see
+/// that table for why two of the six entries are `None`.
+struct TreeSpecies {
+    trunk_color: Vec3,
+    canopy_color: Vec3,
+    height: (f32, f32),
+    /// How many recursive branch tiers past the trunk - see [`branch`]. Kept
+    /// small (1-2) since every tier multiplies both the vertex cost and the
+    /// child count; a chunk can carry several trees inside its shared
+    /// `u16`-indexed mesh alongside its terrain grid and other scenery, so
+    /// depth is the one knob most directly trading canopy complexity for
+    /// that shared budget.
+    branch_depth: u8,
+    children: (usize, usize),
+    lobes: usize,
+}
+
+/// Per-archetype tree character, in [`biomes::ARCHETYPES`] order (alpine,
+/// mesa, savannah, boreal, dune, wetland).
+///
+/// Mesa and dune are `None`: both are already the driest niches on the
+/// climate table (see `biomes::ARCHETYPES`'s `climate` field), and their
+/// existing boulder/shrub scatter reads as the right kind of bare ground -
+/// giving them trees would fight the aridity the archetype is there to
+/// convey.
+const TREE_SPECIES: [Option<TreeSpecies>; 6] = [
+    // Alpine: sparse, gnarled, wind-bent - a single low branch tier.
+    Some(TreeSpecies {
+        trunk_color: Vec3::new(0.30, 0.26, 0.22),
+        canopy_color: Vec3::new(0.28, 0.34, 0.30),
+        height: (3.0, 5.5),
+        branch_depth: 1,
+        children: (2, 3),
+        lobes: 2,
+    }),
+    None, // mesa
+    // Savannah: a wide, flat-topped canopy on a tall bare trunk.
+    Some(TreeSpecies {
+        trunk_color: Vec3::new(0.33, 0.24, 0.16),
+        canopy_color: Vec3::new(0.42, 0.40, 0.20),
+        height: (4.5, 7.0),
+        branch_depth: 1,
+        children: (3, 4),
+        lobes: 3,
+    }),
+    // Boreal: tall, dense conifers - the deepest canopy on the table.
+    Some(TreeSpecies {
+        trunk_color: Vec3::new(0.24, 0.17, 0.13),
+        canopy_color: Vec3::new(0.10, 0.22, 0.14),
+        height: (7.0, 11.0),
+        branch_depth: 2,
+        children: (2, 3),
+        lobes: 3,
+    }),
+    None, // dune
+    // Wetland: shorter, mossy, broad low canopy.
+    Some(TreeSpecies {
+        trunk_color: Vec3::new(0.26, 0.22, 0.15),
+        canopy_color: Vec3::new(0.20, 0.32, 0.18),
+        height: (4.0, 6.5),
+        branch_depth: 2,
+        children: (2, 3),
+        lobes: 2,
+    }),
+];
+
+/// Fraction of non-rocky, tree-capable greenery rolls that become a tree
+/// rather than a shrub.
+const TREE_CHANCE: f32 = 0.4;
+
+/// The dominant archetype's index at a world position - see
+/// `biomes::generate` for how [`crate::world::WorldField::biome`] is filled.
+/// Falls back to alpine (index `0`) past the biome grid's edge, which only
+/// ever happens a chunk or two beyond where the terrain itself is generated
+/// meaningfully.
+fn dominant_archetype(terrain: &Terrain, x: f32, z: f32) -> usize {
+    let biome = terrain.field().biome();
+    let Some((ix, iz)) = biome.index_at(x, z) else {
+        return biomes::ALPINE;
+    };
+    biome.get_at(ix, iz)[0] as usize
+}
+
+/// One tapered limb of a tree's recursive branch structure - see [`branch`].
+struct Limb {
+    origin: Vec3,
+    dir: Vec3,
+    length: f32,
+    radius: f32,
+    depth: u8,
+}
+
+/// Adds one recursively-branched tree, trunk planted at `base`.
+fn tree(builder: &mut MeshBuilder, rng: &mut Rng, base: Vec3, species: &TreeSpecies) {
+    let trunk_height = rng.range(species.height.0, species.height.1);
+    let trunk_radius = trunk_height * 0.045;
+    branch(
+        builder,
+        rng,
+        Limb {
+            origin: base,
+            dir: Vec3::Y,
+            length: trunk_height,
+            radius: trunk_radius,
+            depth: species.branch_depth,
+        },
+        species,
+    );
+}
+
+/// One segment of a tree's recursive branch structure: a tapered limb, either
+/// forking into further, thinner limbs or - once `limb.depth` runs out -
+/// terminating in a cluster of offset foliage lobes, the same
+/// overlapping-box trick [`scenery`]'s shrubs use so foliage reads as foliage
+/// rather than as a block stuck on a stick.
+fn branch(builder: &mut MeshBuilder, rng: &mut Rng, limb: Limb, species: &TreeSpecies) {
+    let Limb {
+        origin,
+        dir,
+        length,
+        radius,
+        depth,
+    } = limb;
+    let dir = dir.normalize_or(Vec3::Y);
+    let tip = origin + dir * length;
+    let rot = Quat::from_rotation_arc(Vec3::X, dir);
+    builder.cylinder(
+        origin + dir * length * 0.5,
+        rot,
+        radius,
+        length * 0.5,
+        species.trunk_color,
+    );
+
+    if depth == 0 {
+        for lobe in 0..species.lobes {
+            let spread = radius * 6.0 + length * 0.35;
+            let offset = Vec3::new(
+                rng.range(-0.5, 0.5) * spread,
+                rng.range(0.0, 0.6) * spread,
+                rng.range(-0.5, 0.5) * spread,
+            );
+            let lobe_size = spread * rng.range(0.55, 0.85);
+            let spin = Quat::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
+            builder.box_at(
+                tip + offset,
+                spin,
+                Vec3::ZERO,
+                Vec3::splat(lobe_size * 0.5),
+                species.canopy_color * (0.9 + lobe as f32 * 0.06),
+                1.0,
+            );
+        }
+        return;
+    }
+
+    let count = rng.range(species.children.0 as f32, species.children.1 as f32 + 1.0) as usize;
+    for i in 0..count {
+        let azimuth = (i as f32 / count as f32) * std::f32::consts::TAU + rng.range(-0.4, 0.4);
+        let lean = rng.range(0.45, 0.85);
+        let child_dir =
+            (dir + Vec3::new(azimuth.cos(), 0.0, azimuth.sin()) * lean).normalize_or(Vec3::Y);
+        let child_length = length * rng.range(0.55, 0.75);
+        branch(
+            builder,
+            rng,
+            Limb {
+                origin: tip,
+                dir: child_dir,
+                length: child_length,
+                radius: radius * 0.6,
+                depth: depth - 1,
+            },
+            species,
+        );
+    }
+}
+
+/// Scatters boulders, shrubs and trees over one chunk.
 ///
 /// Scenery has no collision - it is small enough to drive through without
 /// noticing - and exists purely to give the eye something to measure speed
@@ -387,6 +569,11 @@ fn scenery(terrain: &Terrain, (cx, cz): ChunkId) -> MeshBuilder {
                     1.0,
                 );
             }
+        } else if let Some(species) = TREE_SPECIES[dominant_archetype(terrain, x, z)]
+            .as_ref()
+            .filter(|_| rng.next_f32() < TREE_CHANCE)
+        {
+            tree(&mut builder, &mut rng, base, species);
         } else {
             // Shrub: three offset lobes, which reads as foliage where a single
             // block reads as a crate.
@@ -647,6 +834,72 @@ mod tests {
                 (expected - recomputed).abs() < 1e-5,
                 "relit scenery sun term did not match a fresh sample"
             );
+        }
+    }
+
+    /// A single tree must actually build real geometry, and every index it
+    /// emits must point at one of its own vertices - the recursive branch
+    /// structure is the one part of `scenery` complex enough that an
+    /// off-by-one in the child count or depth could plausibly emit a dangling
+    /// index instead of just drawing wrong.
+    #[test]
+    fn a_tree_produces_well_indexed_geometry() {
+        let species = TREE_SPECIES
+            .iter()
+            .find_map(|s| s.as_ref())
+            .expect("at least one archetype should grow trees");
+        let mut rng = Rng::new(1234);
+        let mut builder = MeshBuilder::new();
+        tree(&mut builder, &mut rng, Vec3::ZERO, species);
+
+        assert!(!builder.vertices.is_empty(), "tree produced no geometry");
+        assert!(
+            !builder.indices.is_empty(),
+            "tree produced vertices but no triangles"
+        );
+        for &index in &builder.indices {
+            assert!(
+                (index as usize) < builder.vertices.len(),
+                "tree emitted an index past its own vertex buffer"
+            );
+        }
+    }
+
+    /// Mesa and dune are the driest niches on the climate table - see
+    /// `TREE_SPECIES`'s doc comment - and must never grow a tree no matter
+    /// how the density roll lands.
+    #[test]
+    fn arid_archetypes_have_no_tree_species() {
+        assert!(TREE_SPECIES[biomes::ARCHETYPES
+            .iter()
+            .position(|a| a.name == "mesa")
+            .unwrap()]
+        .is_none());
+        assert!(TREE_SPECIES[biomes::ARCHETYPES
+            .iter()
+            .position(|a| a.name == "dune")
+            .unwrap()]
+        .is_none());
+    }
+
+    /// A whole chunk's scenery - terrain grid plus boulders, shrubs and any
+    /// trees rolled into it - must stay within the `u16` index space
+    /// `MeshBuilder` and `append` both rely on; see `mesh.rs`'s doc comment
+    /// on why chunk meshes share one buffer instead of one per feature.
+    #[test]
+    fn a_built_chunks_geometry_never_overflows_its_u16_index_space() {
+        let terrain = Terrain::new(11);
+        for radius in 0..6 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let mesh = build_chunk(&terrain, (dx, dz), sun_direction(30.0, 60.0));
+                    assert!(
+                        mesh.vertices.len() <= u16::MAX as usize + 1,
+                        "chunk ({dx}, {dz}) built {} vertices, past the u16 index ceiling",
+                        mesh.vertices.len()
+                    );
+                }
+            }
         }
     }
 }
