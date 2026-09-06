@@ -119,6 +119,17 @@ impl<T: Copy> Grid<T> {
         let (u, v) = self.cell_coord(x, z)?;
         Some((u.round() as usize, v.round() as usize))
     }
+
+    /// The world position of a grid sample point - the inverse of
+    /// [`Self::cell_coord`]. Used by generation passes that walk every cell of
+    /// a grid and need to know what world position each one covers.
+    pub fn world_pos(&self, ix: usize, iz: usize) -> (f32, f32) {
+        let half = self.half_extent();
+        (
+            ix as f32 * self.spacing - half,
+            iz as f32 * self.spacing - half,
+        )
+    }
 }
 
 impl<T: Copy + Hash> Grid<T> {
@@ -171,6 +182,51 @@ impl Grid<i16> {
         let (tx, tz) = (u - ix as f32, v - iz as f32);
 
         let sample = |dx: i32, dz: i32| self.at(ix + dx, iz + dz) as f32 * 0.01;
+        let top = sample(0, 0) + (sample(1, 0) - sample(0, 0)) * tx;
+        let bottom = sample(0, 1) + (sample(1, 1) - sample(0, 1)) * tx;
+        Some(top + (bottom - top) * tz)
+    }
+}
+
+impl Grid<[u8; 4]> {
+    /// Bilinearly-interpolated weight of one archetype at a world position, in
+    /// `0.0..=1.0`. `None` outside the grid.
+    ///
+    /// This is the biome grid's read side - see
+    /// [`crate::world::biomes`] for the `[u8; 4]` encoding it decodes: byte 0
+    /// names the dominant archetype at the nearest cell, byte 1 its weight;
+    /// bytes 2 and 3 name a secondary archetype and its weight, the two
+    /// weights always summing to 255.
+    ///
+    /// Interpolation happens *after* decoding to a scalar, not on the raw
+    /// bytes: two neighbouring cells can name completely different
+    /// archetypes in bytes 0 and 2, and averaging index bytes across that
+    /// would be meaningless. The weight of one specific, named archetype is
+    /// instead a smoothly varying scalar field by construction - the
+    /// generation pass blends it across roughly an 80 m band at every
+    /// province border - so bilinear interpolation of that scalar is exactly
+    /// the right tool, and is what keeps a province border from reading as a
+    /// visible seam even though the grid itself only holds a sample every
+    /// 16 m.
+    pub fn sample_archetype_weight(&self, archetype: u8, x: f32, z: f32) -> Option<f32> {
+        let (u, v) = self.cell_coord(x, z)?;
+        let ix = u.floor() as i32;
+        let iz = v.floor() as i32;
+        let tx = u - ix as f32;
+        let tz = v - iz as f32;
+
+        let decode = |cell: [u8; 4]| -> f32 {
+            let mut weight = 0u16;
+            if cell[0] == archetype {
+                weight += cell[1] as u16;
+            }
+            if cell[2] == archetype {
+                weight += cell[3] as u16;
+            }
+            weight as f32 / 255.0
+        };
+
+        let sample = |dx: i32, dz: i32| decode(self.at(ix + dx, iz + dz));
         let top = sample(0, 0) + (sample(1, 0) - sample(0, 0)) * tx;
         let bottom = sample(0, 1) + (sample(1, 1) - sample(0, 1)) * tx;
         Some(top + (bottom - top) * tz)
@@ -241,5 +297,44 @@ mod tests {
         let mut grid = Grid::filled(4, 4.0, 0i16);
         grid.set_at(999, 999, 42); // must not panic
         assert!(grid.sample_height_metres(0.0, 0.0).unwrap().abs() < 1e-6);
+    }
+
+    #[test]
+    fn archetype_weight_is_zero_for_an_absent_archetype() {
+        let grid: Grid<[u8; 4]> = Grid::filled(8, 16.0, [3, 255, 0, 0]);
+        assert_eq!(grid.sample_archetype_weight(3, 0.0, 0.0), Some(1.0));
+        assert_eq!(grid.sample_archetype_weight(1, 0.0, 0.0), Some(0.0));
+    }
+
+    #[test]
+    fn archetype_weight_blends_smoothly_across_a_cell_boundary() {
+        // One half of the grid fully claimed by archetype 0, the other half by
+        // archetype 1, with a couple of blended cells at the seam - the same
+        // shape the Worley pass leaves behind at a province border.
+        let mut grid: Grid<[u8; 4]> = Grid::filled(16, 16.0, [0, 255, 1, 0]);
+        for iz in 0..16 {
+            grid.set_at(7, iz, [0, 160, 1, 95]);
+            grid.set_at(8, iz, [0, 95, 1, 160]);
+            for ix in 9..16 {
+                grid.set_at(ix, iz, [1, 255, 0, 0]);
+            }
+        }
+
+        let half = grid.half_extent();
+        let step = 0.2;
+        let mut previous = grid.sample_archetype_weight(0, -half, 0.0).unwrap();
+        let mut max_jump = 0.0f32;
+        let mut x = -half + step;
+        while x <= half {
+            let weight = grid.sample_archetype_weight(0, x, 0.0).unwrap();
+            max_jump = max_jump.max((weight - previous).abs());
+            previous = weight;
+            x += step;
+        }
+
+        assert!(
+            max_jump < 0.05,
+            "archetype weight jumped by {max_jump} between {step} m samples - a visible seam"
+        );
     }
 }
