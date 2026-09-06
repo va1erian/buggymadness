@@ -83,6 +83,27 @@ pub(crate) struct ChunkSpec {
     /// the seam), not this filter's - this just needs to firmly favour a
     /// sliver of overlap over any gap.
     pub inner_exclude: f32,
+    /// How much *smaller* a square a tile must retreat into before it is
+    /// actually dropped, relative to [`Self::inner_exclude`] - a tile is
+    /// skipped from building as soon as it is fully inside the `inner_exclude`
+    /// square, but a tile that is already built stays built until it is fully
+    /// inside the tighter `inner_exclude - inner_exclude_drop_margin` square.
+    /// That gap is a dead zone a tile can sit in indefinitely without
+    /// flipping: without it, a camera whose distance to a tile happens to
+    /// sit right at the boundary can flip that same tile between built and
+    /// dropped on consecutive frames as ordinary floating-point jitter in
+    /// the streaming centre crosses back and forth over one single
+    /// threshold - a real, if narrow, way to turn "0 hitches" into a
+    /// build-every-frame stutter right at the one distance a player is most
+    /// likely to be driving along. `0.0` for a level with no inner exclusion
+    /// at all (LOD0).
+    pub inner_exclude_drop_margin: f32,
+    /// Whether tiles at this level get a downward skirt around their
+    /// perimeter - see [`add_skirt`]. Only meaningful for a level whose tile
+    /// size disagrees with whatever borders it: LOD0's own neighbours share
+    /// its exact tessellation, so an LOD0-to-LOD0 seam already matches
+    /// vertex-for-vertex with no help needed.
+    pub skirt: bool,
 }
 
 impl ChunkSpec {
@@ -95,6 +116,8 @@ impl ChunkSpec {
         scenery: true,
         radius: CHUNK_RADIUS,
         inner_exclude: 0.0,
+        inner_exclude_drop_margin: 0.0,
+        skirt: false,
     };
 
     /// The far ring: coarse, terrain-only tiles reaching well past LOD0's own
@@ -111,22 +134,49 @@ impl ChunkSpec {
         scenery: false,
         radius: FAR_RADIUS,
         inner_exclude: CHUNK_RADIUS as f32 * CHUNK_SIZE,
+        // A quarter far tile: wide enough to absorb ordinary
+        // streaming-centre jitter, narrow enough that a tile dropped late is
+        // still comfortably inside LOD0's own guaranteed coverage - see
+        // `the_far_rings_exclusion_never_exceeds_lod0s_guaranteed_minimum_reach`,
+        // which this margin must stay under too.
+        inner_exclude_drop_margin: FAR_TILE_SIZE * 0.25,
+        skirt: true,
     };
 
-    /// Whether the tile `id` sits entirely within this spec's
-    /// [`ChunkSpec::inner_exclude`] square around `centre` - see that
-    /// field's doc comment.
-    fn excludes(&self, centre: Vec3, (tx, tz): ChunkId) -> bool {
-        if self.inner_exclude <= 0.0 {
+    /// Whether the tile `id` sits entirely within a square of half-extent
+    /// `threshold` world metres around `centre` - the shared test behind
+    /// both the build and drop sides of [`Self::inner_exclude`]'s hysteresis
+    /// band; see [`ChunkCache::update`] for which threshold each side uses.
+    fn excludes_within(&self, centre: Vec3, (tx, tz): ChunkId, threshold: f32) -> bool {
+        if threshold <= 0.0 {
             return false;
         }
         let min_x = tx as f32 * self.tile_size;
         let min_z = tz as f32 * self.tile_size;
         let (max_x, max_z) = (min_x + self.tile_size, min_z + self.tile_size);
-        min_x >= centre.x - self.inner_exclude
-            && max_x <= centre.x + self.inner_exclude
-            && min_z >= centre.z - self.inner_exclude
-            && max_z <= centre.z + self.inner_exclude
+        min_x >= centre.x - threshold
+            && max_x <= centre.x + threshold
+            && min_z >= centre.z - threshold
+            && max_z <= centre.z + threshold
+    }
+
+    /// Whether tile `id` should be built at all right now - the wider,
+    /// easier-to-satisfy-as-"not excluded" of the two hysteresis thresholds.
+    /// See [`Self::inner_exclude`].
+    fn excludes(&self, centre: Vec3, id: ChunkId) -> bool {
+        self.excludes_within(centre, id, self.inner_exclude)
+    }
+
+    /// Whether a *currently built* tile `id` has retreated deep enough
+    /// inside the exclusion square to actually drop - the narrower, harder-
+    /// to-satisfy threshold of the two: "fully inside a smaller square" is a
+    /// strictly stronger claim than "fully inside `inner_exclude`", so a
+    /// tile that just started satisfying [`Self::excludes`] does not
+    /// immediately satisfy this too. That gap between the two thresholds is
+    /// the dead zone - see [`Self::inner_exclude_drop_margin`].
+    fn excludes_for_drop(&self, centre: Vec3, id: ChunkId) -> bool {
+        let threshold = (self.inner_exclude - self.inner_exclude_drop_margin).max(0.0);
+        self.excludes_within(centre, id, threshold)
     }
 }
 
@@ -192,7 +242,7 @@ impl ChunkCache {
         self.chunks.retain(|&(x, z), _| {
             (x - cx).abs() <= radius
                 && (z - cz).abs() <= radius
-                && !self.spec.excludes(centre, (x, z))
+                && !self.spec.excludes_for_drop(centre, (x, z))
         });
         // A chunk that just fell out of range has nothing left to relight.
         let chunks = &self.chunks;
@@ -385,6 +435,10 @@ fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3)
         }
     }
 
+    if spec.skirt {
+        add_skirt(&mut vertices, &mut indices, stride);
+    }
+
     if spec.scenery {
         let mut scenery = scenery(terrain, spec, (cx, cz));
         bake_static_lighting(&mut scenery, terrain, sun);
@@ -394,6 +448,57 @@ fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3)
         vertices,
         indices,
         texture: None,
+    }
+}
+
+/// Drops a vertical skirt from every edge vertex of a tile's terrain grid,
+/// down to `SKIRT_DEPTH` below its own height, and walls it in with a quad
+/// per edge segment.
+///
+/// This is what stands in for real geomorphing (`#63`'s harder half, still
+/// open) at the seam between this tile's tessellation and whatever borders
+/// it at a different one: a T-junction crack there is a gap straight through
+/// to the sky or the chunk beneath, and a skirt below the true edge means
+/// that gap - wherever it actually falls, and however wide - looks like a
+/// shadowed drop rather than a hole in the world. Deliberately crude next to
+/// a fitted stitch or a height-blended edge: it costs one tile's perimeter
+/// in extra quads, needs nothing known about whatever tile is on the other
+/// side of the seam, and is never wrong in a way that reads as more broken
+/// than the crack it is hiding would have.
+///
+/// Each skirt vertex copies its edge vertex's colour and baked lighting
+/// outright rather than resampling anything - a few metres of vertical drop
+/// is not worth another `Terrain` query, and nothing this vertex is hiding
+/// needs to be lit correctly, only plausibly.
+fn add_skirt(vertices: &mut Vec<Vertex>, indices: &mut Vec<u16>, stride: usize) {
+    /// How far below the true surface the skirt hangs. Comfortably past the
+    /// height difference two independently-sampled analytic surfaces a few
+    /// tens of metres apart could plausibly disagree by - see
+    /// `AnalyticParams`'s hill amplitude and the chatter octave in
+    /// `analytic_height` for the terrain's own bound on that.
+    const SKIRT_DEPTH: f32 = 6.0;
+
+    let mut wall = |vertices: &mut Vec<Vertex>, a: usize, b: usize| {
+        let (top_a, top_b) = (vertices[a], vertices[b]);
+        let mut bottom_a = top_a;
+        bottom_a.position.y -= SKIRT_DEPTH;
+        let mut bottom_b = top_b;
+        bottom_b.position.y -= SKIRT_DEPTH;
+
+        let first = vertices.len() as u16;
+        vertices.extend_from_slice(&[top_a, top_b, bottom_b, bottom_a]);
+        indices.extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
+    };
+
+    for column in 0..stride - 1 {
+        wall(vertices, column, column + 1); // Near edge (row 0).
+        let far = (stride - 1) * stride;
+        wall(vertices, far + column + 1, far + column); // Far edge, last row.
+    }
+    for row in 0..stride - 1 {
+        wall(vertices, (row + 1) * stride, row * stride); // Left edge (column 0).
+        let right = stride - 1;
+        wall(vertices, row * stride + right, (row + 1) * stride + right); // Right edge.
     }
 }
 
@@ -1067,11 +1172,14 @@ mod tests {
     /// `ChunkSpec::LOD1` has `scenery: false` specifically so the far ring
     /// never scatters boulders, shrubs or trees - see that field's doc
     /// comment. A far tile's mesh should be exactly its terrain grid, with no
-    /// extra vertices appended past `(cells + 1)^2`.
+    /// extra vertices appended past `(cells + 1)^2` plus its skirt.
     #[test]
     fn a_far_ring_tile_carries_no_scenery() {
         let terrain = Terrain::new(11);
         let stride = ChunkSpec::LOD1.cells + 1;
+        // Four walls, `stride - 1` quads each, four vertices per quad -
+        // see add_skirt.
+        let skirt_vertices = 4 * (stride - 1) * 4;
         for radius in 0..4 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
@@ -1083,8 +1191,8 @@ mod tests {
                     );
                     assert_eq!(
                         mesh.vertices.len(),
-                        stride * stride,
-                        "far tile ({dx}, {dz}) carried scenery past its terrain grid"
+                        stride * stride + skirt_vertices,
+                        "far tile ({dx}, {dz}) carried scenery past its terrain grid and skirt"
                     );
                 }
             }
@@ -1127,6 +1235,51 @@ mod tests {
              a gap between the two rings is now possible",
             ChunkSpec::LOD1.inner_exclude,
             lod0_minimum_reach
+        );
+        // The drop threshold (inner_exclude - inner_exclude_drop_margin) is
+        // strictly smaller than inner_exclude itself, so if the build-side
+        // threshold is already safe, the drop-side one - the one that
+        // actually governs how close a tile is allowed to sit before it is
+        // removed - is automatically safe too. Asserting it anyway pins the
+        // *direction* of the margin down: a margin subtracted the wrong way
+        // (added instead of subtracted) would silently widen this past
+        // inner_exclude and reopen exactly the gap the test above rules out.
+        let lod1 = ChunkSpec::LOD1;
+        let drop_threshold = lod1.inner_exclude - lod1.inner_exclude_drop_margin;
+        assert!(
+            drop_threshold <= lod0_minimum_reach,
+            "far ring's drop threshold ({drop_threshold}) exceeds LOD0's guaranteed minimum \
+             reach ({lod0_minimum_reach}) - inner_exclude_drop_margin is applied the wrong way"
+        );
+    }
+
+    /// The whole reason `inner_exclude_drop_margin` exists: a tile that has
+    /// just become eligible to build (poking outside the tighter
+    /// `inner_exclude` square) must not also already be eligible to drop -
+    /// otherwise a camera sitting still at exactly that distance would
+    /// build and drop the same tile every single frame. This is the bug an
+    /// earlier version of `excludes_for_drop` actually had: it added the
+    /// margin instead of subtracting it, which widened the drop threshold
+    /// past the build one and made a freshly-built tile droppable on the
+    /// very next call.
+    #[test]
+    fn a_freshly_buildable_far_tile_is_not_also_immediately_droppable() {
+        let lod1 = ChunkSpec::LOD1;
+        // Any tile that pokes outside the build threshold at this centre -
+        // which one exactly does not matter, only that `excludes` agrees
+        // it is buildable, so the second assertion below is checking the
+        // real invariant rather than an assumption about which tile that is.
+        let id = (0, 0);
+        let centre = Vec3::ZERO;
+
+        assert!(
+            !lod1.excludes(centre, id),
+            "test setup: tile {id:?} should already be buildable at this centre"
+        );
+        assert!(
+            !lod1.excludes_for_drop(centre, id),
+            "tile {id:?} became buildable and immediately droppable in the same instant - \
+             the hysteresis dead zone between the two thresholds has collapsed to nothing"
         );
     }
 }
