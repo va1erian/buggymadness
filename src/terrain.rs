@@ -30,7 +30,7 @@ use macroquad::math::{Vec2, Vec3};
 
 use crate::config::WATER_LEVEL;
 use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
-use crate::world::{biomes, WorldField};
+use crate::world::{biomes, edge_fade, WorldField};
 
 /// Central difference step used for analytic-ish normals, in metres.
 const NORMAL_EPS: f32 = 0.6;
@@ -162,17 +162,25 @@ impl Terrain {
         if alpine.ridge_amplitude <= 0.0 {
             return 0.0;
         }
-        let weight = self
-            .field
-            .biome()
+        let biome = self.field.biome();
+        let weight = biome
             .sample_archetype_weight(biomes::ALPINE as u8, x, z)
             .unwrap_or(0.0);
         if weight <= 0.0 {
             return 0.0;
         }
+        // Without this, the term hard-cuts to zero the instant
+        // sample_archetype_weight runs off the biome grid's edge - invisible
+        // as long as nothing ever rendered that far out, but the far
+        // terrain ring (`chunks::ChunkSpec::LOD1`) now routinely does. See
+        // `crate::world::edge_fade`'s doc comment.
+        let fade = edge_fade(biome.half_extent(), x, z);
+        if fade <= 0.0 {
+            return 0.0;
+        }
         let f = 1.0 / self.params.hill_scale;
         let ridge = ridged_multifractal(x * f, z * f, self.seed ^ 0xA1_9E_D6_E5, 4, 0.55);
-        ridge * alpine.ridge_amplitude * weight
+        ridge * alpine.ridge_amplitude * weight * fade
     }
 
     /// The baked residual field, for a generation pass to read.
@@ -369,10 +377,10 @@ impl Terrain {
         let mut grass = GRASS.lerp(LUSH, (patch * 0.5 + 0.5).clamp(0.0, 1.0));
         let mut dry = DRY;
         let mut moisture_term = 0.0;
-        if let Some((tint, moisture)) = signal {
-            grass = grass.lerp(tint, GRASS_TINT);
-            dry = dry.lerp(tint, DRY_TINT);
-            moisture_term = -moisture * MOISTURE_BIAS;
+        if let Some((tint, moisture, fade)) = signal {
+            grass = grass.lerp(tint, GRASS_TINT * fade);
+            dry = dry.lerp(tint, DRY_TINT * fade);
+            moisture_term = -moisture * MOISTURE_BIAS * fade;
         }
 
         // Altitude ramp: grass -> dry scrub -> snow on the highest peaks.
@@ -390,27 +398,56 @@ impl Terrain {
         base.lerp(SAND, shore * (1.0 - rockiness))
     }
 
-    /// The dominant (and, near a province border, secondary) biome
-    /// archetype's colour and climate moisture at a world position, blended
-    /// by the same weight [`crate::debugview::biome_color`] uses for its
-    /// overlay - `None` past the biome grid's edge or before biome
-    /// generation has run (a zeroed field in a test, say), so a caller can
-    /// fall back to its own biome-agnostic look rather than blend towards
-    /// archetype `0` by coincidence of an all-zero cell.
-    fn biome_signal(&self, x: f32, z: f32) -> Option<(Vec3, f32)> {
+    /// The biome archetype colour and climate moisture at a world position,
+    /// plus how much of that signal to actually use here - `None` past the
+    /// biome grid's edge or before biome generation has run (a zeroed
+    /// field in a test, say), so a caller can fall back to its own
+    /// biome-agnostic look rather than blend towards archetype `0` by
+    /// coincidence of an all-zero cell.
+    ///
+    /// A weighted blend of *every* archetype's own bilinearly-interpolated
+    /// weight ([`crate::world::Grid::sample_archetype_weight`]), not a
+    /// nearest-cell decode of the raw `[dominant, weight, secondary,
+    /// weight]` byte tuple the way [`crate::debugview::biome_color`] reads
+    /// it for its debug overlay: that decode is piecewise-constant across
+    /// each 16 m biome cell (`Grid::index_at` rounds to the *nearest* cell,
+    /// no interpolation), which reads as visible 16 m banding wherever
+    /// something else in `surface_color` - the shoreline sand band and the
+    /// altitude ramp both included - changes quickly enough over the same
+    /// distance for the step to show. `sample_archetype_weight` is already
+    /// smooth for exactly this reason (see its own doc comment); running it
+    /// once per archetype and blending costs a handful of extra cheap grid
+    /// lookups per vertex to buy that same smoothness here.
+    ///
+    /// The third element fades from `1.0` deep inside the grid to `0.0` at
+    /// its edge (see [`edge_fade`]) rather than jumping straight from "full
+    /// tint" to `None` the instant `index_at` runs out of grid - the same
+    /// reasoning as [`Self::alpine_ridge_term`]'s fade, for the same reason:
+    /// nothing rendered far enough to see that jump before the far terrain
+    /// ring did.
+    fn biome_signal(&self, x: f32, z: f32) -> Option<(Vec3, f32, f32)> {
         let biome = self.field.biome();
-        let (ix, iz) = biome.index_at(x, z)?;
-        let [dominant, dominant_weight, secondary, secondary_weight] = biome.get_at(ix, iz);
-        let total = dominant_weight as u32 + secondary_weight as u32;
-        if total == 0 {
+        biome.index_at(x, z)?;
+
+        let mut color = Vec3::ZERO;
+        let mut moisture = 0.0;
+        let mut total_weight = 0.0;
+        for (index, archetype) in biomes::ARCHETYPES.iter().enumerate() {
+            let weight = biome
+                .sample_archetype_weight(index as u8, x, z)
+                .unwrap_or(0.0);
+            color += archetype.color * weight;
+            moisture += archetype.climate.1 * weight;
+            total_weight += weight;
+        }
+        if total_weight <= 0.0 {
             return None;
         }
-        let t = secondary_weight as f32 / total as f32;
-        let a = biomes::ARCHETYPES[dominant as usize];
-        let b = biomes::ARCHETYPES[secondary as usize];
-        let color = a.color.lerp(b.color, t);
-        let moisture = a.climate.1 + (b.climate.1 - a.climate.1) * t;
-        Some((color, moisture))
+        color /= total_weight;
+        moisture /= total_weight;
+
+        let fade = edge_fade(biome.half_extent(), x, z);
+        Some((color, moisture, fade))
     }
 }
 
@@ -755,19 +792,36 @@ mod tests {
         assert_ne!(a.field().content_hash(), b.field().content_hash());
     }
 
-    /// Stamps a single fully-dominant biome cell (weight 255, no secondary)
-    /// at `(x, z)` - the test-side equivalent of what a real province's
-    /// interior looks like, without needing a seed that happens to place one
-    /// there.
+    /// Stamps a small, fully-dominant neighbourhood of biome cells (weight
+    /// 255, no secondary) around `(x, z)` - the test-side equivalent of
+    /// standing well inside a real province's interior, without needing a
+    /// seed that happens to place one there.
+    ///
+    /// A single stamped cell is not enough: `Terrain::biome_signal` reads
+    /// [`crate::world::Grid::sample_archetype_weight`], which bilinearly
+    /// interpolates across a cell's neighbours (see that method's own doc
+    /// comment for why - the same smoothing this test relies on being
+    /// absent from every *other* cell is what makes a lone stamp read as
+    /// diluted rather than fully committed). A few cells in every direction
+    /// keeps the interpolation stencil at `(x, z)` inside solid,
+    /// unambiguous data on every side.
     fn stamp_archetype(terrain: &mut Terrain, x: f32, z: f32, archetype: usize) {
         let biome = terrain.field().biome();
         let (ix, iz) = biome
             .index_at(x, z)
             .expect("test point must fall inside the biome grid");
-        terrain
-            .field_mut()
-            .biome_mut()
-            .set_at(ix, iz, [archetype as u8, 255, 0, 0]);
+        let cell = [archetype as u8, 255, 0, 0];
+        for dz in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let (nx, nz) = (ix as i32 + dx, iz as i32 + dz);
+                if nx >= 0 && nz >= 0 {
+                    terrain
+                        .field_mut()
+                        .biome_mut()
+                        .set_at(nx as usize, nz as usize, cell);
+                }
+            }
+        }
     }
 
     #[test]
@@ -832,6 +886,94 @@ mod tests {
         assert_eq!(
             far_past_the_grid, zeroed,
             "a point off the biome grid and a zeroed-out cell should both fall back identically"
+        );
+    }
+
+    /// [`crate::world::edge_fade`] in isolation, independent of any noise
+    /// function riding on top of it - the property the bug fix actually
+    /// depends on: `1.0` well inside an arena, `0.0` at and past its edge,
+    /// and monotonically non-increasing in between, never a single jump
+    /// from full strength straight to zero.
+    #[test]
+    fn edge_fade_ramps_down_smoothly_rather_than_snapping_to_zero() {
+        use crate::world::edge_fade;
+
+        let half = 2000.0;
+        assert_eq!(
+            edge_fade(half, 0.0, 0.0),
+            1.0,
+            "deep inside should be full strength"
+        );
+        assert_eq!(
+            edge_fade(half, half, 0.0),
+            0.0,
+            "exactly at the edge should be exactly zero"
+        );
+        assert_eq!(
+            edge_fade(half, half + 500.0, 0.0),
+            0.0,
+            "well past the edge should stay exactly zero, not go negative or wrap"
+        );
+
+        let mut previous = 1.0f32;
+        let mut x = half - 400.0;
+        while x <= half {
+            let fade = edge_fade(half, x, 0.0);
+            assert!(
+                fade <= previous + 1e-6,
+                "edge_fade increased from {previous} to {fade} moving outward to x={x} - \
+                 it must be monotonically non-increasing"
+            );
+            previous = fade;
+            x += 10.0;
+        }
+        assert!(
+            previous < 0.1,
+            "fade did not reach near-zero by the edge (ended at {previous})"
+        );
+    }
+
+    /// The bug the long-distance terrain ring actually surfaced: both the
+    /// alpine ridge term and the biome colour tint used to hard-cut to zero
+    /// the instant a sample ran off the biome grid's edge, rather than
+    /// fading the way `WorldField::height_residual_at` already did - and
+    /// nothing rendered far enough to see the jump until `ChunkSpec::LOD1`
+    /// did. This confirms both are actually wired to the fade (not just
+    /// that the fade function itself works, which the test above already
+    /// covers): each must reach exactly zero past the biome grid's edge,
+    /// and `biome_signal`'s fade element must already read as near-zero
+    /// just inside it rather than only at the literal boundary.
+    #[test]
+    fn alpine_ridge_and_biome_tint_are_wired_to_the_edge_fade() {
+        let mut terrain = Terrain::new(2024);
+        // Alpine everywhere, so both are at their full, unmixed archetype
+        // weight right up to the grid's edge - whatever is left to fall is
+        // the fade alone, not the archetype weight also tapering off.
+        let resolution = terrain.field().biome().resolution();
+        for iz in 0..resolution {
+            for ix in 0..resolution {
+                terrain
+                    .field_mut()
+                    .biome_mut()
+                    .set_at(ix, iz, [biomes::ALPINE as u8, 255, 0, 0]);
+            }
+        }
+        let half = terrain.field().biome().half_extent();
+
+        assert_eq!(
+            terrain.alpine_ridge_term(half + 500.0, 0.0),
+            0.0,
+            "alpine ridge term did not reach exactly zero well past the biome grid"
+        );
+        let just_inside = terrain.biome_signal(half - 10.0, 0.0);
+        let just_outside = terrain.biome_signal(half + 10.0, 0.0);
+        assert!(
+            just_inside.is_some_and(|(_, _, fade)| fade < 0.1),
+            "expected a near-zero fade just inside the edge, got {just_inside:?}"
+        );
+        assert!(
+            just_outside.is_none(),
+            "expected no biome signal at all just outside the edge, got {just_outside:?}"
         );
     }
 }

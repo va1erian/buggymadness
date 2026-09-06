@@ -62,6 +62,22 @@ const BIOME_SPACING: f32 = 16.0;
 /// nothing ever gets close enough to see that edge.
 const EDGE_FADE: f32 = 300.0;
 
+/// How much of [`EDGE_FADE`]'s taper remains at `(x, z)` for an arena of
+/// `half_extent` metres, from `1.0` deep inside to `0.0` at and past the
+/// edge - the same treatment [`WorldField::height_residual_at`] applies to
+/// the coarse grid, generalised so anything else keyed to the "outside the
+/// arena, reverts to pure analytic terrain" boundary (the alpine ridge term
+/// and the biome colour tint, both reading the biome grid's own,
+/// differently-sized arena) fades out the same graceful way instead of
+/// hard-cutting at a grid's edge. A hard cutoff on any one of these was
+/// invisible as long as nothing ever rendered far enough to reach it; the
+/// long-distance terrain ring (`chunks::ChunkSpec::LOD1`) is the first thing
+/// that does.
+pub(crate) fn edge_fade(half_extent: f32, x: f32, z: f32) -> f32 {
+    let distance_from_edge = half_extent - x.abs().max(z.abs());
+    (distance_from_edge / EDGE_FADE).clamp(0.0, 1.0)
+}
+
 /// The baked residual field. See the module documentation for what problem
 /// this solves and why now is when it is worth solving it.
 pub struct WorldField {
@@ -114,11 +130,7 @@ impl WorldField {
         let Some(raw) = self.height_residual.sample_height_metres(x, z) else {
             return 0.0;
         };
-
-        let half = self.height_residual.half_extent();
-        let distance_from_edge = half - x.abs().max(z.abs());
-        let fade = (distance_from_edge / EDGE_FADE).clamp(0.0, 1.0);
-        raw * fade
+        raw * edge_fade(self.height_residual.half_extent(), x, z)
     }
 
     pub fn height_residual(&self) -> &Grid<i16> {
