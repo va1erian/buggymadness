@@ -32,10 +32,56 @@ use crate::noise::Rng;
 use crate::terrain::Terrain;
 use crate::world::biomes;
 
-/// Integer chunk coordinate on the world grid.
+/// Integer chunk coordinate on a [`ChunkSpec`]'s own grid - two caches at
+/// different tile sizes both use `(0, 0)` for the tile straddling the world
+/// origin, but disagree on how many metres that tile spans, so an id is only
+/// ever meaningful alongside the spec it came from.
 type ChunkId = (i32, i32);
 
+/// Tile size, tessellation, lighting-lattice spacing, scenery presence and
+/// streaming radius for one level of detail's chunk mesher.
+///
+/// A single [`ChunkCache`] is built against one spec and never changes it -
+/// a multi-resolution view of the world is several caches, one per LOD
+/// level, not one cache that varies internally. [`ChunkSpec::LOD0`] is
+/// exactly today's `CHUNK_SIZE`/`CHUNK_CELLS`/`CHUNK_RADIUS`/`LIGHTMAP_STEP`,
+/// so building against it is byte-for-byte identical to the mesher before
+/// this type existed - see `chunks::tests` for the regression coverage that
+/// pins that down.
+#[derive(Clone, Copy)]
+pub(crate) struct ChunkSpec {
+    /// Metres per side of one tile.
+    pub tile_size: f32,
+    /// Grid cells per side (so `cells + 1` vertices per side).
+    pub cells: usize,
+    /// Spacing, in cells, of the baked sky/sun lighting lattice - see
+    /// [`Lattice`].
+    pub lightmap_step: usize,
+    /// Whether tiles at this level scatter boulders, shrubs and trees.
+    /// `false` for a coarse, far-distance ring: scenery that would be a
+    /// handful of pixels or entirely below the fog line is not worth the
+    /// build cost, and it stays exclusively LOD0's job to keep a single
+    /// texture-free budget for what "near the buggy" looks like.
+    pub scenery: bool,
+    /// How many tiles out from the streaming centre this level reaches, in
+    /// tile units (so a radius of 5 covers an 11x11 tile square).
+    pub radius: i32,
+}
+
+impl ChunkSpec {
+    /// The original, unique level of detail: every tile within `CHUNK_RADIUS`
+    /// tessellated at `CHUNK_CELLS`, full scenery.
+    pub(crate) const LOD0: ChunkSpec = ChunkSpec {
+        tile_size: CHUNK_SIZE,
+        cells: CHUNK_CELLS,
+        lightmap_step: LIGHTMAP_STEP,
+        scenery: true,
+        radius: CHUNK_RADIUS,
+    };
+}
+
 pub struct ChunkCache {
+    spec: ChunkSpec,
     chunks: HashMap<ChunkId, Mesh>,
     /// Chunks are keyed by position alone, so a seed change invalidates all.
     seed: u64,
@@ -50,7 +96,12 @@ pub struct ChunkCache {
 
 impl ChunkCache {
     pub fn new(seed: u64, sun: Vec3) -> Self {
+        Self::with_spec(seed, sun, ChunkSpec::LOD0)
+    }
+
+    pub(crate) fn with_spec(seed: u64, sun: Vec3, spec: ChunkSpec) -> Self {
         Self {
+            spec,
             chunks: HashMap::new(),
             seed,
             sun,
@@ -67,7 +118,8 @@ impl ChunkCache {
         const BUILDS_PER_FRAME: usize = 2;
         const RELIGHTS_PER_FRAME: usize = 6;
 
-        let (cx, cz) = world_to_chunk(centre);
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
+        let radius = self.spec.radius;
 
         if self.seed != terrain.seed {
             self.chunks.clear();
@@ -88,15 +140,15 @@ impl ChunkCache {
         }
 
         self.chunks
-            .retain(|&(x, z), _| (x - cx).abs() <= CHUNK_RADIUS && (z - cz).abs() <= CHUNK_RADIUS);
+            .retain(|&(x, z), _| (x - cx).abs() <= radius && (z - cz).abs() <= radius);
         // A chunk that just fell out of range has nothing left to relight.
         let chunks = &self.chunks;
         self.relight_queue.retain(|id| chunks.contains_key(id));
 
         // Build nearest-first so the ground under the buggy is never missing.
         let mut wanted: Vec<ChunkId> = Vec::new();
-        for dz in -CHUNK_RADIUS..=CHUNK_RADIUS {
-            for dx in -CHUNK_RADIUS..=CHUNK_RADIUS {
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
                 let id = (cx + dx, cz + dz);
                 if !self.chunks.contains_key(&id) {
                     wanted.push(id);
@@ -106,7 +158,8 @@ impl ChunkCache {
         wanted.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
 
         for id in wanted.into_iter().take(BUILDS_PER_FRAME) {
-            self.chunks.insert(id, build_chunk(terrain, id, sun));
+            self.chunks
+                .insert(id, build_chunk(terrain, self.spec, id, sun));
         }
 
         // Relight a few more chunks towards the new sun, nearest first. A
@@ -115,7 +168,7 @@ impl ChunkCache {
         let pending = self.relight_queue.len().min(RELIGHTS_PER_FRAME);
         for id in self.relight_queue.drain(..pending) {
             if let Some(mesh) = self.chunks.get_mut(&id) {
-                relight_chunk(mesh, terrain, id, sun);
+                relight_chunk(mesh, terrain, self.spec, id, sun);
             }
         }
     }
@@ -123,7 +176,7 @@ impl ChunkCache {
     /// Forces every in-range chunk to exist right now. Used when a course is
     /// loaded, so the first frame is not a half-built world.
     pub fn prime(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
-        for _ in 0..(2 * CHUNK_RADIUS + 1).pow(2) {
+        for _ in 0..(2 * self.spec.radius + 1).pow(2) {
             self.update(terrain, centre, sun);
         }
     }
@@ -137,9 +190,9 @@ impl ChunkCache {
     /// The shadow volume only covers the ground near the buggy, so feeding it
     /// the whole visible world would double the frame's geometry for nothing.
     pub fn meshes_near(&self, centre: Vec3, radius: f32) -> impl Iterator<Item = &Mesh> {
-        let (cx, cz) = world_to_chunk(centre);
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
         // Chunk coordinates are corners, so allow one extra ring for overlap.
-        let reach = (radius / CHUNK_SIZE).ceil() as i32 + 1;
+        let reach = (radius / self.spec.tile_size).ceil() as i32 + 1;
         self.chunks
             .iter()
             .filter(move |((x, z), _)| (x - cx).abs() <= reach && (z - cz).abs() <= reach)
@@ -147,10 +200,10 @@ impl ChunkCache {
     }
 }
 
-fn world_to_chunk(p: Vec3) -> ChunkId {
+fn world_to_chunk(tile_size: f32, p: Vec3) -> ChunkId {
     (
-        (p.x / CHUNK_SIZE).floor() as i32,
-        (p.z / CHUNK_SIZE).floor() as i32,
+        (p.x / tile_size).floor() as i32,
+        (p.z / tile_size).floor() as i32,
     )
 }
 
@@ -178,11 +231,17 @@ struct Lattice {
 }
 
 impl Lattice {
-    /// Builds a lattice covering the chunk at `(origin_x, origin_z)` by
-    /// evaluating `sample` at each lattice point's world position.
-    fn build(origin_x: f32, origin_z: f32, mut sample: impl FnMut(f32, f32) -> f32) -> Self {
-        let stride = CHUNK_CELLS / LIGHTMAP_STEP + 1;
-        let spacing = CHUNK_SIZE / (stride - 1) as f32;
+    /// Builds a lattice covering one `spec`-sized tile at `(origin_x,
+    /// origin_z)` by evaluating `sample` at each lattice point's world
+    /// position.
+    fn build(
+        spec: ChunkSpec,
+        origin_x: f32,
+        origin_z: f32,
+        mut sample: impl FnMut(f32, f32) -> f32,
+    ) -> Self {
+        let stride = spec.cells / spec.lightmap_step + 1;
+        let spacing = spec.tile_size / (stride - 1) as f32;
 
         let mut samples = Vec::with_capacity(stride * stride);
         for row in 0..stride {
@@ -211,15 +270,18 @@ impl Lattice {
     }
 }
 
-/// Tessellates one chunk of the heightfield into a lit, indexed mesh.
-fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
-    let origin_x = cx as f32 * CHUNK_SIZE;
-    let origin_z = cz as f32 * CHUNK_SIZE;
-    let cell = CHUNK_SIZE / CHUNK_CELLS as f32;
-    let stride = CHUNK_CELLS + 1;
+/// Tessellates one chunk of the heightfield into a lit, indexed mesh, at the
+/// tile size and tessellation `spec` describes.
+fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
+    let origin_x = cx as f32 * spec.tile_size;
+    let origin_z = cz as f32 * spec.tile_size;
+    let cell = spec.tile_size / spec.cells as f32;
+    let stride = spec.cells + 1;
 
-    let sky = Lattice::build(origin_x, origin_z, |x, z| terrain.sky_openness(x, z));
-    let sun_lattice = Lattice::build(origin_x, origin_z, |x, z| terrain.sun_visibility(x, z, sun));
+    let sky = Lattice::build(spec, origin_x, origin_z, |x, z| terrain.sky_openness(x, z));
+    let sun_lattice = Lattice::build(spec, origin_x, origin_z, |x, z| {
+        terrain.sun_visibility(x, z, sun)
+    });
 
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
@@ -228,7 +290,7 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
             let z = origin_z + row as f32 * cell;
             let height = terrain.height(x, z);
             let normal = terrain.normal(x, z);
-            let lattice = 1.0 / LIGHTMAP_STEP as f32;
+            let lattice = 1.0 / spec.lightmap_step as f32;
             let sky_term = sky.sample(column as f32 * lattice, row as f32 * lattice);
             let sun_term = sun_lattice.sample(column as f32 * lattice, row as f32 * lattice);
 
@@ -255,9 +317,9 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
         }
     }
 
-    let mut indices = Vec::with_capacity(CHUNK_CELLS * CHUNK_CELLS * 6);
-    for row in 0..CHUNK_CELLS {
-        for column in 0..CHUNK_CELLS {
+    let mut indices = Vec::with_capacity(spec.cells * spec.cells * 6);
+    for row in 0..spec.cells {
+        for column in 0..spec.cells {
             let top_left = (row * stride + column) as u16;
             let top_right = top_left + 1;
             let bottom_left = top_left + stride as u16;
@@ -267,9 +329,11 @@ fn build_chunk(terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
         }
     }
 
-    let mut scenery = scenery(terrain, (cx, cz));
-    bake_static_lighting(&mut scenery, terrain, sun);
-    append(&mut vertices, &mut indices, scenery);
+    if spec.scenery {
+        let mut scenery = scenery(terrain, spec, (cx, cz));
+        bake_static_lighting(&mut scenery, terrain, sun);
+        append(&mut vertices, &mut indices, scenery);
+    }
     Mesh {
         vertices,
         indices,
@@ -316,13 +380,21 @@ fn bake_static_lighting(builder: &mut MeshBuilder, terrain: &Terrain, sun: Vec3)
 /// samples instead of every terrain vertex's height, normal, patchiness and
 /// albedo, and skips the scenery scatter - the expensive, RNG-driven part -
 /// entirely.
-fn relight_chunk(mesh: &mut Mesh, terrain: &Terrain, (cx, cz): ChunkId, sun: Vec3) {
-    let origin_x = cx as f32 * CHUNK_SIZE;
-    let origin_z = cz as f32 * CHUNK_SIZE;
-    let sun_lattice = Lattice::build(origin_x, origin_z, |x, z| terrain.sun_visibility(x, z, sun));
+fn relight_chunk(
+    mesh: &mut Mesh,
+    terrain: &Terrain,
+    spec: ChunkSpec,
+    (cx, cz): ChunkId,
+    sun: Vec3,
+) {
+    let origin_x = cx as f32 * spec.tile_size;
+    let origin_z = cz as f32 * spec.tile_size;
+    let sun_lattice = Lattice::build(spec, origin_x, origin_z, |x, z| {
+        terrain.sun_visibility(x, z, sun)
+    });
 
-    let stride = CHUNK_CELLS + 1;
-    let lattice = 1.0 / LIGHTMAP_STEP as f32;
+    let stride = spec.cells + 1;
+    let lattice = 1.0 / spec.lightmap_step as f32;
     // The first stride*stride vertices are the terrain grid, written in this
     // exact row-major order by build_chunk; anything past that is scenery.
     for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
@@ -523,7 +595,7 @@ fn branch(builder: &mut MeshBuilder, rng: &mut Rng, limb: Limb, species: &TreeSp
 /// Scenery has no collision - it is small enough to drive through without
 /// noticing - and exists purely to give the eye something to measure speed
 /// against on otherwise featureless grass.
-fn scenery(terrain: &Terrain, (cx, cz): ChunkId) -> MeshBuilder {
+fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> MeshBuilder {
     /// Attempts per chunk. Many are rejected for being wet or on a cliff, so
     /// the number that survive varies with the ground, which is the point.
     const ATTEMPTS: usize = 15;
@@ -539,8 +611,8 @@ fn scenery(terrain: &Terrain, (cx, cz): ChunkId) -> MeshBuilder {
     let mut builder = MeshBuilder::new();
 
     for _ in 0..ATTEMPTS {
-        let x = cx as f32 * CHUNK_SIZE + rng.range(0.0, CHUNK_SIZE);
-        let z = cz as f32 * CHUNK_SIZE + rng.range(0.0, CHUNK_SIZE);
+        let x = cx as f32 * spec.tile_size + rng.range(0.0, spec.tile_size);
+        let z = cz as f32 * spec.tile_size + rng.range(0.0, spec.tile_size);
         let height = terrain.height(x, z);
         let steepness = terrain.steepness(x, z);
         if height < WATER_LEVEL + 1.0 || steepness > MAX_STEEPNESS {
@@ -700,7 +772,7 @@ mod tests {
         for radius in 0..8 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let builder = scenery(terrain, (dx, dz));
+                    let builder = scenery(terrain, ChunkSpec::LOD0, (dx, dz));
                     if !builder.vertices.is_empty() {
                         return builder;
                     }
@@ -761,7 +833,7 @@ mod tests {
         for radius in 0..8 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let mesh = build_chunk(&terrain, (dx, dz), sun);
+                    let mesh = build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), sun);
                     for vertex in mesh.vertices.iter().skip(stride * stride) {
                         found_prop = true;
                         let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
@@ -798,7 +870,7 @@ mod tests {
         for radius in 0..8 {
             'search: for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let candidate = build_chunk(&terrain, (dx, dz), dawn);
+                    let candidate = build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), dawn);
                     if candidate.vertices.len() > stride * stride {
                         id = Some((dx, dz));
                         mesh = Some(candidate);
@@ -817,7 +889,7 @@ mod tests {
             .map(|v| v.uv.y)
             .collect();
 
-        relight_chunk(&mut mesh, &terrain, id, noon);
+        relight_chunk(&mut mesh, &terrain, ChunkSpec::LOD0, id, noon);
 
         let after: Vec<f32> = mesh.vertices[stride * stride..]
             .iter()
@@ -893,7 +965,12 @@ mod tests {
         for radius in 0..6 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let mesh = build_chunk(&terrain, (dx, dz), sun_direction(30.0, 60.0));
+                    let mesh = build_chunk(
+                        &terrain,
+                        ChunkSpec::LOD0,
+                        (dx, dz),
+                        sun_direction(30.0, 60.0),
+                    );
                     assert!(
                         mesh.vertices.len() <= u16::MAX as usize + 1,
                         "chunk ({dx}, {dz}) built {} vertices, past the u16 index ceiling",
