@@ -498,8 +498,15 @@ vec2 ripple_slope(vec2 p) {{
 
 void main() {{
     // The ripple has to fade out with distance or it aliases into a shimmering
-    // mess long before the fog would have hidden it.
-    float detail = 1.0 - smoothstep(45.0, 240.0, v_depth);
+    // mess long before the fog would have hidden it. Tuned against a chase
+    // camera sitting a couple of metres off the water, where "close" tops out
+    // around 20-30m of lake ahead of the buggy: a camera looking down on the
+    // same lake from height sees most of it at exactly the depths this used
+    // to call still-close, so the whole visible sheet of water shimmered as
+    // the view panned. Fading sooner keeps the foam and the underwater tint
+    // it feeds looking the same from the ground, at the cost of a little
+    // detail past the first couple of car-lengths.
+    float detail = 1.0 - smoothstep(20.0, 110.0, v_depth);
 
     vec2 slope = ripple_slope(v_world.xz) * detail;
     vec3 swell = wave_normal(v_world.xz);
@@ -585,8 +592,28 @@ void main() {{
 
     // Foam where the water thins out over the seabed, broken up by drifting
     // noise so the waterline is a ragged edge rather than a contour line.
-    float shallowness = 1.0 - clamp((v_world.y - v_seabed) / 1.6, 0.0, 1.0);
-    float froth = surface_noise(v_world.xz * 0.75 + vec2(time * 0.09, -time * 0.06));
+    //
+    // This reads `v_plane`, the undisplaced footprint, rather than `v_world`:
+    // depth over the seabed is a structural property of the lake bed and
+    // should not include the wave lift. It is a small offset almost
+    // everywhere `depth_below` uses it too, but shallow water divides by a
+    // much narrower range here, so the same wave bobbing that is negligible
+    // in deep water was swinging shallowness across the foam threshold every
+    // cycle and pulsing the shoreline foam in time with the swell.
+    float shallowness = 1.0 - clamp((v_plane.y - v_seabed) / 1.6, 0.0, 1.0);
+    // Single octave, not `surface_noise`'s three: that function scales its
+    // second and third octaves' input by 2.17x and 4.61x before sampling, and
+    // the scrolling time offset is added *before* that scaling, so it gets
+    // multiplied along with the spatial frequency. The fine octaves were
+    // therefore cycling 2-5x faster in time than the base one, layering a
+    // fast flicker on top of the intended slow drift - confirmed by capture,
+    // where the foam's extent visibly pulsed with the camera not moving at
+    // all. One octave drifts at the one rate it is actually scrolled at.
+    float froth = value_noise(v_world.xz * 0.75 + vec2(time * 0.09, -time * 0.06));
+    // Fades the animation out with distance for the same reason `detail`
+    // does above: unfiltered, it aliases into a shimmer long before the fog
+    // would hide it. `shallowness` alone still places the foam edge.
+    froth = mix(0.5, froth, detail);
     float foam = smoothstep(0.62, 1.0, shallowness * (0.45 + froth * 0.90));
     colour = mix(colour, vec3(0.90, 0.95, 0.97), foam * 0.75);
 
@@ -595,8 +622,10 @@ void main() {{
     colour = mix(colour, fog_color.rgb, fog);
 
     // Fade out over shallows so the shoreline is a wet edge, not a cut line.
-    // Foam is opaque: spray sits on the water rather than in it.
-    float shore = clamp((v_world.y - v_seabed) / 1.2, 0.0, 1.0);
+    // Foam is opaque: spray sits on the water rather than in it. Same reason
+    // as `shallowness` above for reading `v_plane` instead of `v_world`: the
+    // wet edge should track the lake bed, not bob with the waves.
+    float shore = clamp((v_plane.y - v_seabed) / 1.2, 0.0, 1.0);
     float alpha = mix(0.35, 0.93, shore) * (1.0 - fog * 0.4) + fog * 0.6;
     gl_FragColor = vec4(colour, max(alpha, foam));
 }}"#

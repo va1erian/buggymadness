@@ -7,6 +7,7 @@
 //! seconds and is unplayable for the rest of the run.
 
 use macroquad::camera::{Camera, Camera3D};
+use macroquad::input::{is_key_down, mouse_delta_position, KeyCode};
 use macroquad::math::{Vec3, Vec4Swizzles};
 
 use crate::terrain::Terrain;
@@ -154,6 +155,93 @@ impl ChaseCamera {
         // Look slightly ahead of the car, further ahead the faster it is going.
         let look = vehicle.pos + Vec3::Y * 1.1 + boom_dir * (2.0 + vehicle.speed() * 0.12);
         (position, look)
+    }
+}
+
+/// A detached flying camera for screenshotting the world without the buggy in
+/// the way. Mouse-look plus WASD/space/ctrl movement, independent of the
+/// chase camera and the vehicle simulation entirely.
+pub struct FreeCamera {
+    pub position: Vec3,
+    /// Radians, measured from +X towards +Z.
+    yaw: f32,
+    /// Radians, clamped shy of straight up/down to keep `forward` well defined.
+    pitch: f32,
+}
+
+const LOOK_SENSITIVITY: f32 = 2.4;
+const MOVE_SPEED: f32 = 18.0;
+const BOOST_MULTIPLIER: f32 = 4.0;
+const PITCH_LIMIT: f32 = 1.5;
+
+impl FreeCamera {
+    /// Starts looking the same direction `camera3d` was, so switching into
+    /// noclip does not jump-cut the view.
+    pub fn from_camera3d(camera3d: &Camera3D) -> Self {
+        let looking = (camera3d.target - camera3d.position).normalize_or(Vec3::NEG_Z);
+        Self {
+            position: camera3d.position,
+            yaw: looking.z.atan2(looking.x),
+            pitch: looking.y.clamp(-1.0, 1.0).asin(),
+        }
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        Vec3::new(
+            self.yaw.cos() * self.pitch.cos(),
+            self.pitch.sin(),
+            self.yaw.sin() * self.pitch.cos(),
+        )
+    }
+
+    /// Advances the camera from mouse look and WASD/space/ctrl movement.
+    /// Assumes the cursor is grabbed, so `mouse_delta_position` is pure look
+    /// input rather than the pointer bumping into the edge of the window.
+    pub fn update(&mut self, dt: f32) {
+        let look = mouse_delta_position();
+        self.yaw -= look.x * LOOK_SENSITIVITY;
+        self.pitch = (self.pitch - look.y * LOOK_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+
+        let forward = self.forward();
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let mut direction = Vec3::ZERO;
+        if is_key_down(KeyCode::W) {
+            direction += forward;
+        }
+        if is_key_down(KeyCode::S) {
+            direction -= forward;
+        }
+        if is_key_down(KeyCode::D) {
+            direction += right;
+        }
+        if is_key_down(KeyCode::A) {
+            direction -= right;
+        }
+        if is_key_down(KeyCode::Space) {
+            direction += Vec3::Y;
+        }
+        if is_key_down(KeyCode::LeftControl) {
+            direction -= Vec3::Y;
+        }
+
+        let speed = if is_key_down(KeyCode::LeftShift) {
+            MOVE_SPEED * BOOST_MULTIPLIER
+        } else {
+            MOVE_SPEED
+        };
+        self.position += direction.normalize_or(Vec3::ZERO) * speed * dt;
+    }
+
+    pub fn camera3d(&self) -> Camera3D {
+        Camera3D {
+            position: self.position,
+            target: self.position + self.forward(),
+            up: Vec3::Y,
+            fovy: BASE_FOV,
+            z_near: 0.1,
+            z_far: 1400.0,
+            ..Default::default()
+        }
     }
 }
 

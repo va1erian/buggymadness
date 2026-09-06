@@ -31,6 +31,14 @@ const SHADOW_DEPTH: f32 = 420.0;
 /// The cell size is what the shoreline is drawn at: the depth of water over the
 /// seabed is a per-vertex value, so at ten metres a cell the shallows break up
 /// into visible triangles. At five they do not.
+///
+/// A higher-resolution grid was tried here to soften the shoreline's sawtooth
+/// (the render mesh's diagonals all cut the same way, so a shallow/foam
+/// boundary crossing the grid at an angle shows the triangulation through it)
+/// but reverted: raising this past a chunk's worth of vertices corrupted
+/// geometry well beyond the water, not just the shore. Left at the original
+/// value until that regression is understood - see git history for the
+/// attempt and revert.
 const WATER_EXTENT: f32 = 620.0;
 const WATER_CELLS: usize = 128;
 
@@ -369,6 +377,15 @@ impl Renderer {
     /// resolution lands where the driver is looking. It is snapped to whole
     /// texels first: without that, moving the camera slides the sample grid
     /// under every static shadow and the edges crawl.
+    ///
+    /// The snap has to happen along the shadow camera's own right/up axes, not
+    /// the world's x/z/y: `look_at_rh` builds those from the sun direction, so
+    /// they only line up with the world axes when the sun sits on a cardinal
+    /// azimuth. Flooring world-space coordinates instead left the sample grid
+    /// sliding under the light for every other azimuth, which is most of them
+    /// - the dynamic shadow on a static decoration a texel or two from the
+    /// moving focus would crawl frame to frame, reading as a flicker at the
+    /// edge of the shadow volume.
     pub fn shadow_pass<'a>(
         &mut self,
         focus: Vec3,
@@ -376,11 +393,12 @@ impl Renderer {
         sun: Vec3,
     ) {
         let texel = 2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32;
-        let centre = Vec3::new(
-            (focus.x / texel).floor() * texel,
-            (focus.y / texel).floor() * texel,
-            (focus.z / texel).floor() * texel,
-        );
+
+        let forward = (-sun).normalize();
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize();
+        let snap_along = |axis: Vec3| axis * ((focus.dot(axis) / texel).floor() * texel);
+        let centre = snap_along(right) + snap_along(up) + forward * focus.dot(forward);
 
         let camera = Camera3D {
             position: centre + sun * (SHADOW_DEPTH * 0.5),
@@ -965,19 +983,37 @@ fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
 /// being one `Terrain::height` call per vertex, which would be sixteen thousand
 /// noise evaluations per rebuild.
 fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
+    // `Mesh::indices` is `Vec<u16>`: past this, indices silently wrap and the
+    // mesh scrambles rather than failing loudly.
+    const _: () = assert!((WATER_CELLS + 1) * (WATER_CELLS + 1) <= u16::MAX as usize + 1);
+
     let origin_x = origin.0 as f32 * cell - WATER_EXTENT * 0.5;
     let origin_z = origin.1 as f32 * cell - WATER_EXTENT * 0.5;
     let stride = WATER_CELLS + 1;
 
     // The seabed lattice, one sample every SEABED_STRIDE cells.
-    let lattice = WATER_CELLS / SEABED_STRIDE + 1;
     let span = SEABED_STRIDE as f32 * cell;
+    // Anchored to its own span-aligned grid rather than to `origin_x`:
+    // `origin_x` only snaps to whole *cells*, so its offset from a
+    // span-aligned point flips by half a lattice cell every time `origin.0`'s
+    // parity flips - which is on almost every rebuild, since the water grid
+    // re-centres on the camera every `cell` of travel. Sampling relative to
+    // that drifting anchor re-tiled the whole seabed field, and the foam
+    // facets it drives, on nearly every rebuild - seen as the shoreline and
+    // the shallow patches over submerged hills crawling as the camera moved.
+    // Anchoring to a fixed grid instead means two overlapping rebuilds always
+    // agree on the seabed height at the same world point.
+    let lattice_origin_x = (origin_x / span).floor() * span;
+    let lattice_origin_z = (origin_z / span).floor() * span;
+    // +2 rather than +1: one lattice cell of margin absorbs the offset above,
+    // and the far edge still needs a cell to interpolate into.
+    let lattice = WATER_CELLS / SEABED_STRIDE + 2;
     let mut seabed = Vec::with_capacity(lattice * lattice);
     for row in 0..lattice {
         for column in 0..lattice {
             seabed.push(terrain.height(
-                origin_x + column as f32 * span,
-                origin_z + row as f32 * span,
+                lattice_origin_x + column as f32 * span,
+                lattice_origin_z + row as f32 * span,
             ));
         }
     }
@@ -989,15 +1025,16 @@ fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
     // diagonal as well as every edge. An easing curve on the weights would be
     // smoother still, but not at this stride - the only interior sample sits at
     // t = 0.5, where every symmetric curve agrees with the linear one.
-    let sample = |column: usize, row: usize| -> f32 {
-        let (cx, fx) = (column / SEABED_STRIDE, (column % SEABED_STRIDE) as f32);
-        let (cz, fz) = (row / SEABED_STRIDE, (row % SEABED_STRIDE) as f32);
-        let (wx, wz) = (fx / SEABED_STRIDE as f32, fz / SEABED_STRIDE as f32);
+    let sample = |x: f32, z: f32| -> f32 {
+        let fx = (x - lattice_origin_x) / span;
+        let fz = (z - lattice_origin_z) / span;
+        let cx = (fx.floor() as usize).min(lattice - 2);
+        let cz = (fz.floor() as usize).min(lattice - 2);
+        let (wx, wz) = (fx - cx as f32, fz - cz as f32);
 
-        let x1 = (cx + 1).min(lattice - 1);
-        let z1 = (cz + 1).min(lattice - 1);
-        let top = seabed[cz * lattice + cx] * (1.0 - wx) + seabed[cz * lattice + x1] * wx;
-        let bottom = seabed[z1 * lattice + cx] * (1.0 - wx) + seabed[z1 * lattice + x1] * wx;
+        let top = seabed[cz * lattice + cx] * (1.0 - wx) + seabed[cz * lattice + cx + 1] * wx;
+        let bottom =
+            seabed[(cz + 1) * lattice + cx] * (1.0 - wx) + seabed[(cz + 1) * lattice + cx + 1] * wx;
         top * (1.0 - wz) + bottom * wz
     };
 
@@ -1007,7 +1044,7 @@ fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
             let x = origin_x + column as f32 * cell;
             let z = origin_z + row as f32 * cell;
             let mut vertex = Vertex::new(x, WATER_LEVEL, z, 0.0, 0.0, WHITE);
-            vertex.normal = Vec4::new(0.0, 1.0, 0.0, sample(column, row));
+            vertex.normal = Vec4::new(0.0, 1.0, 0.0, sample(x, z));
             vertices.push(vertex);
         }
     }

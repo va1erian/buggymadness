@@ -326,7 +326,7 @@ pub fn draw_title(seed_input: &str, best: Option<f32>, blink: bool, font: Option
         font,
     );
     centred_text(
-        "R  respawn     C  camera     F1  input debug     ESC  pause",
+        "R  respawn     C  camera     F1  input debug     F3  noclip     F12  free mouse     ESC  pause",
         height * 0.84,
         24.0,
         DIM,

@@ -37,7 +37,7 @@ use macroquad::window::gl_set_drawcall_buffer_capacity;
 
 use gilrs::{Axis, Button, Gilrs};
 
-use camera::ChaseCamera;
+use camera::{ChaseCamera, FreeCamera};
 use chunks::ChunkCache;
 use config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
 use course::{Course, Progress};
@@ -125,6 +125,16 @@ struct Game {
     /// Gamepad input, if a working backend was found on this machine. `None`
     /// just means the game falls back to keyboard-only, not an error.
     gilrs: Option<Gilrs>,
+
+    /// F3 debug aid: a detached flying camera for screenshotting the world
+    /// with nothing in the way, independent of the buggy and the chase
+    /// camera. See [`FreeCamera`].
+    free_cam: FreeCamera,
+    noclip: bool,
+    /// F12: force the cursor free of the window regardless of pause/noclip
+    /// state, so a screenshot tool stays reachable. Overrides both until
+    /// pressed again.
+    mouse_freed: bool,
 }
 
 /// One CPU-driven buggy: the autopilot aims it at the flag the player is
@@ -141,6 +151,7 @@ impl Game {
         let course = Course::generate(seed, &terrain);
         let vehicle = Vehicle::new(course.start, course.start_heading);
         let camera = ChaseCamera::new(&vehicle);
+        let free_cam = FreeCamera::from_camera3d(&camera.camera3d());
         let tuning = Tuning::load();
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
         let mut chunks = ChunkCache::new(seed, sun);
@@ -176,6 +187,9 @@ impl Game {
             cpu_drivers: Vec::new(),
             font,
             gilrs: Gilrs::new().ok(),
+            free_cam,
+            noclip: false,
+            mouse_freed: false,
         }
     }
 
@@ -303,6 +317,22 @@ impl Game {
     }
 
     fn update_race(&mut self, dt: f32) {
+        // A manual escape hatch for screenshotting: works regardless of pause
+        // or noclip state, and overrides both of those until pressed again,
+        // since neither one alone covers every case a screenshot tool needs
+        // the cursor free in.
+        if is_key_pressed(KeyCode::F12) {
+            self.mouse_freed = !self.mouse_freed;
+            if self.mouse_freed {
+                set_cursor_grab(false);
+                show_mouse(true);
+            } else {
+                let grabbed = self.noclip && !self.paused;
+                set_cursor_grab(grabbed);
+                show_mouse(!grabbed);
+            }
+        }
+
         // Drain gilrs's event queue so its per-gamepad state stays current;
         // `ButtonPressed` doubles as the edge-triggered pause toggle below,
         // matching `is_key_pressed`'s just-this-frame semantics.
@@ -317,6 +347,14 @@ impl Game {
 
         if is_key_pressed(KeyCode::Escape) || start_pressed {
             self.paused = !self.paused;
+            // Pausing while noclip has the cursor grabbed for mouse-look would
+            // otherwise trap it in the window - release it so a screenshot
+            // tool (or anything else outside the window) is reachable, and
+            // re-grab on resume.
+            if self.noclip && !self.mouse_freed {
+                set_cursor_grab(!self.paused);
+                show_mouse(self.paused);
+            }
         }
         if self.paused {
             if is_key_pressed(KeyCode::M) {
@@ -340,6 +378,20 @@ impl Game {
         if is_key_pressed(KeyCode::F4) {
             self.field_view.toggle();
         }
+        if is_key_pressed(KeyCode::F3) {
+            self.noclip = !self.noclip;
+            if self.noclip {
+                self.free_cam = FreeCamera::from_camera3d(&self.camera.camera3d());
+            }
+            if !self.mouse_freed {
+                set_cursor_grab(self.noclip);
+                show_mouse(!self.noclip);
+            }
+            self.banner(if self.noclip { "NOCLIP ON" } else { "NOCLIP OFF" }, 1.0);
+        }
+        if self.noclip {
+            self.free_cam.update(dt);
+        }
         if self.field_view.active && is_key_pressed(KeyCode::Tab) {
             self.field_view.cycle_layer();
         }
@@ -354,10 +406,11 @@ impl Game {
         // The countdown holds the controls until the clock starts, so every run
         // on a seed begins from the same standing start.
         let racing = self.countdown <= 0.0;
-        let controls = match (racing, self.demo) {
-            (false, _) => Controls::default(),
-            (true, true) => autopilot(&self.vehicle, &self.course, &self.terrain),
-            (true, false) => read_controls(self.gilrs.as_ref()),
+        let controls = match (racing, self.demo, self.noclip) {
+            (_, _, true) => Controls::default(),
+            (false, _, false) => Controls::default(),
+            (true, true, false) => autopilot(&self.vehicle, &self.course, &self.terrain),
+            (true, false, false) => read_controls(self.gilrs.as_ref()),
         };
         if !racing {
             self.countdown -= dt;
@@ -392,8 +445,15 @@ impl Game {
         }
 
         self.dust.spawn(&self.vehicle, dt);
-        self.chunks
-            .update(&self.terrain, self.camera.position(), self.sun());
+        // Stream terrain around wherever the view actually is: the chase
+        // camera while driving, or the free camera while it is off
+        // sightseeing far from the parked buggy.
+        let stream_centre = if self.noclip {
+            self.free_cam.position
+        } else {
+            self.camera.position()
+        };
+        self.chunks.update(&self.terrain, stream_centre, self.sun());
 
         if let Some((_, remaining)) = &mut self.message {
             *remaining -= dt;
@@ -476,7 +536,11 @@ impl Game {
             return;
         }
 
-        let camera3d = self.camera.camera3d();
+        let camera3d = if self.noclip {
+            self.free_cam.camera3d()
+        } else {
+            self.camera.camera3d()
+        };
         let time = get_time() as f32;
         let sun = self.sun();
         let sky = self.sky();
@@ -510,9 +574,21 @@ impl Game {
 
     fn shadow_pass(&mut self, camera3d: &Camera3D, sun: Vec3) {
         // Aim the shadow volume slightly ahead of the buggy, where the driver is
-        // looking, rather than centring it on the car.
-        let ahead = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
-        let focus = self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0;
+        // looking, rather than centring it on the car. Skipped in noclip: there
+        // the "ahead" vector is the free camera's mouse-look direction, which
+        // can swing hard with a flick of the mouse - dragging the whole 85m
+        // shadow volume sideways along with it, changing which chunks
+        // `meshes_near` counts as casters, and reading as nearby decorations'
+        // shadows jumping or changing shape with every look-around. The free
+        // camera's position alone moves smoothly (WASD), so anchoring to that
+        // with no look-ahead keeps the volume - and the shadows in it - stable
+        // while the view spins.
+        let focus = if self.noclip {
+            camera3d.position
+        } else {
+            let ahead = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
+            self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0
+        };
 
         let buggy = render::buggy_mesh(&self.vehicle);
         let cpu_buggies: Vec<_> = self
@@ -653,7 +729,11 @@ impl Game {
             target: self.course.target().map(|flag| flag.pos),
             buggy: self.vehicle.pos,
             camera: camera3d,
-            camera_label: self.camera.mode.label(),
+            camera_label: if self.noclip {
+                "NOCLIP"
+            } else {
+                self.camera.mode.label()
+            },
             fps: self.fps,
             debug: self.show_debug.then(|| hud::DebugInfo {
                 throttle: self.last_controls.throttle,
