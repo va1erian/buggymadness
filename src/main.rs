@@ -135,6 +135,11 @@ struct Game {
     /// state, so a screenshot tool stays reachable. Overrides both until
     /// pressed again.
     mouse_freed: bool,
+    /// F9 was pressed this frame. Read (and cleared) by the outer loop right
+    /// after [`Game::draw`], since that is the earliest point a capture of
+    /// what was just drawn is possible - capturing from inside `update`,
+    /// before `draw` runs, would grab the previous frame instead.
+    want_screenshot: bool,
 }
 
 /// One CPU-driven buggy: the autopilot aims it at the flag the player is
@@ -190,6 +195,7 @@ impl Game {
             free_cam,
             noclip: false,
             mouse_freed: false,
+            want_screenshot: false,
         }
     }
 
@@ -251,6 +257,13 @@ impl Game {
 
     fn banner(&mut self, text: impl Into<String>, seconds: f32) {
         self.message = Some((text.into(), seconds));
+    }
+
+    /// Takes the F9 screenshot request, if one was made this frame - a
+    /// one-shot read, so the outer loop that owns the actual capture (see
+    /// [`save_screenshot`]) fires at most once per press.
+    fn want_screenshot(&mut self) -> bool {
+        std::mem::take(&mut self.want_screenshot)
     }
 
     /// Direction towards the sun, from the tuning panel's elevation and
@@ -398,6 +411,9 @@ impl Game {
         }
         if self.noclip {
             self.free_cam.update(dt);
+        }
+        if is_key_pressed(KeyCode::F9) {
+            self.want_screenshot = true;
         }
         if self.field_view.active && is_key_pressed(KeyCode::Tab) {
             self.field_view.cycle_layer();
@@ -1082,6 +1098,12 @@ struct Options {
     bench_seconds: f32,
     /// Time pregeneration phases and print them, instead of opening a window.
     pregen_bench: bool,
+    /// Print chunk mesh geometry stats (vertices, indices, largest mesh) for
+    /// the primed radius and exit, instead of opening a window.
+    geom_stats: bool,
+    /// Fly a scripted camera path over the course, timing steady-state frame
+    /// times at each stop and saving a screenshot, then exit.
+    render_bench: bool,
 }
 
 fn parse_args() -> Options {
@@ -1092,6 +1114,8 @@ fn parse_args() -> Options {
         bench: None,
         bench_seconds: 60.0,
         pregen_bench: false,
+        geom_stats: false,
+        render_bench: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1103,6 +1127,8 @@ fn parse_args() -> Options {
             "--inspect" => options.inspect = true,
             "--demo" => options.demo = true,
             "--pregen-bench" => options.pregen_bench = true,
+            "--geom-stats" => options.geom_stats = true,
+            "--render-bench" => options.render_bench = true,
             // Fleet size is optional; 16 matches a typical core count.
             "--bench" => {
                 options.bench = Some(16);
@@ -1243,6 +1269,198 @@ async fn load_display_font() -> Option<Font> {
     None
 }
 
+/// Prints chunk mesh geometry stats over the primed streaming radius, for
+/// weighing scenery changes (trees, in particular) against the batch buffer
+/// (`MAX_BATCH_VERTICES`/`MAX_BATCH_INDICES` above) and the per-mesh `u16`
+/// index ceiling `mesh.rs` documents - both quiet failure modes a triangle
+/// count alone would not surface, since a mesh past either just renders
+/// wrong or drops geometry rather than panicking.
+fn geom_stats(seed: u64) {
+    let terrain = Terrain::new(seed);
+    let sun = gfx::sun_direction(34.0, 63.0);
+    let mut cache = ChunkCache::new(terrain.seed, sun);
+    cache.prime(&terrain, Vec3::ZERO, sun);
+
+    let mut chunk_count = 0usize;
+    let mut total_vertices = 0usize;
+    let mut total_indices = 0usize;
+    let mut max_vertices = 0usize;
+    let mut max_indices = 0usize;
+
+    for mesh in cache.meshes() {
+        chunk_count += 1;
+        total_vertices += mesh.vertices.len();
+        total_indices += mesh.indices.len();
+        max_vertices = max_vertices.max(mesh.vertices.len());
+        max_indices = max_indices.max(mesh.indices.len());
+    }
+
+    println!("geometry stats for seed {seed}, {chunk_count} chunks primed");
+    println!(
+        "  total   {total_vertices:>8} vertices  {total_indices:>8} indices  {:>10} triangles",
+        total_indices / 3
+    );
+    println!(
+        "  average {:>8} vertices  {:>8} indices per chunk",
+        total_vertices / chunk_count.max(1),
+        total_indices / chunk_count.max(1)
+    );
+    println!(
+        "  largest {max_vertices:>8} vertices  {max_indices:>8} indices  \
+         ({:.0}% of the {MAX_BATCH_VERTICES}-vertex batch buffer, \
+         {:.0}% of the 65536-vertex u16 index ceiling)",
+        max_vertices as f32 / MAX_BATCH_VERTICES as f32 * 100.0,
+        max_vertices as f32 / 65536.0 * 100.0
+    );
+}
+
+/// Saves the just-drawn frame to `screenshots/<label>_<millis-since-epoch>.png`,
+/// creating the directory if needed, and returns the path written.
+///
+/// Must be called after [`Game::draw`] but before `next_frame().await` -
+/// `get_screen_data` reads back whatever is currently in the frame buffer,
+/// so any earlier call would still be holding the previous frame, and any
+/// later one (after the swap) risks the buffer macroquad has already started
+/// clearing for the next frame.
+fn save_screenshot(label: &str) -> String {
+    const DIR: &str = "screenshots";
+    let _ = std::fs::create_dir_all(DIR);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = format!("{DIR}/{label}_{millis}.png");
+    get_screen_data().export_png(&path);
+    println!("screenshot saved: {path}");
+    path
+}
+
+/// One stop on [`render_bench`]'s scripted flythrough.
+struct Waypoint {
+    label: &'static str,
+    eye: Vec3,
+    look_at: Vec3,
+}
+
+/// Builds a flythrough over the seed's own course - start line, then each
+/// flag in order - so a render benchmark measures the ground the player
+/// actually drives over rather than an arbitrary empty stretch of grass.
+fn render_bench_waypoints(course: &Course, terrain: &Terrain) -> Vec<Waypoint> {
+    const EYE_HEIGHT: f32 = 2.2;
+
+    let mut points: Vec<(&'static str, Vec2)> =
+        vec![("start", Vec2::new(course.start.x, course.start.z))];
+    // A short label per flag is more useful in the printed report than a
+    // bare index once there are more than a couple.
+    for (index, flag) in course.flags.iter().enumerate() {
+        let label = match index {
+            0 => "flag 1",
+            1 => "flag 2",
+            2 => "flag 3",
+            3 => "flag 4",
+            4 => "flag 5",
+            _ => "flag",
+        };
+        points.push((label, Vec2::new(flag.pos.x, flag.pos.z)));
+        if index >= 4 {
+            break;
+        }
+    }
+
+    let mut waypoints = Vec::with_capacity(points.len());
+    for (i, (label, xz)) in points.iter().enumerate() {
+        let eye = Vec3::new(xz.x, terrain.height(xz.x, xz.y) + EYE_HEIGHT, xz.y);
+        // Look towards the next stop, or hold the previous heading at the
+        // last one rather than defaulting to something arbitrary.
+        let look_at = if let Some((_, next_xz)) = points.get(i + 1) {
+            Vec3::new(next_xz.x, eye.y, next_xz.y)
+        } else if i > 0 {
+            let (_, prev_xz) = points[i - 1];
+            eye + (eye - Vec3::new(prev_xz.x, eye.y, prev_xz.y)).normalize_or(Vec3::X)
+        } else {
+            eye + Vec3::X
+        };
+        waypoints.push(Waypoint {
+            label,
+            eye,
+            look_at,
+        });
+    }
+    waypoints
+}
+
+/// Flies a scripted camera path over the course at a fixed seed, timing
+/// steady-state frame time at each stop and saving a screenshot, then exits.
+///
+/// This is the render-side counterpart to [`bench::run`]: that one drives
+/// the physics headlessly and never opens a window, which is exactly wrong
+/// for a rendering regression - the tree-geometry blowup `--geom-stats`
+/// catches on the CPU side still has to be seen actually drawing to show up
+/// as dropped frames. A fixed seed and a fixed camera path are what make two
+/// runs of this comparable at all; see `TREE_CHANCE`'s doc comment in
+/// `chunks.rs` for the change this tool was built to weigh.
+async fn render_bench(seed: u64) {
+    gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
+    let font = load_display_font().await;
+    let mut game = Game::new(seed, font);
+    game.start_race(seed);
+    game.noclip = true;
+
+    let waypoints = render_bench_waypoints(&game.course, &game.terrain);
+    println!("render-bench: seed {seed}, {} waypoints", waypoints.len());
+
+    /// Frames flown through and discarded before timing starts, so chunk
+    /// streaming and shadow-map warmup at a freshly-primed waypoint do not
+    /// read as part of its steady-state cost.
+    const SETTLE_FRAMES: usize = 20;
+    /// Frames actually timed and averaged, once settled.
+    const SAMPLE_FRAMES: usize = 60;
+
+    let mut overall_frame_times: Vec<f32> = Vec::new();
+
+    for waypoint in &waypoints {
+        game.free_cam.position = waypoint.eye;
+        game.free_cam.look_towards(waypoint.look_at);
+        game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
+
+        let mut frame_times = Vec::with_capacity(SAMPLE_FRAMES);
+        for frame in 0..(SETTLE_FRAMES + SAMPLE_FRAMES) {
+            let dt = get_frame_time().min(MAX_FRAME_TIME);
+            game.update(dt);
+            game.draw();
+            if frame == SETTLE_FRAMES + SAMPLE_FRAMES - 1 {
+                save_screenshot(&format!("bench_{}", waypoint.label.replace(' ', "_")));
+            }
+            next_frame().await;
+            if frame >= SETTLE_FRAMES {
+                frame_times.push(get_frame_time());
+            }
+        }
+
+        let avg = frame_times.iter().sum::<f32>() / frame_times.len() as f32;
+        let max = frame_times.iter().cloned().fold(0.0f32, f32::max);
+        println!(
+            "  {:<8} avg {:>6.2} ms ({:>5.1} fps)  worst {:>6.2} ms ({:>5.1} fps)",
+            waypoint.label,
+            avg * 1000.0,
+            1.0 / avg,
+            max * 1000.0,
+            1.0 / max
+        );
+        overall_frame_times.extend(frame_times);
+    }
+
+    let avg = overall_frame_times.iter().sum::<f32>() / overall_frame_times.len().max(1) as f32;
+    let worst = overall_frame_times.iter().cloned().fold(0.0f32, f32::max);
+    println!(
+        "overall  avg {:.2} ms ({:.1} fps)  worst {:.2} ms ({:.1} fps)",
+        avg * 1000.0,
+        1.0 / avg,
+        worst * 1000.0,
+        1.0 / worst
+    );
+}
+
 fn window_conf() -> Conf {
     Conf {
         window_title: "Buggy Madness".to_owned(),
@@ -1270,6 +1488,16 @@ async fn main() {
         return;
     }
 
+    if options.geom_stats {
+        geom_stats(seed);
+        return;
+    }
+
+    if options.render_bench {
+        render_bench(seed).await;
+        return;
+    }
+
     if let Some(count) = options.bench {
         // A benchmark whose seeds move is not a benchmark, so this ignores the
         // random default and starts from a fixed point unless a seed was asked
@@ -1294,6 +1522,9 @@ async fn main() {
         let dt = get_frame_time().min(MAX_FRAME_TIME);
         game.update(dt);
         game.draw();
+        if game.want_screenshot() {
+            save_screenshot("manual");
+        }
         next_frame().await;
     }
 }

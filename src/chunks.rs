@@ -384,14 +384,14 @@ const TREE_SPECIES: [Option<TreeSpecies>; 6] = [
         children: (3, 4),
         lobes: 3,
     }),
-    // Boreal: tall, dense conifers - the deepest canopy on the table.
+    // Boreal: tall, dense-reading conifers.
     Some(TreeSpecies {
         trunk_color: Vec3::new(0.24, 0.17, 0.13),
         canopy_color: Vec3::new(0.10, 0.22, 0.14),
         height: (7.0, 11.0),
-        branch_depth: 2,
-        children: (2, 3),
-        lobes: 3,
+        branch_depth: 1,
+        children: (3, 4),
+        lobes: 2,
     }),
     None, // dune
     // Wetland: shorter, mossy, broad low canopy.
@@ -399,7 +399,7 @@ const TREE_SPECIES: [Option<TreeSpecies>; 6] = [
         trunk_color: Vec3::new(0.26, 0.22, 0.15),
         canopy_color: Vec3::new(0.20, 0.32, 0.18),
         height: (4.0, 6.5),
-        branch_depth: 2,
+        branch_depth: 1,
         children: (2, 3),
         lobes: 2,
     }),
@@ -407,7 +407,12 @@ const TREE_SPECIES: [Option<TreeSpecies>; 6] = [
 
 /// Fraction of non-rocky, tree-capable greenery rolls that become a tree
 /// rather than a shrub.
-const TREE_CHANCE: f32 = 0.4;
+///
+/// Tuned down from an initial `0.4` after `--geom-stats` showed the densest
+/// chunks running 5x heavier than anything the game drew before trees - see
+/// [`MeshBuilder::limb`] and `TreeSpecies::branch_depth`'s doc comment above
+/// for the other half of that fix.
+const TREE_CHANCE: f32 = 0.22;
 
 /// The dominant archetype's index at a world position - see
 /// `biomes::generate` for how [`crate::world::WorldField::biome`] is filled.
@@ -464,14 +469,10 @@ fn branch(builder: &mut MeshBuilder, rng: &mut Rng, limb: Limb, species: &TreeSp
     } = limb;
     let dir = dir.normalize_or(Vec3::Y);
     let tip = origin + dir * length;
-    let rot = Quat::from_rotation_arc(Vec3::X, dir);
-    builder.cylinder(
-        origin + dir * length * 0.5,
-        rot,
-        radius,
-        length * 0.5,
-        species.trunk_color,
-    );
+    // Tapered towards the tip even within one segment - what a child limb's
+    // own radius will be, half again - so the trunk visibly narrows into its
+    // branches rather than reading as a stack of equal-width tubes.
+    builder.limb(origin, tip, radius, radius * 0.5, species.trunk_color);
 
     if depth == 0 {
         for lobe in 0..species.lobes {

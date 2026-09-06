@@ -192,6 +192,51 @@ impl MeshBuilder {
             self.triangle(hub_right, outer_right_0, outer_right_1, base * 1.15, 1.0);
         }
     }
+
+    /// Adds a tapered, uncapped limb from `from` to `to` - a cheaper cousin of
+    /// [`Self::cylinder`] for geometry that is scattered by the hundreds
+    /// rather than drawn once per wheel.
+    ///
+    /// Two savings over `cylinder`, both wrong to pay for something a limb
+    /// never shows: it has no end caps, since a limb's near end always sits
+    /// inside its parent and its far end either forks into more limbs or
+    /// disappears into a foliage cluster, so neither cut face is ever
+    /// visible; and it takes independent radii for each end rather than
+    /// `cylinder`'s constant one, since a tapered profile is what makes a
+    /// branch read as a branch rather than a scaled-down wheel.
+    pub fn limb(&mut self, from: Vec3, to: Vec3, radius_from: f32, radius_to: f32, base: Vec3) {
+        const SIDES: usize = 6;
+
+        let axis = (to - from).normalize_or(Vec3::Y);
+        // Any vector not parallel to `axis` gives a stable perpendicular
+        // basis via two cross products - the classic "arbitrary up" trick,
+        // with a fallback axis for the one direction (straight up) where
+        // `Vec3::Y` itself is that parallel vector.
+        let up = if axis.dot(Vec3::Y).abs() > 0.99 {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let side = axis.cross(up).normalize_or(Vec3::X);
+        let forward = side.cross(axis);
+
+        let ring = |centre: Vec3, radius: f32, i: usize| {
+            let angle = i as f32 / SIDES as f32 * std::f32::consts::TAU;
+            centre + (side * angle.cos() + forward * angle.sin()) * radius
+        };
+
+        for i in 0..SIDES {
+            let next = (i + 1) % SIDES;
+            self.quad(
+                ring(from, radius_from, i),
+                ring(to, radius_to, i),
+                ring(to, radius_to, next),
+                ring(from, radius_from, next),
+                base,
+                1.0,
+            );
+        }
+    }
 }
 
 #[cfg(test)]

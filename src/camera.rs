@@ -186,6 +186,15 @@ impl FreeCamera {
         }
     }
 
+    /// Points the camera at `target` outright, bypassing mouse look - for
+    /// scripted camera moves (a render benchmark's flythrough) rather than
+    /// the player's own WASD/mouse control.
+    pub fn look_towards(&mut self, target: Vec3) {
+        let looking = (target - self.position).normalize_or(Vec3::NEG_Z);
+        self.yaw = looking.z.atan2(looking.x);
+        self.pitch = looking.y.clamp(-1.0, 1.0).asin();
+    }
+
     pub fn forward(&self) -> Vec3 {
         Vec3::new(
             self.yaw.cos() * self.pitch.cos(),
