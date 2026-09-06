@@ -236,9 +236,13 @@ tuning! {
         /// Distance the haze starts creeping in, in metres.
         fog_near = 140.0, 40.0, 400.0, "fog near m";
         /// Distance the world is fully hidden by, in metres. Kept inside the
-        /// loaded chunk radius so a chunk streaming in at the edge of the world
-        /// is already invisible rather than popping into view mid-frame.
-        fog_far = 300.0, 120.0, 650.0, "fog far m";
+        /// far ring's loaded radius by `config::clamp_fog_range` so a tile
+        /// streaming in at the edge of the world is already invisible rather
+        /// than popping into view mid-frame. The slider's own range now
+        /// reaches past LOD0 into the far ring's territory (`#62`); its
+        /// *default* stays conservative for now - retuning it to actually
+        /// show off the extra distance is `#64`'s job.
+        fog_far = 300.0, 120.0, 2_500.0, "fog far m";
     }
 }
 

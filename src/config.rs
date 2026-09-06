@@ -24,17 +24,37 @@ pub const CHUNK_CELLS: usize = 40;
 /// How many chunks are kept loaded in every direction around the camera.
 pub const CHUNK_RADIUS: i32 = 5;
 
+/// Edge length of one far-ring (LOD1) terrain tile, in metres - see
+/// `chunks::ChunkSpec::LOD1`. Ten times `CHUNK_SIZE`'s own cell size (16 m
+/// vs. 1.6 m) is the right kind of coarse for ground that is never closer
+/// than one `CHUNK_RADIUS` ring away and mostly read at a glance, not driven
+/// on.
+pub const FAR_TILE_SIZE: f32 = 512.0;
+/// Cells per far-ring tile edge. Chosen, with `FAR_TILE_SIZE`, so one far
+/// cell is exactly 16 m - coarse relative to LOD0's 1.6 m, but still fine
+/// enough that a hillside silhouette reads as a hill and not a facet.
+pub const FAR_TILE_CELLS: usize = 32;
+/// How many far-ring tiles are kept loaded in every direction. `FAR_RADIUS *
+/// FAR_TILE_SIZE` = ~3 km, the "ultra long distance visibility" the far ring
+/// exists for - see `chunks::ChunkSpec::LOD1`.
+pub const FAR_RADIUS: i32 = 6;
+
 /// Clamps a fog window so it can never reach past the streaming radius.
 ///
 /// `fog_far` and `fog_near` are tuning-panel sliders, and their ranges were
-/// picked independently of `CHUNK_RADIUS`: the far slider alone reaches 650 m,
-/// while the world is only ever built out to `CHUNK_RADIUS * CHUNK_SIZE` =
-/// 320 m. Past that there is no ground to fade - just the raw edge of nothing,
-/// or a chunk arriving at the edge of the world with no haze left to hide it
-/// in. One ring short of the loaded radius, since the outermost ring can still
-/// be mid-build when the buggy is moving.
+/// picked independently of the streaming radius. Past the loaded edge there
+/// is no ground to fade - just the raw edge of nothing, or a tile arriving at
+/// the edge of the world with no haze left to hide it in. One ring short of
+/// the loaded radius, since the outermost ring can still be mid-build when
+/// the buggy is moving.
+///
+/// Bounded by the far ring's reach now, not LOD0's - the far ring is the one
+/// that actually decides how much world exists to see at all. Tuning the
+/// *default* fog distance to make good use of that headroom (today's
+/// panel default is still tuned for the old, much shorter LOD0-only view)
+/// is `#64`'s job, not this clamp's.
 pub fn clamp_fog_range(near: f32, far: f32) -> Vec2 {
-    let max_far = (CHUNK_RADIUS - 1) as f32 * CHUNK_SIZE;
+    let max_far = (FAR_RADIUS - 1) as f32 * FAR_TILE_SIZE;
     let far = far.min(max_far);
     let near = near.min(far);
     Vec2::new(near, far)
@@ -117,9 +137,11 @@ mod tests {
 
     #[test]
     fn fog_never_reaches_past_the_streaming_edge() {
-        // The tuning panel's actual maximum for fog_far.
-        let clamped = clamp_fog_range(140.0, 650.0);
-        let max_far = (CHUNK_RADIUS - 1) as f32 * CHUNK_SIZE;
+        // Comfortably past the tuning panel's actual maximum for fog_far -
+        // this pins the clamp itself down independent of wherever that
+        // panel maximum is set today.
+        let clamped = clamp_fog_range(140.0, 50_000.0);
+        let max_far = (FAR_RADIUS - 1) as f32 * FAR_TILE_SIZE;
         assert!(
             clamped.y <= max_far,
             "fog_far {} exceeds the streaming edge at {}",
@@ -130,8 +152,8 @@ mod tests {
 
     #[test]
     fn an_unclamped_fog_window_is_left_alone() {
-        // Well inside the streaming radius (256 m, at CHUNK_RADIUS 5): nothing
-        // here should move.
+        // Well inside the far ring's streaming radius: nothing here should
+        // move.
         let clamped = clamp_fog_range(140.0, 200.0);
         assert_eq!(clamped, Vec2::new(140.0, 200.0));
     }

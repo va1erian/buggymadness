@@ -26,7 +26,9 @@ use macroquad::color::Color;
 use macroquad::math::{Quat, Vec3};
 use macroquad::models::{Mesh, Vertex};
 
-use crate::config::{CHUNK_CELLS, CHUNK_RADIUS, CHUNK_SIZE, WATER_LEVEL};
+use crate::config::{
+    CHUNK_CELLS, CHUNK_RADIUS, CHUNK_SIZE, FAR_RADIUS, FAR_TILE_CELLS, FAR_TILE_SIZE, WATER_LEVEL,
+};
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::terrain::Terrain;
@@ -66,6 +68,21 @@ pub(crate) struct ChunkSpec {
     /// How many tiles out from the streaming centre this level reaches, in
     /// tile units (so a radius of 5 covers an 11x11 tile square).
     pub radius: i32,
+    /// Half-extent, in world metres from the streaming centre, of a square
+    /// region this level skips entirely - never built, never kept. `0.0` for
+    /// a level with nothing finer layered inside it (LOD0). A coarser ring
+    /// sets this to (approximately) the finer level's own coverage, so the
+    /// two never draw overlapping ground: without it, every tile the coarse
+    /// ring builds under the near ring would be pure waste - built,
+    /// streamed, and drawn for geometry the finer tiles already cover and
+    /// depth-occlude - and worse, on ground curved enough that the two
+    /// levels' independently-interpolated surfaces disagree between their
+    /// vertices, the coarse tile can win the depth test in patches and flash
+    /// through the near, correct ground. Approximate on purpose: exact,
+    /// gap-free stitching between the two grids is `#63`'s job (geomorphing
+    /// the seam), not this filter's - this just needs to firmly favour a
+    /// sliver of overlap over any gap.
+    pub inner_exclude: f32,
 }
 
 impl ChunkSpec {
@@ -77,7 +94,40 @@ impl ChunkSpec {
         lightmap_step: LIGHTMAP_STEP,
         scenery: true,
         radius: CHUNK_RADIUS,
+        inner_exclude: 0.0,
     };
+
+    /// The far ring: coarse, terrain-only tiles reaching well past LOD0's own
+    /// streaming radius, for "ultra long distance visibility" - the ground
+    /// is visible for kilometres, just not tessellated finely or scattered
+    /// with scenery once LOD0 would rather keep that budget for what is
+    /// actually close enough to drive on.
+    pub(crate) const LOD1: ChunkSpec = ChunkSpec {
+        tile_size: FAR_TILE_SIZE,
+        cells: FAR_TILE_CELLS,
+        // A coarser lattice than LOD0's: shadows and sky occlusion at this
+        // distance are read as a silhouette, not inspected up close.
+        lightmap_step: 8,
+        scenery: false,
+        radius: FAR_RADIUS,
+        inner_exclude: CHUNK_RADIUS as f32 * CHUNK_SIZE,
+    };
+
+    /// Whether the tile `id` sits entirely within this spec's
+    /// [`ChunkSpec::inner_exclude`] square around `centre` - see that
+    /// field's doc comment.
+    fn excludes(&self, centre: Vec3, (tx, tz): ChunkId) -> bool {
+        if self.inner_exclude <= 0.0 {
+            return false;
+        }
+        let min_x = tx as f32 * self.tile_size;
+        let min_z = tz as f32 * self.tile_size;
+        let (max_x, max_z) = (min_x + self.tile_size, min_z + self.tile_size);
+        min_x >= centre.x - self.inner_exclude
+            && max_x <= centre.x + self.inner_exclude
+            && min_z >= centre.z - self.inner_exclude
+            && max_z <= centre.z + self.inner_exclude
+    }
 }
 
 pub struct ChunkCache {
@@ -139,18 +189,24 @@ impl ChunkCache {
                 .sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
         }
 
-        self.chunks
-            .retain(|&(x, z), _| (x - cx).abs() <= radius && (z - cz).abs() <= radius);
+        self.chunks.retain(|&(x, z), _| {
+            (x - cx).abs() <= radius
+                && (z - cz).abs() <= radius
+                && !self.spec.excludes(centre, (x, z))
+        });
         // A chunk that just fell out of range has nothing left to relight.
         let chunks = &self.chunks;
         self.relight_queue.retain(|id| chunks.contains_key(id));
 
         // Build nearest-first so the ground under the buggy is never missing.
+        // Anything the exclusion square already covers (see
+        // ChunkSpec::inner_exclude) is skipped outright: a finer level is
+        // going to draw over it anyway.
         let mut wanted: Vec<ChunkId> = Vec::new();
         for dz in -radius..=radius {
             for dx in -radius..=radius {
                 let id = (cx + dx, cz + dz);
-                if !self.chunks.contains_key(&id) {
+                if !self.chunks.contains_key(&id) && !self.spec.excludes(centre, id) {
                     wanted.push(id);
                 }
             }
@@ -979,5 +1035,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// LOD1's own vertex format and index safety are already covered by the
+    /// mesher being fully parameterized over `ChunkSpec` - the same
+    /// `build_chunk` path LOD0's test above exercises - but LOD1's *far
+    /// larger* tile (`FAR_TILE_SIZE`, 8x LOD0's) is worth its own u16 check
+    /// since a coarser cell count does not automatically mean a smaller
+    /// mesh once scenery is added back in later; today it has none, but this
+    /// pins down the terrain grid alone regardless.
+    #[test]
+    fn a_far_ring_tile_never_overflows_its_u16_index_space() {
+        let terrain = Terrain::new(11);
+        for dz in -2..=2 {
+            for dx in -2..=2 {
+                let mesh = build_chunk(
+                    &terrain,
+                    ChunkSpec::LOD1,
+                    (dx, dz),
+                    sun_direction(30.0, 60.0),
+                );
+                assert!(
+                    mesh.vertices.len() <= u16::MAX as usize + 1,
+                    "far tile ({dx}, {dz}) built {} vertices, past the u16 index ceiling",
+                    mesh.vertices.len()
+                );
+            }
+        }
+    }
+
+    /// `ChunkSpec::LOD1` has `scenery: false` specifically so the far ring
+    /// never scatters boulders, shrubs or trees - see that field's doc
+    /// comment. A far tile's mesh should be exactly its terrain grid, with no
+    /// extra vertices appended past `(cells + 1)^2`.
+    #[test]
+    fn a_far_ring_tile_carries_no_scenery() {
+        let terrain = Terrain::new(11);
+        let stride = ChunkSpec::LOD1.cells + 1;
+        for radius in 0..4 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let mesh = build_chunk(
+                        &terrain,
+                        ChunkSpec::LOD1,
+                        (dx, dz),
+                        sun_direction(30.0, 60.0),
+                    );
+                    assert_eq!(
+                        mesh.vertices.len(),
+                        stride * stride,
+                        "far tile ({dx}, {dz}) carried scenery past its terrain grid"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A tile the far ring's own exclusion square (see
+    /// `ChunkSpec::inner_exclude`) fully contains must never be built or
+    /// kept - that ground is LOD0's job, and drawing both would waste a
+    /// build for nothing the near ring does not already cover.
+    #[test]
+    fn the_far_ring_never_builds_inside_its_exclusion_square() {
+        let terrain = Terrain::new(11);
+        let sun = sun_direction(34.0, 60.0);
+        let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
+        far.prime(&terrain, Vec3::ZERO, sun);
+
+        for &(tx, tz) in far.chunks.keys() {
+            assert!(
+                !ChunkSpec::LOD1.excludes(Vec3::ZERO, (tx, tz)),
+                "far ring kept tile ({tx}, {tz}), which its own exclusion square should have skipped"
+            );
+        }
+        assert!(!far.chunks.is_empty(), "far ring built nothing at all");
+    }
+
+    /// The far ring's exclusion square must never be wider than LOD0's own
+    /// guaranteed minimum reach from the streaming centre - see
+    /// `ChunkSpec::LOD1`'s `inner_exclude` value and the reasoning in its
+    /// doc comment. If this ever regresses (someone widens
+    /// `ChunkSpec::LOD1.inner_exclude` without checking), a gap opens
+    /// between the two rings that no test rendering the actual meshes would
+    /// catch nearly as cheaply as this arithmetic does.
+    #[test]
+    fn the_far_rings_exclusion_never_exceeds_lod0s_guaranteed_minimum_reach() {
+        let lod0_minimum_reach = CHUNK_RADIUS as f32 * CHUNK_SIZE;
+        assert!(
+            ChunkSpec::LOD1.inner_exclude <= lod0_minimum_reach,
+            "far ring's inner_exclude ({}) exceeds LOD0's guaranteed minimum reach ({}) - \
+             a gap between the two rings is now possible",
+            ChunkSpec::LOD1.inner_exclude,
+            lod0_minimum_reach
+        );
     }
 }

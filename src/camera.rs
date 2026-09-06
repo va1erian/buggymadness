@@ -10,8 +10,18 @@ use macroquad::camera::{Camera, Camera3D};
 use macroquad::input::{is_key_down, mouse_delta_position, KeyCode};
 use macroquad::math::{Vec3, Vec4Swizzles};
 
+use crate::config::{FAR_RADIUS, FAR_TILE_SIZE};
 use crate::terrain::Terrain;
 use crate::vehicle::Vehicle;
+
+/// Far clip plane for every camera in the game.
+///
+/// One ring past the far terrain ring's own loaded radius (see
+/// `chunks::ChunkSpec::LOD1`), so nothing the far ring can actually have
+/// built gets clipped before fog would have hidden it anyway - clipping
+/// ahead of the fog reads as a hole in the world, clipping well past it just
+/// wastes depth precision on nothing.
+const FAR_CLIP: f32 = (FAR_RADIUS + 1) as f32 * FAR_TILE_SIZE;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum CameraMode {
@@ -110,11 +120,8 @@ impl ChaseCamera {
             target: self.look_at,
             up: Vec3::Y,
             fovy: self.fov,
-            // A tight depth range: the sky dome sits close and the fog hides
-            // anything past the far plane, so there is no need to spend depth
-            // precision on distance.
             z_near: 0.25,
-            z_far: 1400.0,
+            z_far: FAR_CLIP,
             ..Default::default()
         }
     }
@@ -248,7 +255,7 @@ impl FreeCamera {
             up: Vec3::Y,
             fovy: BASE_FOV,
             z_near: 0.1,
-            z_far: 1400.0,
+            z_far: FAR_CLIP,
             ..Default::default()
         }
     }

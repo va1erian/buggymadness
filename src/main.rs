@@ -38,7 +38,7 @@ use macroquad::window::gl_set_drawcall_buffer_capacity;
 use gilrs::{Axis, Button, Gilrs};
 
 use camera::{ChaseCamera, FreeCamera};
-use chunks::ChunkCache;
+use chunks::{ChunkCache, ChunkSpec};
 use config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
 use course::{Course, Progress};
 use debugview::FieldView;
@@ -77,6 +77,11 @@ struct Game {
     vehicle: Vehicle,
     camera: ChaseCamera,
     chunks: ChunkCache,
+    /// The coarse, terrain-only far ring - see `chunks::ChunkSpec::LOD1`.
+    /// Streamed and primed right alongside `chunks`, but never carries
+    /// scenery and reaches much further out, for long-distance visibility
+    /// past LOD0's own streaming edge.
+    chunks_far: ChunkCache,
     dust: Dust,
     records: Records,
     renderer: gfx::Renderer,
@@ -161,6 +166,8 @@ impl Game {
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
         let mut chunks = ChunkCache::new(seed, sun);
         chunks.prime(&terrain, vehicle.pos, sun);
+        let mut chunks_far = ChunkCache::with_spec(seed, sun, ChunkSpec::LOD1);
+        chunks_far.prime(&terrain, vehicle.pos, sun);
 
         Self {
             screen: Screen::Title,
@@ -170,6 +177,7 @@ impl Game {
             vehicle,
             camera,
             chunks,
+            chunks_far,
             dust: Dust::new(),
             records: Records::load(),
             renderer: gfx::Renderer::new(),
@@ -207,6 +215,8 @@ impl Game {
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
         self.chunks
+            .prime(&self.terrain, self.vehicle.pos, self.sun());
+        self.chunks_far
             .prime(&self.terrain, self.vehicle.pos, self.sun());
         self.dust.clear();
         self.cpu_drivers.clear();
@@ -477,6 +487,8 @@ impl Game {
             self.camera.position()
         };
         self.chunks.update(&self.terrain, stream_centre, self.sun());
+        self.chunks_far
+            .update(&self.terrain, stream_centre, self.sun());
 
         if let Some((_, remaining)) = &mut self.message {
             *remaining -= dt;
@@ -677,9 +689,18 @@ impl Game {
 
         self.renderer.draw_sky(eye, sun, sky);
 
-        // Solid geometry, filling the depth buffer.
-        self.renderer
-            .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
+        // Solid geometry, filling the depth buffer. The far ring is drawn
+        // first: its tiles never overlap the near ring's (see
+        // ChunkSpec::inner_exclude), so draw order between the two does not
+        // affect correctness, but drawing the coarser, more distant geometry
+        // first is the natural front-to-back order for early depth
+        // rejection once anything nearer covers it - not that either ring
+        // does today, but it costs nothing to have it already the right way
+        // round for when #63's geomorph band starts drawing both rings over
+        // the same ground on purpose.
+        for mesh in self.chunks_far.meshes() {
+            draw_mesh(mesh);
+        }
         for mesh in self.chunks.meshes() {
             draw_mesh(mesh);
         }
