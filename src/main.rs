@@ -521,6 +521,12 @@ impl Game {
         self.chunks_far.set_spec(self.far_spec());
         self.chunks_far
             .update(&self.terrain, stream_centre, self.sun());
+        chunks::geomorph_seam(
+            &mut self.chunks,
+            &self.chunks_far,
+            &self.terrain,
+            stream_centre,
+        );
 
         if let Some((_, remaining)) = &mut self.message {
             *remaining -= dt;
