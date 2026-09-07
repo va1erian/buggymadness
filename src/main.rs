@@ -698,6 +698,8 @@ impl Game {
         // does today, but it costs nothing to have it already the right way
         // round for when #63's geomorph band starts drawing both rings over
         // the same ground on purpose.
+        self.renderer
+            .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         for mesh in self.chunks_far.meshes() {
             draw_mesh(mesh);
         }
