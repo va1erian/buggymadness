@@ -17,6 +17,21 @@ use macroquad::math::{Vec2, Vec3};
 /// Height of the water plane. Anything below this is a lake.
 pub const WATER_LEVEL: f32 = -18.0;
 
+/// Body colour of shallow and deep water, shared between the animated water
+/// mesh ([`crate::gfx::draw_water`]) and the flat colour
+/// [`crate::terrain::Terrain::surface_color`] tints submerged ground with
+/// past that mesh's fixed reach - one palette so the two hand off without a
+/// visible seam where the near LOD ends.
+pub const SHALLOW_WATER: Vec3 = Vec3::new(0.16, 0.42, 0.44);
+pub const DEEP_WATER: Vec3 = Vec3::new(0.03, 0.11, 0.20);
+/// Depth, in metres, at which submerged colour reaches [`DEEP_WATER`] and
+/// stops darkening further.
+///
+/// Matches the near water shader's own `(v_world.y - v_seabed) / 9.0`
+/// falloff, so the terrain-baked far LOD reads as the same water at the
+/// same depth.
+pub const WATER_DEEP_DEPTH: f32 = 9.0;
+
 /// Edge length of one terrain mesh chunk, in metres.
 pub const CHUNK_SIZE: f32 = 64.0;
 /// Vertices per chunk edge minus one, i.e. quads across a chunk.

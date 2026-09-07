@@ -28,7 +28,7 @@
 
 use macroquad::math::{Vec2, Vec3};
 
-use crate::config::WATER_LEVEL;
+use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_DEEP_DEPTH, WATER_LEVEL};
 use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
 use crate::world::{biomes, edge_fade, WorldField};
 
@@ -395,7 +395,33 @@ impl Terrain {
 
         // Beach band just above the waterline.
         let shore = 1.0 - ((height - WATER_LEVEL) / 2.5).clamp(0.0, 1.0);
-        base.lerp(SAND, shore * (1.0 - rockiness))
+        base = base.lerp(SAND, shore * (1.0 - rockiness));
+
+        // Below the waterline, hand off to a water colour - this is the far
+        // LOD for water: the animated grid `gfx::draw_water` only reaches its
+        // own fixed extent around the camera, so without this every lake and
+        // river bed beyond that would show its bare, sand- or rock-coloured
+        // ground instead of reading as water at all. Baked once per vertex
+        // like the rest of this function, so it costs nothing at render time
+        // and is correct at any distance the terrain LOD rings themselves
+        // reach - it needs no LOD tier of its own.
+        //
+        // Ramps in over the first 1.5 m of depth rather than cutting hard at
+        // `WATER_LEVEL`, so the sand-to-water handoff reads as a wet edge
+        // like the near mesh's own alpha fade does, and uses the same
+        // shallow/deep palette and depth falloff the near mesh shades with
+        // (see `shaders::water_fragment`'s `depth_below`), so the two never
+        // show a seam where one gives way to the other.
+        if height < WATER_LEVEL {
+            let depth = WATER_LEVEL - height;
+            let submerged = (depth / 1.5).clamp(0.0, 1.0);
+            let deepness = (depth / WATER_DEEP_DEPTH).clamp(0.0, 1.0);
+            let mut water = SHALLOW_WATER.lerp(DEEP_WATER, deepness);
+            water += SHALLOW_WATER * (1.0 - deepness).powi(3) * 0.30;
+            base = base.lerp(water, submerged);
+        }
+
+        base
     }
 
     /// The biome archetype colour and climate moisture at a world position,
@@ -886,6 +912,45 @@ mod tests {
         assert_eq!(
             far_past_the_grid, zeroed,
             "a point off the biome grid and a zeroed-out cell should both fall back identically"
+        );
+    }
+
+    #[test]
+    fn deep_lake_bed_reads_as_water_not_bare_ground() {
+        // Far past the animated water mesh's fixed extent (see
+        // `gfx::WATER_EXTENT`), a lake bed has nothing else drawn over it -
+        // `surface_color` alone has to make it read as water.
+        const SAND: Vec3 = Vec3::new(0.66, 0.60, 0.42);
+        let terrain = Terrain::new(2024);
+        let deep = terrain.surface_color(0.0, 0.0, WATER_LEVEL - 40.0, 0.0, 0.0);
+        assert!(
+            (deep - DEEP_WATER).length() < (deep - SAND).length(),
+            "a deep lake bed at {deep:?} read closer to dry sand than to deep water"
+        );
+    }
+
+    #[test]
+    fn underwater_colour_darkens_with_depth() {
+        let terrain = Terrain::new(2024);
+        let shallow = terrain.surface_color(0.0, 0.0, WATER_LEVEL - 0.2, 0.0, 0.0);
+        let deep = terrain.surface_color(0.0, 0.0, WATER_LEVEL - 40.0, 0.0, 0.0);
+        assert!(
+            deep.x + deep.y + deep.z < shallow.x + shallow.y + shallow.z,
+            "deep water {deep:?} was not darker than shallow water {shallow:?}"
+        );
+    }
+
+    #[test]
+    fn the_waterline_itself_is_not_a_hard_colour_cut() {
+        // A fragment just above `WATER_LEVEL` (still dry ground) and one just
+        // below it (freshly submerged) should be close in colour - the wet
+        // edge is meant to ramp in over ~1.5 m of depth, not snap.
+        let terrain = Terrain::new(2024);
+        let just_above = terrain.surface_color(0.0, 0.0, WATER_LEVEL + 0.05, 0.0, 0.0);
+        let just_below = terrain.surface_color(0.0, 0.0, WATER_LEVEL - 0.05, 0.0, 0.0);
+        assert!(
+            (just_above - just_below).length() < 0.05,
+            "colour jumped from {just_above:?} to {just_below:?} right at the waterline"
         );
     }
 

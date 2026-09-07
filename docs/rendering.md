@@ -113,6 +113,19 @@ that matters:
   original setup is a refraction target - there is no second copy of the scene
   to sample - so the view into the water stays analytic. The reflection and its
   glint follow the tunable sun like everything else.
+
+  This mesh is itself only the *near* LOD: it is a fixed-size grid that
+  follows the camera (`gfx::WATER_EXTENT`, 620 m across), so a distant lake's
+  far shore runs off the edge of it long before fog would hide it. Rather
+  than a second water mesh, the far LOD piggybacks on the terrain LOD rings
+  that already reach every distance: `Terrain::surface_color` tints any
+  vertex below `WATER_LEVEL` towards the same shallow/deep palette the near
+  mesh shades with, ramping in over the first 1.5 m of depth so the handoff
+  from dry shore reads as a wet edge rather than a colour cut. It is baked
+  into the chunk's vertex colours alongside the rest of `surface_color`, so
+  it costs nothing extra at render time and needs no LOD tier of its own -
+  a lake reads as water at any distance the terrain itself streams to,
+  animated up close and a flat, correctly-coloured bed everywhere past that.
 - **Post** - the scene renders 1.5x oversampled with 4x MSAA, then goes through
   a bright pass, a separable Gaussian bloom, ACES tone mapping, saturation
   recovery, a speed-driven radial blur and a vignette.

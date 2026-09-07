@@ -14,7 +14,7 @@ use macroquad::camera::{Camera, Camera3D, Projection};
 use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
-use crate::config::WATER_LEVEL;
+use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_LEVEL};
 use crate::terrain::Terrain;
 
 /// Resolution of the shadow map, in texels per side. Fixed - unlike the
@@ -146,9 +146,6 @@ const SKY_AMBIENT_LOW: Vec3 = Vec3::new(0.30, 0.24, 0.30);
 const GROUND_AMBIENT_LOW: Vec3 = Vec3::new(0.17, 0.11, 0.09);
 const ZENITH_LOW: Vec3 = Vec3::new(0.20, 0.20, 0.40);
 const HAZE_LOW: Vec3 = Vec3::new(0.95, 0.58, 0.40);
-
-pub const SHALLOW_WATER: Vec3 = Vec3::new(0.16, 0.42, 0.44);
-pub const DEEP_WATER: Vec3 = Vec3::new(0.03, 0.11, 0.20);
 
 /// Sky, ambient and sun colours for one frame, derived from the sun's
 /// elevation so a low sun reddens the whole scene rather than just itself.
