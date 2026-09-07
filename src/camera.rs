@@ -10,18 +10,8 @@ use macroquad::camera::{Camera, Camera3D};
 use macroquad::input::{is_key_down, mouse_delta_position, KeyCode};
 use macroquad::math::{Vec3, Vec4Swizzles};
 
-use crate::config::{FAR_RADIUS, FAR_TILE_SIZE};
 use crate::terrain::Terrain;
 use crate::vehicle::Vehicle;
-
-/// Far clip plane for every camera in the game.
-///
-/// One ring past the far terrain ring's own loaded radius (see
-/// `chunks::ChunkSpec::LOD1`), so nothing the far ring can actually have
-/// built gets clipped before fog would have hidden it anyway - clipping
-/// ahead of the fog reads as a hole in the world, clipping well past it just
-/// wastes depth precision on nothing.
-const FAR_CLIP: f32 = (FAR_RADIUS + 1) as f32 * FAR_TILE_SIZE;
 
 /// Near clip plane shared by every camera.
 ///
@@ -30,14 +20,18 @@ const FAR_CLIP: f32 = (FAR_RADIUS + 1) as f32 * FAR_TILE_SIZE;
 /// more by the *ratio* `z_far / z_near` than by `z_far` alone. Before the far
 /// terrain ring, `z_far` was 1400m against a `z_near` down at 0.1-0.25m - a
 /// ratio in the tens of thousands, all of it spent on empty space between
-/// the camera and the nearest few metres of ground. Raising `z_far` to
-/// `FAR_CLIP` without also touching this would have made that ratio - and
-/// the depth-fighting it invites wherever two surfaces sit close in world
-/// space (the LOD0/LOD1 seam, chiefly) - an order of magnitude worse. 1m is
-/// still far closer than anything the camera actually needs to resolve: the
-/// buggy's own mesh is skipped entirely in cockpit view (see
-/// `main.rs::draw_world`), and nothing else legitimately renders this near
-/// the eye.
+/// the camera and the nearest few metres of ground. Raising `z_far` to reach
+/// the far ring (see `config::far_clip`, now live rather than a fixed
+/// constant - it follows the tuning panel's `far_view_radius`) without also
+/// touching this would have made that ratio - and the depth-fighting it
+/// invites wherever two surfaces sit close in world space (the LOD0/LOD1
+/// seam, chiefly) - an order of magnitude worse. 1m is still far closer than
+/// anything the camera actually needs to resolve: the buggy's own mesh is
+/// skipped entirely in cockpit view (see `main.rs::draw_world`), and nothing
+/// else legitimately renders this near the eye. `far_view_radius`'s own
+/// tuning-panel range tops out at double its default, so even the worst
+/// case the slider can reach does not exceed the ratio this constant was
+/// originally chosen against.
 const NEAR_CLIP: f32 = 1.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,14 +125,14 @@ impl ChaseCamera {
         self.shake *= (-5.0 * dt).exp();
     }
 
-    pub fn camera3d(&self) -> Camera3D {
+    pub fn camera3d(&self, far_clip: f32) -> Camera3D {
         Camera3D {
             position: self.position + self.shake_offset(),
             target: self.look_at,
             up: Vec3::Y,
             fovy: self.fov,
             z_near: NEAR_CLIP,
-            z_far: FAR_CLIP,
+            z_far: far_clip,
             ..Default::default()
         }
     }
@@ -265,14 +259,14 @@ impl FreeCamera {
         self.position += direction.normalize_or(Vec3::ZERO) * speed * dt;
     }
 
-    pub fn camera3d(&self) -> Camera3D {
+    pub fn camera3d(&self, far_clip: f32) -> Camera3D {
         Camera3D {
             position: self.position,
             target: self.position + self.forward(),
             up: Vec3::Y,
             fovy: BASE_FOV,
             z_near: NEAR_CLIP,
-            z_far: FAR_CLIP,
+            z_far: far_clip,
             ..Default::default()
         }
     }

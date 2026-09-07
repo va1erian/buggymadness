@@ -161,8 +161,9 @@ impl Game {
         let course = Course::generate(seed, &terrain);
         let vehicle = Vehicle::new(course.start, course.start_heading);
         let camera = ChaseCamera::new(&vehicle);
-        let free_cam = FreeCamera::from_camera3d(&camera.camera3d());
         let tuning = Tuning::load();
+        let far_clip = config::far_clip(tuning.far_view_radius.round() as i32);
+        let free_cam = FreeCamera::from_camera3d(&camera.camera3d(far_clip));
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
         let mut chunks = ChunkCache::new(seed, sun);
         chunks.prime(&terrain, vehicle.pos, sun);
@@ -316,6 +317,14 @@ impl Game {
         )
     }
 
+    /// The camera's far clip plane, following the tuning panel's
+    /// `far_view_radius` live - see [`config::far_clip`]. A fixed clip plane
+    /// would silently throw away whatever the far ring streams past it the
+    /// moment that slider is pushed above its default.
+    fn far_clip(&self) -> f32 {
+        config::far_clip(self.tuning.far_view_radius.round() as i32)
+    }
+
     // -----------------------------------------------------------------------
     // Update
     // -----------------------------------------------------------------------
@@ -426,7 +435,7 @@ impl Game {
         if is_key_pressed(KeyCode::F3) {
             self.noclip = !self.noclip;
             if self.noclip {
-                self.free_cam = FreeCamera::from_camera3d(&self.camera.camera3d());
+                self.free_cam = FreeCamera::from_camera3d(&self.camera.camera3d(self.far_clip()));
             }
             if !self.mouse_freed {
                 set_cursor_grab(self.noclip);
@@ -594,10 +603,11 @@ impl Game {
             return;
         }
 
+        let far_clip = self.far_clip();
         let camera3d = if self.noclip {
-            self.free_cam.camera3d()
+            self.free_cam.camera3d(far_clip)
         } else {
-            self.camera.camera3d()
+            self.camera.camera3d(far_clip)
         };
         let time = get_time() as f32;
         let sun = self.sun();

@@ -63,6 +63,16 @@ pub fn clamp_fog_range(near: f32, far: f32, far_radius: i32) -> Vec2 {
     Vec2::new(near, far)
 }
 
+/// The camera's far clip plane for a given live far-ring radius - one ring
+/// past the far ring's own loaded radius (see `chunks::ChunkSpec::LOD1`), so
+/// nothing the far ring can actually have built gets clipped before fog
+/// would have hidden it anyway, and pushing `far_radius` out on the tuning
+/// panel actually reaches further rather than streaming tiles the fixed
+/// clip plane would have thrown away unseen.
+pub fn far_clip(far_radius: i32) -> f32 {
+    (far_radius + 1).max(1) as f32 * FAR_TILE_SIZE
+}
+
 // ---------------------------------------------------------------------------
 // Vehicle geometry
 //
@@ -182,5 +192,30 @@ mod tests {
             clamped.x,
             clamped.y
         );
+    }
+
+    #[test]
+    fn far_clip_reaches_past_the_live_far_rings_own_radius() {
+        // Whatever the far ring's own loaded radius actually is, the clip
+        // plane must sit at least one ring past it - a fixed clip plane
+        // that ignored a widened live radius would silently throw away
+        // tiles the far ring had just been told to stream.
+        for far_radius in [3, FAR_RADIUS, 24] {
+            let max_streamed = far_radius as f32 * FAR_TILE_SIZE;
+            assert!(
+                far_clip(far_radius) > max_streamed,
+                "far_clip({far_radius}) = {} does not clear the streamed radius's own edge \
+                 at {max_streamed}",
+                far_clip(far_radius)
+            );
+        }
+    }
+
+    #[test]
+    fn far_clip_never_collapses_to_zero_at_the_smallest_radius() {
+        // A degenerate radius (0, or a bug that lets one through negative)
+        // must not produce a zero or negative far clip - that would leave
+        // the camera unable to see anything at all.
+        assert!(far_clip(0) > 0.0);
     }
 }
