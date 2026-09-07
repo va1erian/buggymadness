@@ -104,6 +104,29 @@ pub(crate) struct ChunkSpec {
     /// its exact tessellation, so an LOD0-to-LOD0 seam already matches
     /// vertex-for-vertex with no help needed.
     pub skirt: bool,
+    /// Metres subtracted from every vertex's height at this level. `0.0` for
+    /// a level nothing else ever overlaps (LOD0).
+    ///
+    /// `inner_exclude` only skips a coarse tile once its *entire* footprint
+    /// sits inside the exclusion square (see that field's doc comment) - a
+    /// tile straddling the boundary is still built and drawn in full, so a
+    /// thin band right at the seam has both levels' geometry covering the
+    /// same ground at once. Independently interpolating the same height
+    /// function at two different tessellation densities does not generally
+    /// agree between grid points, so that band is exactly where two nearly-
+    /// coincident surfaces fight over which one the depth buffer keeps -
+    /// worse the harder the depth buffer already has to work (see
+    /// `camera::NEAR_CLIP`'s doc comment on why a far `z_far` alone makes
+    /// this more likely). Dropping the coarser level's height by a small,
+    /// fixed amount settles every tie in the finer level's favour
+    /// deterministically, everywhere, without needing to know where the
+    /// overlap band actually falls - see the draw order in
+    /// `Game::draw_world`, which relies on the coarser level going down
+    /// first for the same reason. The one thing this trades away is a
+    /// bias-deep step at the tile's true edge wherever it is *not*
+    /// overlapping anything - visually negligible next to the skirt already
+    /// sitting there, and nowhere near what the seam looked like fighting.
+    pub height_bias: f32,
 }
 
 impl ChunkSpec {
@@ -118,6 +141,7 @@ impl ChunkSpec {
         inner_exclude: 0.0,
         inner_exclude_drop_margin: 0.0,
         skirt: false,
+        height_bias: 0.0,
     };
 
     /// The far ring: coarse, terrain-only tiles reaching well past LOD0's own
@@ -141,6 +165,10 @@ impl ChunkSpec {
         // which this margin must stay under too.
         inner_exclude_drop_margin: FAR_TILE_SIZE * 0.25,
         skirt: true,
+        // Comfortably past what floating-point noise or depth-buffer
+        // precision could plausibly close back up at this distance, and
+        // still a fraction of the 6 m skirt depth it sits alongside.
+        height_bias: 2.0,
     };
 
     /// Whether the tile `id` sits entirely within a square of half-extent
@@ -409,10 +437,14 @@ fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3)
             let albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
 
             // The texture coordinate carries the baked lighting: sky openness
-            // in u, sun visibility in v.
+            // in u, sun visibility in v. Colour, normal and lighting all
+            // still come from the true height - only the position actually
+            // dips by `height_bias`, so the tile keeps its correct shading
+            // and only ever wins or loses a depth tie against whatever it
+            // might be overlapping, never reads as shaded wrong.
             let mut vertex = Vertex::new(
                 x,
-                height,
+                height - spec.height_bias,
                 z,
                 sky_term,
                 sun_term,

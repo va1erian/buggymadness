@@ -23,6 +23,23 @@ use crate::vehicle::Vehicle;
 /// wastes depth precision on nothing.
 const FAR_CLIP: f32 = (FAR_RADIUS + 1) as f32 * FAR_TILE_SIZE;
 
+/// Near clip plane shared by every camera.
+///
+/// A standard (non-reversed) depth buffer packs almost all of its precision
+/// into the first few multiples of `z_near`; how far it reaches is set far
+/// more by the *ratio* `z_far / z_near` than by `z_far` alone. Before the far
+/// terrain ring, `z_far` was 1400m against a `z_near` down at 0.1-0.25m - a
+/// ratio in the tens of thousands, all of it spent on empty space between
+/// the camera and the nearest few metres of ground. Raising `z_far` to
+/// `FAR_CLIP` without also touching this would have made that ratio - and
+/// the depth-fighting it invites wherever two surfaces sit close in world
+/// space (the LOD0/LOD1 seam, chiefly) - an order of magnitude worse. 1m is
+/// still far closer than anything the camera actually needs to resolve: the
+/// buggy's own mesh is skipped entirely in cockpit view (see
+/// `main.rs::draw_world`), and nothing else legitimately renders this near
+/// the eye.
+const NEAR_CLIP: f32 = 1.0;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum CameraMode {
     Chase,
@@ -120,7 +137,7 @@ impl ChaseCamera {
             target: self.look_at,
             up: Vec3::Y,
             fovy: self.fov,
-            z_near: 0.25,
+            z_near: NEAR_CLIP,
             z_far: FAR_CLIP,
             ..Default::default()
         }
@@ -254,7 +271,7 @@ impl FreeCamera {
             target: self.position + self.forward(),
             up: Vec3::Y,
             fovy: BASE_FOV,
-            z_near: 0.1,
+            z_near: NEAR_CLIP,
             z_far: FAR_CLIP,
             ..Default::default()
         }
