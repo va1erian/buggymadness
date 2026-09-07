@@ -17,14 +17,23 @@ use macroquad::window::miniquad::*;
 use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
 
-/// Resolution of the shadow map, in texels per side.
+/// Resolution of the shadow map, in texels per side. Fixed - unlike the
+/// extent below, this is a texture size, not a distance, and does not follow
+/// `Tuning::shadow_distance`; widening the extent at a fixed resolution
+/// simply spends the same texel budget over more ground, coarsening shadows
+/// rather than growing the texture.
 const SHADOW_RESOLUTION: u32 = 4096;
-/// Half-width of the area the shadow map covers, in metres. Small enough to
-/// keep the texels dense around the buggy, which is the only place shadow
-/// detail is legible at speed.
+/// Default half-width of the area the shadow map covers, in metres - live at
+/// `Tuning::shadow_distance` from here, not read directly; see
+/// [`Renderer::shadow_pass`]. Small enough to keep the texels dense around
+/// the buggy, which is the only place shadow detail is legible at speed.
 const SHADOW_EXTENT: f32 = 85.0;
-/// How far back along the sun ray the shadow camera sits, and how deep it sees.
-const SHADOW_DEPTH: f32 = 420.0;
+/// How far back along the sun ray the shadow camera sits, and how deep it
+/// sees, as a multiple of the *live* extent [`Renderer::shadow_pass`] is
+/// actually called with - so a wider tuned distance keeps proportionally
+/// deep coverage instead of clipping tall geometry it would have caught at
+/// the default extent.
+const SHADOW_DEPTH_RATIO: f32 = 420.0 / SHADOW_EXTENT;
 
 /// Side length of the water grid, in metres, and how many cells it is cut into.
 ///
@@ -98,12 +107,6 @@ const BLOOM_DIVISOR: u32 = 4;
 /// Radius the sky dome is drawn at. Any value works; this one keeps it clear of
 /// the near plane without needing a distant far plane.
 const SKY_DOME_RADIUS: f32 = 40.0;
-
-/// How far from the shadow focus point geometry still needs to be drawn into
-/// the shadow map.
-pub fn shadow_radius() -> f32 {
-    SHADOW_EXTENT
-}
 
 // ---------------------------------------------------------------------------
 // Scene lighting
@@ -198,6 +201,12 @@ pub struct Renderer {
     clip_height: f32,
     /// Light view-projection matrix matching the current shadow map contents.
     light_matrix: Mat4,
+    /// The world-metre half-width [`Renderer::shadow_pass`] was last called
+    /// with - tunable now (`Tuning::shadow_distance`), so [`Renderer::bind_world`]
+    /// reads it back here rather than a fixed constant, to keep
+    /// `shadow_normal_offset` scaled to the *actual* texel size of whatever
+    /// extent this frame's shadow map was rendered at.
+    shadow_extent: f32,
     sky_dome: Mesh,
     /// Unit direction for each sky dome vertex, used to re-centre the dome on
     /// the camera every frame.
@@ -249,6 +258,7 @@ impl Renderer {
             reflection_ready: false,
             clip_height: NO_CLIP,
             light_matrix: Mat4::IDENTITY,
+            shadow_extent: SHADOW_EXTENT,
             sky_dome,
             dome_directions,
             water_mesh: None,
@@ -403,8 +413,11 @@ impl Renderer {
         focus: Vec3,
         casters: impl Iterator<Item = &'a Mesh>,
         sun: Vec3,
+        extent: f32,
     ) {
-        let texel = 2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32;
+        self.shadow_extent = extent;
+        let depth = extent * SHADOW_DEPTH_RATIO;
+        let texel = 2.0 * extent / SHADOW_RESOLUTION as f32;
 
         let forward = (-sun).normalize();
         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -413,17 +426,17 @@ impl Renderer {
         let centre = snap_along(right) + snap_along(up) + forward * focus.dot(forward);
 
         let camera = Camera3D {
-            position: centre + sun * (SHADOW_DEPTH * 0.5),
+            position: centre + sun * (depth * 0.5),
             target: centre,
             // The sun is never straight up, so world up is a safe reference.
             up: Vec3::Y,
             // For an orthographic camera macroquad reads fovy as the full height
             // of the view volume.
-            fovy: SHADOW_EXTENT * 2.0,
+            fovy: extent * 2.0,
             aspect: Some(1.0),
             projection: Projection::Orthographics,
             z_near: 1.0,
-            z_far: SHADOW_DEPTH,
+            z_far: depth,
             render_target: Some(self.shadow_map.clone()),
             viewport: None,
         };
@@ -552,11 +565,12 @@ impl Renderer {
         world.set_uniform("specular_strength", specular);
         world.set_uniform("detail_strength", detail);
         world.set_uniform("clip_height", self.clip_height);
-        // Scaled to the shadow map texel size, so the offset stays about a texel
-        // wide however the volume is configured.
+        // Scaled to the shadow map's *actual* texel size this frame - see
+        // `shadow_extent`'s doc comment - so the offset stays about a texel
+        // wide however the volume is configured, including a live-tuned one.
         world.set_uniform(
             "shadow_normal_offset",
-            2.0 * SHADOW_EXTENT / SHADOW_RESOLUTION as f32 * 2.5,
+            2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5,
         );
         world.set_texture("shadow_map", self.shadow_map.texture.clone());
         gl_use_material(world);

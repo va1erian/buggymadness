@@ -165,12 +165,17 @@ impl Game {
         let far_clip = config::far_clip(tuning.far_view_radius.round() as i32);
         let free_cam = FreeCamera::from_camera3d(&camera.camera3d(far_clip));
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-        let mut chunks = ChunkCache::new(seed, sun);
+        let near_spec = ChunkSpec::lod0_tuned(
+            tuning.near_view_radius.round() as i32,
+            tuning.scenery_view_radius,
+        );
+        let mut chunks = ChunkCache::with_spec(seed, sun, near_spec);
         chunks.prime(&terrain, vehicle.pos, sun);
         let far_spec = ChunkSpec::lod1_tuned(
             tuning.far_view_radius.round() as i32,
             tuning.far_height_bias,
             tuning.far_height_bias_steep,
+            near_spec.radius as f32 * near_spec.tile_size,
         );
         let mut chunks_far = ChunkCache::with_spec(seed, sun, far_spec);
         chunks_far.prime(&terrain, vehicle.pos, sun);
@@ -220,6 +225,7 @@ impl Game {
         self.course = Course::generate(seed, &self.terrain);
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
+        self.chunks.set_spec(self.near_spec());
         self.chunks
             .prime(&self.terrain, self.vehicle.pos, self.sun());
         self.chunks_far.set_spec(self.far_spec());
@@ -305,15 +311,33 @@ impl Game {
         )
     }
 
-    /// The far ring's spec, built fresh from the tuning panel's `far_*`
-    /// sliders every time it is needed - see [`ChunkSpec::lod1_tuned`] and
+    /// The near ring's spec, built fresh from the tuning panel's
+    /// `near_view_radius`/`scenery_view_radius` sliders every time it is
+    /// needed - see [`ChunkSpec::lod0_tuned`] and
     /// [`chunks::ChunkCache::set_spec`], which only actually rebuilds the
-    /// far ring when this comes out different from what it already has.
+    /// near ring's *terrain* when the radius changes; a `scenery_view_radius`
+    /// change alone is picked up gradually instead - see
+    /// [`chunks::ChunkCache::set_spec`]'s own doc comment.
+    fn near_spec(&self) -> ChunkSpec {
+        ChunkSpec::lod0_tuned(
+            self.tuning.near_view_radius.round() as i32,
+            self.tuning.scenery_view_radius,
+        )
+    }
+
+    /// The far ring's spec, built fresh from the tuning panel's `far_*`
+    /// sliders (and the near ring's own *live* reach, so the two can never
+    /// drift into a gap - see [`ChunkSpec::lod1_tuned`]) every time it is
+    /// needed - see [`chunks::ChunkCache::set_spec`], which only actually
+    /// rebuilds the far ring when this comes out different from what it
+    /// already has.
     fn far_spec(&self) -> ChunkSpec {
+        let near = self.near_spec();
         ChunkSpec::lod1_tuned(
             self.tuning.far_view_radius.round() as i32,
             self.tuning.far_height_bias,
             self.tuning.far_height_bias_steep,
+            near.radius as f32 * near.tile_size,
         )
     }
 
@@ -517,6 +541,7 @@ impl Game {
         } else {
             self.camera.position()
         };
+        self.chunks.set_spec(self.near_spec());
         self.chunks.update(&self.terrain, stream_centre, self.sun());
         self.chunks_far.set_spec(self.far_spec());
         self.chunks_far
@@ -650,13 +675,13 @@ impl Game {
         // Aim the shadow volume slightly ahead of the buggy, where the driver is
         // looking, rather than centring it on the car. Skipped in noclip: there
         // the "ahead" vector is the free camera's mouse-look direction, which
-        // can swing hard with a flick of the mouse - dragging the whole 85m
-        // shadow volume sideways along with it, changing which chunks
-        // `meshes_near` counts as casters, and reading as nearby decorations'
-        // shadows jumping or changing shape with every look-around. The free
-        // camera's position alone moves smoothly (WASD), so anchoring to that
-        // with no look-ahead keeps the volume - and the shadows in it - stable
-        // while the view spins.
+        // can swing hard with a flick of the mouse - dragging the whole shadow
+        // volume sideways along with it, changing which chunks `meshes_near`
+        // counts as casters, and reading as nearby decorations' shadows
+        // jumping or changing shape with every look-around. The free camera's
+        // position alone moves smoothly (WASD), so anchoring to that with no
+        // look-ahead keeps the volume - and the shadows in it - stable while
+        // the view spins.
         let focus = if self.noclip {
             camera3d.position
         } else {
@@ -664,6 +689,7 @@ impl Game {
             self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0
         };
 
+        let extent = self.tuning.shadow_distance;
         let buggy = render::buggy_mesh(&self.vehicle);
         let cpu_buggies: Vec<_> = self
             .cpu_drivers
@@ -672,10 +698,10 @@ impl Game {
             .collect();
         let casters = self
             .chunks
-            .meshes_near(focus, gfx::shadow_radius())
+            .meshes_near(focus, extent)
             .chain(std::iter::once(&buggy))
             .chain(cpu_buggies.iter());
-        self.renderer.shadow_pass(focus, casters, sun);
+        self.renderer.shadow_pass(focus, casters, sun, extent);
     }
 
     /// Draws the world into the reflection buffer, from underneath the lake.
@@ -744,7 +770,7 @@ impl Game {
         for mesh in self.chunks_far.meshes_visible(eye, forward) {
             draw_mesh(mesh);
         }
-        for mesh in self.chunks.meshes() {
+        for mesh in self.chunks.meshes_visible(eye, forward) {
             draw_mesh(mesh);
         }
         draw_mesh(&render::flags_mesh(&self.course, time));

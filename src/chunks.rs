@@ -178,6 +178,14 @@ pub(crate) struct ChunkSpec {
     /// needs to be - real per-vertex geomorphing (`#63`) is still the only
     /// way to remove the underlying disagreement rather than hide it deeper.
     pub height_bias_steepness_scale: f32,
+    /// How far from the streaming centre, in world metres, scenery is still
+    /// scattered - a *separate*, usually shorter leash than [`Self::radius`]
+    /// itself, so decoration density can be tuned independently of terrain
+    /// fidelity. `f32::INFINITY` for a level where nothing ever cuts it
+    /// short (LOD1, which never scatters scenery at all - see
+    /// [`Self::scenery`] - and LOD0's own compile-time default, matching
+    /// this field's behaviour before it existed).
+    pub scenery_radius: f32,
 }
 
 impl ChunkSpec {
@@ -194,6 +202,7 @@ impl ChunkSpec {
         skirt: false,
         height_bias: 0.0,
         height_bias_steepness_scale: 0.0,
+        scenery_radius: f32::INFINITY,
     };
 
     /// The far ring: coarse, terrain-only tiles reaching well past LOD0's own
@@ -232,26 +241,52 @@ impl ChunkSpec {
         // never shows up as a step where the flat `height_bias` above
         // already had no problem.
         height_bias_steepness_scale: 20.0,
+        scenery_radius: 0.0,
     };
 
-    /// [`Self::LOD1`] with its view distance and seam-hiding bias swapped
-    /// for whatever the tuning panel's `far_view_radius`, `far_height_bias`
-    /// and `far_height_bias_steep` sliders currently say, so those are
-    /// actually live rather than baked in at compile time. Everything else
-    /// (tile size, tessellation, the exclusion square against LOD0) stays
-    /// fixed: those are geometry the rest of the far ring's invariants (see
-    /// `the_far_rings_exclusion_never_exceeds_lod0s_guaranteed_minimum_reach`)
-    /// are only checked against, not things a slider should be able to move.
+    /// [`Self::LOD1`] with its view distance, seam-hiding bias and exclusion
+    /// boundary swapped for whatever the tuning panel's `far_view_radius`,
+    /// `far_height_bias`, `far_height_bias_steep` and (via `near_reach`)
+    /// `near_view_radius` sliders currently say, so those are actually live
+    /// rather than baked in at compile time.
+    ///
+    /// `near_reach` is the near ring's own *current* world-metre reach
+    /// (`near_view_radius` tiles × `CHUNK_SIZE`, live - not the compile-time
+    /// `CHUNK_RADIUS`), set directly as `inner_exclude`: the far ring's
+    /// exclusion boundary is *defined* to sit exactly at the near ring's own
+    /// edge, so the two can never drift apart into a gap no matter how
+    /// either radius is tuned - see
+    /// `the_far_ring_always_excludes_up_to_exactly_the_live_near_reach`.
+    /// Tessellation, tile size and `inner_exclude_drop_margin` stay fixed:
+    /// those are geometry the rest of the far ring's invariants are checked
+    /// against, not things a slider should be able to move.
     pub(crate) fn lod1_tuned(
         radius: i32,
         height_bias: f32,
         height_bias_steepness_scale: f32,
+        near_reach: f32,
     ) -> ChunkSpec {
         ChunkSpec {
             radius,
             height_bias,
             height_bias_steepness_scale,
+            inner_exclude: near_reach,
             ..Self::LOD1
+        }
+    }
+
+    /// [`Self::LOD0`] with its view distance and decoration distance swapped
+    /// for the tuning panel's `near_view_radius` and `scenery_view_radius`,
+    /// live rather than baked in at compile time. `radius` is in tile units
+    /// like [`Self::radius`] itself; `scenery_radius` is in world metres,
+    /// independent of it (see that field's doc comment) - typically shorter,
+    /// so decoration density can be dialled back without also coarsening the
+    /// terrain you are actually driving on.
+    pub(crate) fn lod0_tuned(radius: i32, scenery_radius: f32) -> ChunkSpec {
+        ChunkSpec {
+            radius,
+            scenery_radius,
+            ..Self::LOD0
         }
     }
 
@@ -304,6 +339,22 @@ pub struct ChunkCache {
     /// [`ChunkCache::update`] so a moved sun relights the world gradually
     /// rather than pausing it - see [`relight_chunk`].
     relight_queue: Vec<ChunkId>,
+    /// Which currently resident chunks were built with scenery included -
+    /// see [`ChunkSpec::scenery_radius`]. Needed because that decision is
+    /// baked into the mesh at build time (scenery shares one draw call with
+    /// its tile's terrain, so it cannot be toggled at draw time the way
+    /// [`ChunkCache::meshes_visible`] culls whole far-ring tiles), so
+    /// [`ChunkCache::update`] has to know which tiles' baked answer might no
+    /// longer match a live `scenery_radius` before it can decide which ones
+    /// are worth rebuilding.
+    scenery_included: std::collections::HashSet<ChunkId>,
+    /// Rotates through resident chunks a few at a time per
+    /// [`ChunkCache::update`], rechecking whether each one's baked scenery
+    /// inclusion still matches `scenery_radius` at the current centre -
+    /// the same reasoning `relight_queue` follows, but continuous rather
+    /// than draining: a tile can drift into or back out of `scenery_radius`
+    /// as the centre moves, not just once when it is first built.
+    scenery_scan_cursor: usize,
 }
 
 impl ChunkCache {
@@ -318,25 +369,38 @@ impl ChunkCache {
             seed,
             sun,
             relight_queue: Vec::new(),
+            scenery_included: std::collections::HashSet::new(),
+            scenery_scan_cursor: 0,
         }
     }
 
     /// Swaps in a different spec at the same LOD level - a tuning-panel
-    /// change to the far ring's radius or seam bias (see
-    /// [`ChunkSpec::lod1_tuned`]) - clearing every cached tile so nothing
-    /// built under the old spec's radius, exclusion square or height bias
-    /// lingers. A no-op, cheap to call every frame, when nothing actually
-    /// changed - the same treatment a seed change gets in [`Self::update`],
-    /// just triggered by a slider instead of a new world.
+    /// change to a ring's radius, exclusion boundary or seam bias (see
+    /// [`ChunkSpec::lod1_tuned`]/[`ChunkSpec::lod0_tuned`]) - clearing every
+    /// cached tile so nothing built under the old spec's radius, exclusion
+    /// square or height bias lingers. A no-op, cheap to call every frame,
+    /// when nothing that actually needs a full rebuild changed - the same
+    /// treatment a seed change gets in [`Self::update`], just triggered by a
+    /// slider instead of a new world.
+    ///
+    /// `scenery_radius` is deliberately excluded from this comparison: a
+    /// change there is handled gradually, a few chunks at a time, by
+    /// [`Self::update`]'s own re-scan (see [`Self::scenery_scan_cursor`])
+    /// rather than forcing every resident chunk's *terrain* to be rebuilt
+    /// just because the *scenery* cutoff moved.
     pub(crate) fn set_spec(&mut self, spec: ChunkSpec) {
         if spec.radius == self.spec.radius
+            && spec.inner_exclude == self.spec.inner_exclude
             && spec.height_bias == self.spec.height_bias
             && spec.height_bias_steepness_scale == self.spec.height_bias_steepness_scale
         {
+            self.spec = spec;
             return;
         }
         self.spec = spec;
         self.chunks.clear();
+        self.scenery_included.clear();
+        self.scenery_scan_cursor = 0;
         self.relight_queue.clear();
     }
 
@@ -348,6 +412,7 @@ impl ChunkCache {
     pub fn update(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
         const BUILDS_PER_FRAME: usize = 2;
         const RELIGHTS_PER_FRAME: usize = 6;
+        const SCENERY_RESCANS_PER_FRAME: usize = 6;
 
         let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
         let radius = self.spec.radius;
@@ -355,6 +420,8 @@ impl ChunkCache {
         if self.seed != terrain.seed {
             self.chunks.clear();
             self.relight_queue.clear();
+            self.scenery_included.clear();
+            self.scenery_scan_cursor = 0;
             self.seed = terrain.seed;
             self.sun = sun;
         } else if self.sun.dot(sun) < 0.9999 {
@@ -375,9 +442,11 @@ impl ChunkCache {
                 && (z - cz).abs() <= radius
                 && !self.spec.excludes_for_drop(centre, (x, z))
         });
-        // A chunk that just fell out of range has nothing left to relight.
+        // A chunk that just fell out of range has nothing left to relight or
+        // rescan for scenery.
         let chunks = &self.chunks;
         self.relight_queue.retain(|id| chunks.contains_key(id));
+        self.scenery_included.retain(|id| chunks.contains_key(id));
 
         // Build nearest-first so the ground under the buggy is never missing.
         // Anything the exclusion square already covers (see
@@ -396,7 +465,10 @@ impl ChunkCache {
 
         for id in wanted.into_iter().take(BUILDS_PER_FRAME) {
             self.chunks
-                .insert(id, build_chunk(terrain, self.spec, id, sun));
+                .insert(id, build_chunk(terrain, self.spec, id, sun, centre));
+            if scenery_here(self.spec, id, centre) {
+                self.scenery_included.insert(id);
+            }
         }
 
         // Relight a few more chunks towards the new sun, nearest first. A
@@ -407,6 +479,34 @@ impl ChunkCache {
             if let Some(mesh) = self.chunks.get_mut(&id) {
                 relight_chunk(mesh, terrain, self.spec, id, sun);
             }
+        }
+
+        // Re-check a rotating handful of already-resident chunks against the
+        // *current* scenery_radius and centre - see ChunkSpec::scenery_radius
+        // and ChunkCache::scenery_scan_cursor for why this has to be a
+        // continuous scan rather than a one-shot check at build time: a
+        // chunk can drift into or back out of scenery_radius purely from the
+        // centre moving, with its own terrain untouched. Only chunks whose
+        // baked answer no longer matches are actually rebuilt.
+        let mut resident: Vec<ChunkId> = self.chunks.keys().copied().collect();
+        if !resident.is_empty() {
+            resident.sort_unstable();
+            let take = SCENERY_RESCANS_PER_FRAME.min(resident.len());
+            for offset in 0..take {
+                let id = resident[(self.scenery_scan_cursor + offset) % resident.len()];
+                let should_have = scenery_here(self.spec, id, centre);
+                let has = self.scenery_included.contains(&id);
+                if should_have != has {
+                    self.chunks
+                        .insert(id, build_chunk(terrain, self.spec, id, sun, centre));
+                    if should_have {
+                        self.scenery_included.insert(id);
+                    } else {
+                        self.scenery_included.remove(&id);
+                    }
+                }
+            }
+            self.scenery_scan_cursor = (self.scenery_scan_cursor + take) % resident.len();
         }
     }
 
@@ -428,13 +528,19 @@ impl ChunkCache {
     /// tile's footprint within a generous cone in front of the camera."
     ///
     /// Cheap because it is a handful of scalar ops per resident tile, not
-    /// per vertex, and it only matters once a cache's own radius gets large
+    /// per vertex, and it matters once a cache's own radius gets large
     /// enough that most of what it keeps loaded, at any one heading, sits
     /// behind the camera rather than in front of it - true of the far ring
     /// at its doubled `far_view_radius` default (625 tiles resident, a
-    /// handful actually on screen at once), not of LOD0's much tighter
-    /// radius, so only the far ring's draw call reaches for this.
-    /// [`Self::meshes`] is still what everything else (including tests) uses.
+    /// handful actually on screen at once), and, since `near_view_radius`
+    /// became tunable, of the near ring too at the top of its own range:
+    /// unlike the far ring's coarse, scenery-free tiles, a near-ring tile
+    /// carries full tessellation and scenery, so drawing its whole resident
+    /// area unconditionally at a widened radius measured as a real
+    /// double-digit-millisecond hit - both draw calls reach for this now.
+    /// [`Self::meshes`] is still what everything else (including tests, and
+    /// the reflection pass, which looks a different direction this cull was
+    /// not built to reason about) uses.
     pub fn meshes_visible(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = &Mesh> {
         let forward = forward.normalize_or(Vec2::X);
         let tile_size = self.spec.tile_size;
@@ -587,9 +693,35 @@ impl Lattice {
     }
 }
 
+/// Whether tile `id` is close enough to `centre` for scenery to be worth
+/// scattering on it at all - `false` outright when `spec.scenery` itself is
+/// `false` (LOD1), so callers checking this do not also need to check that
+/// separately. Euclidean, not the square/Chebyshev metric `ChunkSpec`'s own
+/// exclusion tests use: streaming radii are about which *tiles* exist at
+/// all, a structural, grid-shaped question, while this is "how far can you
+/// actually see a tree," which reads as a circle, not a square, the same way
+/// fog and the shadow volume are both plain distances rather than squares.
+fn scenery_here(spec: ChunkSpec, (cx, cz): ChunkId, centre: Vec3) -> bool {
+    if !spec.scenery {
+        return false;
+    }
+    let tile_centre_x = (cx as f32 + 0.5) * spec.tile_size;
+    let tile_centre_z = (cz as f32 + 0.5) * spec.tile_size;
+    let dx = tile_centre_x - centre.x;
+    let dz = tile_centre_z - centre.z;
+    (dx * dx + dz * dz).sqrt() <= spec.scenery_radius
+}
+
 /// Tessellates one chunk of the heightfield into a lit, indexed mesh, at the
-/// tile size and tessellation `spec` describes.
-fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3) -> Mesh {
+/// tile size and tessellation `spec` describes. `centre` only matters when
+/// `spec.scenery` is set - see [`scenery_here`] - and is otherwise ignored.
+fn build_chunk(
+    terrain: &Terrain,
+    spec: ChunkSpec,
+    (cx, cz): ChunkId,
+    sun: Vec3,
+    centre: Vec3,
+) -> Mesh {
     let origin_x = cx as f32 * spec.tile_size;
     let origin_z = cz as f32 * spec.tile_size;
     let cell = spec.tile_size / spec.cells as f32;
@@ -657,7 +789,7 @@ fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3)
         add_skirt(&mut vertices, &mut indices, stride);
     }
 
-    if spec.scenery {
+    if scenery_here(spec, (cx, cz), centre) {
         let mut scenery = scenery(terrain, spec, (cx, cz));
         bake_static_lighting(&mut scenery, terrain, sun);
         append(&mut vertices, &mut indices, scenery);
@@ -838,15 +970,20 @@ const GEOMORPH_BAND: f32 = 16.0;
 /// in the *same* call, they agree by construction - which requires doing
 /// every candidate every time.
 ///
-/// What keeps that affordable is not touching a whole candidate tile's
-/// vertex grid just because *some* of it is in the band: `row_band`/
-/// `col_band` below narrow each tile down to the L-shaped strip actually
-/// within [`GEOMORPH_BAND`] of its outward-facing edge(s) before any
-/// `Terrain::height` call happens, rather than visiting the full
-/// `(cells + 1)^2` grid and rejecting most of it per-vertex - the naive
-/// "every vertex, cheap reject" version still measured as a real
-/// double-digit-millisecond hit with the near ring's outermost shell fully
-/// resident; see `--render-bench` in the `graphics-perf-benchmark` skill.
+/// What keeps that affordable is two things together. `axis_band` below
+/// narrows each candidate tile down to the columns/rows actually within
+/// [`GEOMORPH_BAND`] of its outward-facing edge(s) before touching any
+/// vertex, rather than visiting the full `(cells + 1)^2` grid and rejecting
+/// most of it one vertex at a time - but because `GEOMORPH_BAND` is metres
+/// wide while a tile is `tile_size` (64 m) across, and the near ring's own
+/// radius lands exactly on a tile boundary, a candidate tile often still
+/// qualifies along nearly its *entire* outward-facing edge, not a thin
+/// strip - so the second, larger part of the fix is reading the fine side
+/// of the blend off a coarse `Lattice` (see below) instead of calling
+/// `Terrain::height` per vertex. Both were needed: with only the first, the
+/// near ring's outermost shell still measured a real double-digit-
+/// millisecond hit; see `--render-bench` in the `graphics-perf-benchmark`
+/// skill.
 ///
 /// The far ring's own vertex height is read directly via
 /// [`ChunkCache::sample_height`] rather than recomputed, so the blend target
@@ -1627,6 +1764,172 @@ mod tests {
         );
     }
 
+    /// Finds a chunk id near the seed's origin whose scenery scatter
+    /// actually produces something, mirroring [`a_chunk_with_scenery`] but
+    /// returning the id itself rather than the built scenery - needed by
+    /// the `scenery_radius` tests below, which rebuild the *same* tile
+    /// under different specs and compare the results.
+    fn a_chunk_id_with_scenery(terrain: &Terrain) -> ChunkId {
+        for radius in 0..8 {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    let builder = scenery(terrain, ChunkSpec::LOD0, (dx, dz));
+                    if !builder.vertices.is_empty() {
+                        return (dx, dz);
+                    }
+                }
+            }
+        }
+        panic!("no scenery found within 8 chunks of the origin");
+    }
+
+    /// `scenery_here` gates purely on `spec.scenery` before it ever looks at
+    /// distance - a far ring spec handed an unrestricted (or even zero)
+    /// `scenery_radius` must still never scatter anything, since it never
+    /// scatters at all.
+    #[test]
+    fn scenery_here_is_false_for_a_spec_with_no_scenery_regardless_of_radius() {
+        let spec = ChunkSpec {
+            scenery_radius: f32::INFINITY,
+            ..ChunkSpec::LOD1
+        };
+        assert!(!scenery_here(spec, (0, 0), Vec3::ZERO));
+    }
+
+    /// A tile whose footprint sits outside `scenery_radius` must build with
+    /// no scenery at all - checked against a tile confirmed, via
+    /// [`a_chunk_id_with_scenery`], to actually carry scenery once nothing
+    /// cuts it short, so this is testing the radius cutting it off, not
+    /// coincidentally landing on an empty tile.
+    #[test]
+    fn a_tile_beyond_scenery_radius_builds_with_no_scenery() {
+        let terrain = Terrain::new(7);
+        let sun = sun_direction(20.0, 55.0);
+        let stride = CHUNK_CELLS + 1;
+        let id = a_chunk_id_with_scenery(&terrain);
+
+        let restricted = ChunkSpec {
+            scenery_radius: 0.0,
+            ..ChunkSpec::LOD0
+        };
+        let mesh = build_chunk(&terrain, restricted, id, sun, Vec3::ZERO);
+        assert_eq!(
+            mesh.vertices.len(),
+            stride * stride,
+            "tile {id:?} still carried scenery past a scenery_radius of zero"
+        );
+    }
+
+    /// The entire reason [`ChunkCache::scenery_scan_cursor`] has to be a
+    /// continuous scan rather than a one-shot decision at build time: a
+    /// tile built without scenery because it was outside `scenery_radius`
+    /// must still gain scenery once the streaming centre drives close
+    /// enough to it, even though the tile itself never left the near
+    /// ring's own (much larger) streaming radius the whole time - so
+    /// nothing else would ever have rebuilt it.
+    #[test]
+    fn a_chunk_gains_scenery_once_the_centre_moves_close_enough() {
+        let terrain = Terrain::new(7);
+        let sun = sun_direction(20.0, 55.0);
+        let stride = CHUNK_CELLS + 1;
+        let id = a_chunk_id_with_scenery(&terrain);
+        let (tx, tz) = id;
+        let tile_centre = Vec3::new(
+            (tx as f32 + 0.5) * CHUNK_SIZE,
+            0.0,
+            (tz as f32 + 0.5) * CHUNK_SIZE,
+        );
+
+        let spec = ChunkSpec {
+            radius: 10,
+            scenery_radius: 10.0,
+            ..ChunkSpec::LOD0
+        };
+        let mut cache = ChunkCache::with_spec(terrain.seed, sun, spec);
+        // Comfortably within the near ring's own 10-tile radius of `id`, but
+        // hundreds of metres outside the 10 m scenery_radius.
+        let far_centre = tile_centre + Vec3::new(300.0, 0.0, 300.0);
+        cache.prime(&terrain, far_centre, sun);
+        let before = cache
+            .chunks
+            .get(&id)
+            .expect("tile not resident")
+            .vertices
+            .len();
+        assert_eq!(
+            before,
+            stride * stride,
+            "tile {id:?} already carried scenery before the centre ever approached it"
+        );
+
+        // Right on top of the tile's own centre, well inside scenery_radius.
+        // `prime` runs `update` enough times on its own for the continuous
+        // re-scan to reach every resident tile at least once.
+        cache.prime(&terrain, tile_centre, sun);
+        let after = cache
+            .chunks
+            .get(&id)
+            .expect("tile not resident")
+            .vertices
+            .len();
+        assert!(
+            after > stride * stride,
+            "tile {id:?} still carried no scenery after the centre moved inside \
+             scenery_radius of it"
+        );
+    }
+
+    /// The other direction of the same mechanism: a tile that already has
+    /// scenery baked in loses it again once the centre retreats past
+    /// `scenery_radius` - without this, decreasing the tuning panel's
+    /// `scenery_view_radius` slider would only ever thin out scenery the
+    /// player has not yet driven near, not scenery already loaded nearby.
+    #[test]
+    fn a_chunk_loses_scenery_once_the_centre_moves_away_again() {
+        let terrain = Terrain::new(7);
+        let sun = sun_direction(20.0, 55.0);
+        let stride = CHUNK_CELLS + 1;
+        let id = a_chunk_id_with_scenery(&terrain);
+        let (tx, tz) = id;
+        let tile_centre = Vec3::new(
+            (tx as f32 + 0.5) * CHUNK_SIZE,
+            0.0,
+            (tz as f32 + 0.5) * CHUNK_SIZE,
+        );
+
+        let spec = ChunkSpec {
+            radius: 10,
+            scenery_radius: 10.0,
+            ..ChunkSpec::LOD0
+        };
+        let mut cache = ChunkCache::with_spec(terrain.seed, sun, spec);
+        cache.prime(&terrain, tile_centre, sun);
+        let with_scenery = cache
+            .chunks
+            .get(&id)
+            .expect("tile not resident")
+            .vertices
+            .len();
+        assert!(
+            with_scenery > stride * stride,
+            "test setup: tile {id:?} should already carry scenery this close to it"
+        );
+
+        let far_centre = tile_centre + Vec3::new(300.0, 0.0, 300.0);
+        cache.prime(&terrain, far_centre, sun);
+        let after = cache
+            .chunks
+            .get(&id)
+            .expect("tile not resident")
+            .vertices
+            .len();
+        assert_eq!(
+            after,
+            stride * stride,
+            "tile {id:?} kept its scenery after the centre retreated past scenery_radius"
+        );
+    }
+
     #[test]
     fn build_chunk_bakes_lighting_into_its_scenery_not_just_its_terrain_grid() {
         // build_chunk must actually call the baking step above on the scenery
@@ -1642,7 +1945,7 @@ mod tests {
         for radius in 0..8 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let mesh = build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), sun);
+                    let mesh = build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), sun, Vec3::ZERO);
                     for vertex in mesh.vertices.iter().skip(stride * stride) {
                         found_prop = true;
                         let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
@@ -1679,7 +1982,8 @@ mod tests {
         for radius in 0..8 {
             'search: for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let candidate = build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), dawn);
+                    let candidate =
+                        build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), dawn, Vec3::ZERO);
                     if candidate.vertices.len() > stride * stride {
                         id = Some((dx, dz));
                         mesh = Some(candidate);
@@ -1839,6 +2143,7 @@ mod tests {
                         ChunkSpec::LOD0,
                         (dx, dz),
                         sun_direction(30.0, 60.0),
+                        Vec3::ZERO,
                     );
                     assert!(
                         mesh.vertices.len() <= u16::MAX as usize + 1,
@@ -1867,6 +2172,7 @@ mod tests {
                     ChunkSpec::LOD1,
                     (dx, dz),
                     sun_direction(30.0, 60.0),
+                    Vec3::ZERO,
                 );
                 assert!(
                     mesh.vertices.len() <= u16::MAX as usize + 1,
@@ -1898,6 +2204,7 @@ mod tests {
                         ChunkSpec::LOD1,
                         (dx, dz),
                         sun_direction(30.0, 60.0),
+                        Vec3::ZERO,
                     );
                     assert_eq!(
                         mesh.vertices.len(),
@@ -1929,10 +2236,50 @@ mod tests {
         assert!(!far.chunks.is_empty(), "far ring built nothing at all");
     }
 
+    /// `ChunkSpec::lod1_tuned`'s whole safety argument, now that
+    /// `near_view_radius` and `far_view_radius` are both live: the far
+    /// ring's exclusion boundary is set *directly* from the near ring's own
+    /// current reach (`near_reach`), not independently derived from a
+    /// shared constant the way the compile-time `ChunkSpec::LOD1` still is -
+    /// so the two structurally cannot drift apart into a gap no matter what
+    /// either radius is tuned to, across the whole range the panel allows.
+    #[test]
+    fn the_far_ring_always_excludes_up_to_exactly_the_live_near_reach() {
+        for near_reach in [2.0 * CHUNK_SIZE, 5.0 * CHUNK_SIZE, 10.0 * CHUNK_SIZE] {
+            let far = ChunkSpec::lod1_tuned(12, 2.0, 20.0, near_reach);
+            assert_eq!(
+                far.inner_exclude, near_reach,
+                "lod1_tuned's inner_exclude did not track near_reach exactly"
+            );
+        }
+    }
+
+    /// The drop-side threshold (`inner_exclude - inner_exclude_drop_margin`)
+    /// must never go negative even at `near_view_radius`'s smallest tunable
+    /// value - a negative threshold would mean `excludes_for_drop` clamps it
+    /// to zero (see that method), collapsing the hysteresis band
+    /// `inner_exclude_drop_margin` exists for and reopening the build-drop-
+    /// build-drop flicker it was added to prevent.
+    #[test]
+    fn the_far_rings_drop_threshold_stays_non_negative_at_the_smallest_tunable_near_reach() {
+        let smallest_near_reach = 2.0 * CHUNK_SIZE; // near_view_radius's own panel minimum
+        let far = ChunkSpec::lod1_tuned(12, 2.0, 20.0, smallest_near_reach);
+        let drop_threshold = far.inner_exclude - far.inner_exclude_drop_margin;
+        assert!(
+            drop_threshold >= 0.0,
+            "drop threshold ({drop_threshold}) went negative at the smallest tunable near \
+             reach ({smallest_near_reach}m)"
+        );
+    }
+
     /// The far ring's exclusion square must never be wider than LOD0's own
-    /// guaranteed minimum reach from the streaming centre - see
-    /// `ChunkSpec::LOD1`'s `inner_exclude` value and the reasoning in its
-    /// doc comment. If this ever regresses (someone widens
+    /// guaranteed minimum reach from the streaming centre at the
+    /// *compile-time default* - see `ChunkSpec::LOD1`'s `inner_exclude`
+    /// value and the reasoning in its doc comment. The live game no longer
+    /// reads this constant directly (see `lod1_tuned` and the coupling
+    /// tests above), but plenty of other tests in this module still build
+    /// against the bare `ChunkSpec::LOD1` for convenience, so this pins the
+    /// constant itself down too: if this ever regresses (someone widens
     /// `ChunkSpec::LOD1.inner_exclude` without checking), a gap opens
     /// between the two rings that no test rendering the actual meshes would
     /// catch nearly as cheaply as this arithmetic does.

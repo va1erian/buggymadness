@@ -7,7 +7,11 @@ that matters:
   (depth packed into two colour channels, since there is no depth texture to
   sample), filtered with 25-tap PCF. The lookup is normal-offset rather than
   depth-biased, which is what lets the bias stay small enough to keep contact
-  shadows attached to the things casting them.
+  shadows attached to the things casting them. The volume's half-width around
+  the shadow focus (just ahead of the buggy) is tunable from the `F2` panel
+  (`shadow_distance`) - the texture resolution is fixed, so a wider distance
+  spreads the same texel budget over more ground rather than growing the
+  texture, coarsening shadow edges the further out this is pushed.
 - **Terrain shadows** - baked, not mapped. Each chunk marches the full
   heightfield (analytic base, residual, ridge term alike) towards the sun on a
   coarse world-aligned lattice and interpolates the result across its
@@ -43,33 +47,51 @@ that matters:
   changes resolution: a fine near ring (`ChunkSpec::LOD0`, full tessellation
   and scenery) for what you are actually driving on, and a coarse far ring
   (`ChunkSpec::LOD1`, terrain only, no scenery) that reaches far past it for
-  "ultra long distance visibility." The two never draw overlapping ground on
-  purpose - the far ring skips any tile the near ring's own radius already
-  fully covers - but a tile straddling that boundary is still built and
-  drawn in full, so the two levels' independently-interpolated surfaces can
-  still meet in a thin band. A per-vertex height bias pushes the far ring's
-  surface down to settle that tie in the near ring's favour: flat on level
-  ground (a couple of metres, comfortably past ordinary depth-buffer
-  jitter), scaled up sharply by local steepness on mountains, where the far
-  ring's much coarser 16 m lattice can otherwise sit metres above the true
-  heightfield and poke through the near ring's finer one. The far ring's
-  view distance and that height bias are all tunable from the `F2` panel
-  (`far_view_radius`, `far_height_bias`, `far_height_bias_steep`) - dragging
-  the radius clears and rebuilds the far ring, the same one-time pause a
-  seed change causes. Because that radius can reach thousands of tiles, the
-  far ring is frustum-culled at draw time (a coarse horizontal cone test
-  around the camera's facing, not a true multi-plane frustum) rather than
-  drawn unconditionally the way the near ring's much smaller radius still
-  is. On top of the height bias, `chunks::geomorph_seam` blends near-ring
-  vertices within a thin band of the near ring's own outer edge towards the
-  far ring's actual rendered height at that point, so a straight run
-  towards the boundary sees a smooth ramp rather than the near ring's own
-  edge snapping straight to the (biased-down) far ring the instant a tile
-  streams out. Spread across several frames rather than done all at once -
-  recomputing every candidate vertex's height every frame measured as a
-  real hitch - so the blend itself lags the streaming centre by a handful
-  of frames, imperceptible against how slowly the boundary actually moves
-  while driving.
+  "ultra long distance visibility." Both rings' radii are tunable from the
+  `F2` panel (`near_view_radius`, `far_view_radius`) - this is the actual
+  near/far transition distance, where fine tessellation gives way to coarse.
+  Dragging either clears and rebuilds the affected ring (and, since the far
+  ring's own exclusion boundary is defined live against the near ring's
+  current reach - see `ChunkSpec::lod1_tuned` - a `near_view_radius` change
+  rebuilds both), the same one-time pause a seed change causes. Widening
+  `near_view_radius` costs real frame time in a way `far_view_radius`
+  mostly does not: a near-ring tile carries full tessellation and scenery,
+  far more expensive per tile than the far ring's coarse, scenery-free
+  ones - check `--render-bench` after a large change.
+
+  The two rings never draw overlapping ground on purpose - the far ring
+  skips any tile the near ring's own radius already fully covers - but a
+  tile straddling that boundary is still built and drawn in full, so the
+  two levels' independently-interpolated surfaces can still meet in a thin
+  band. A per-vertex height bias (also tunable: `far_height_bias`,
+  `far_height_bias_steep`) pushes the far ring's surface down to settle
+  that tie in the near ring's favour: flat on level ground, scaled up
+  sharply by local steepness on mountains, where the far ring's much
+  coarser 16 m lattice can otherwise sit metres above the true heightfield
+  and poke through the near ring's finer one. On top of that,
+  `chunks::geomorph_seam` blends near-ring vertices within a thin band of
+  the near ring's own outer edge towards the far ring's actual rendered
+  height at that point, every frame, so a straight run towards the
+  boundary sees a smooth ramp rather than a pop the instant a tile streams
+  out - reading the blend's fine-height side off a coarse lattice (the same
+  bake-then-interpolate trick used for baked sky/sun lighting) rather than
+  evaluating the true heightfield per vertex is what keeps a full-tile,
+  every-frame pass affordable.
+
+  Both rings can reach into the hundreds of resident tiles, so both are
+  frustum-culled at draw time (a coarse horizontal cone test around the
+  camera's facing, not a true multi-plane frustum) rather than drawn
+  unconditionally.
+
+  Decoration density (trees, rocks, shrubs) has its own, separate cutoff -
+  `scenery_view_radius`, in metres rather than tiles, and independent of
+  `near_view_radius` - so terrain can stay fully tessellated well past
+  where decorations stop scattering. Unlike the radii above, changing it
+  does not force a rebuild: a continuous background scan (a handful of
+  resident tiles re-checked per frame) upgrades or downgrades each tile's
+  baked scenery as the streaming centre moves relative to the cutoff, so
+  driving towards a tile that was built without scenery still grows trees
+  on it once close enough, without needing a full near-ring rebuild.
 - **Fog** - distance fog range is tunable from the panel too, clamped to stay
   inside the far ring's own live streaming radius (`far_view_radius`) so a
   tile arriving at the edge of the world is already hidden in haze rather

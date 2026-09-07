@@ -233,6 +233,32 @@ tuning! {
     }
 
     "LOD" {
+        /// Near-ring (LOD0: full tessellation, shadows, scenery) tiles kept
+        /// loaded in every direction, in `CHUNK_SIZE` (64 m) units - this is
+        /// the actual near/far transition distance: everything past this
+        /// radius is the coarse far ring instead. Changing it clears and
+        /// rebuilds the near ring (and, since the far ring's own exclusion
+        /// boundary is defined against this radius live - see
+        /// `chunks::ChunkSpec::lod1_tuned` - the far ring too), the same
+        /// one-time pause a seed change causes. Raising it a lot still costs
+        /// real frame time despite the frustum cull both rings get at draw
+        /// time (see `chunks::ChunkCache::meshes_visible`): a near-ring tile
+        /// carries full tessellation and scenery, far more expensive per
+        /// tile than the far ring's coarse, scenery-free ones - check
+        /// `--render-bench` after a large change.
+        near_view_radius = 5.0, 2.0, 10.0, "near dist (tiles)";
+        /// How far from the streaming centre, in metres, scenery (trees,
+        /// rocks, shrubs) is still scattered - see
+        /// `chunks::ChunkSpec::scenery_radius`. Independent of
+        /// `near_view_radius`: terrain can stay fully tessellated well past
+        /// where decorations stop, so a lower-end machine (or just a
+        /// preference for open sightlines) can thin out scenery without
+        /// coarsening the ground itself. Defaults to comfortably past
+        /// `near_view_radius`'s own default reach (320 m), so decorations
+        /// fill the near ring exactly as before this slider existed; pull it
+        /// in for a real perf or visual-clutter win. Changes are picked up
+        /// gradually, a handful of tiles a frame, not a full rebuild.
+        scenery_view_radius = 360.0, 0.0, 640.0, "scenery dist m";
         /// Far-ring tiles kept loaded in every direction, in `FAR_TILE_SIZE`
         /// (512 m) units - this is what "view distance" actually means past
         /// LOD0's own short radius. Doubled from the far ring's original
@@ -255,6 +281,19 @@ tuning! {
         /// visible as low-res geometry flickering in and out of steep
         /// terrain right at the seam.
         far_height_bias_steep = 20.0, 0.0, 60.0, "seam bias (steep)";
+    }
+
+    "Shadows" {
+        /// Half-width, in metres, of the ground the dynamic shadow map
+        /// covers around the shadow focus (just ahead of the buggy) - see
+        /// `gfx::Renderer::shadow_pass`. The texture resolution is fixed, so
+        /// raising this spends the same texel budget over more ground:
+        /// shadows reach further out but get visibly coarser-edged up close.
+        /// Lowering it sharpens nearby shadows at the cost of a shorter
+        /// shadow "horizon," most noticeable on decorations and terrain
+        /// features near the edge of the volume, which pop into (or out of)
+        /// shadow as it slides.
+        shadow_distance = 85.0, 30.0, 250.0, "shadow dist m";
     }
 
     "Fog" {
@@ -318,7 +357,7 @@ fn path() -> PathBuf {
 /// Fields that count something rather than measure it, so a fractional value
 /// on the slider would be meaningless. Snapped to whole numbers as they are
 /// dragged rather than left to land wherever the mouse does.
-const INTEGER_FIELDS: &[&str] = &["cpu_driver_count", "far_view_radius"];
+const INTEGER_FIELDS: &[&str] = &["cpu_driver_count", "near_view_radius", "far_view_radius"];
 
 /// Draws the tuning panel, editing `tuning` in place.
 ///
