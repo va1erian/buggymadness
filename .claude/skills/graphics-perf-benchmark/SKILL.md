@@ -188,3 +188,40 @@ description) so the numbers can be reproduced later.
    in this project was isolated to a specific commit and quantified (438k -&gt;
    565k triangles total, 2.7k -&gt; 13.7k largest chunk) before the fix, and
    confirmed after (452k triangles, 4.1k largest chunk - back near baseline).
+
+## When it's a *quality* regression, not a speed one: `scripts/visual-compare.sh`
+
+Everything above catches "got slower" or "got heavier." It does not catch
+"looks worse" - a shading, colour, or detail regression can have identical
+triangle counts and frame times and still be badly wrong, the way a dropped
+`bind_world` call once silently zeroed out an entire shader code path
+(normal perturbation, i.e. the fine bump-mapped detail on terrain) while
+every number `--geom-stats`/`--render-bench` reports stayed exactly the
+same. Diffing the shader source or the terrain-generation code found
+nothing, because nothing in either had changed - the bug was in which
+material was bound when the mesh was drawn, an argument value invisible to
+a `git diff` unless you already know which line to look at.
+
+`scripts/visual-compare.sh <before-ref> [after-ref] [seed]` catches that
+class of bug directly: it checks out two git refs into throwaway worktrees,
+splices a small capture harness (`tools/visual_compare_*.rs`) into each
+one's `main.rs`, and captures the exact same fixed set of world-space
+viewpoints (same seed, same coordinates, same camera heading) from both -
+see `tools/visual_compare_snippet.rs` for the list. Output lands in
+`screenshots/compare/before/<name>.png` and `.../after/<name>.png`, same
+filenames on both sides, so a direct image comparison (open both, or just
+`Read` them one after the other) is the whole workflow.
+
+The harness is deliberately built on a tiny, long-stable slice of the
+`Game` API (`Game::new`, `start_race`, `ChaseCamera::snap`, the
+`vehicle`/`terrain`/`chunks`/`camera` fields) rather than reusing
+`--render-bench` - that tool depends on things (`ChunkSpec`, the free
+camera, biome archetypes) that will not exist on an old enough "before"
+ref. That is the actual point of this tool: it has to keep working across
+a gap `--render-bench` itself can't cross, back to whatever state you
+actually want "before" to mean, not just the last commit or two.
+
+Reach for this whenever a change to shading, colour, biome tinting, fog, or
+anything else purely *visual* needs a real before/after - especially if a
+report of "this looks different now" is hard to pin down from code review
+alone, which is exactly the situation it was built to settle.
