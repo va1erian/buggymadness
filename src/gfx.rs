@@ -324,22 +324,27 @@ impl Renderer {
             self.bloom[0].texture.height(),
         );
 
-        // Bright pass: scene into bloom[0], at reduced resolution.
+        // Bright pass: scene into bloom[0], at reduced resolution. Not
+        // displayed on its own, so no flip - see blit's doc comment.
         bright.set_uniform("threshold", 0.72f32);
         blit(
             &self.scene.texture,
             Some(&self.bloom[0]),
             bright,
             bloom_size,
+            false,
         );
 
         // Two separable blur passes, ping-ponging between the bloom targets.
+        // Also unflipped - the Gaussian blur is orientation-agnostic, and
+        // these are still offscreen intermediates.
         blur.set_uniform("direction", Vec2::new(1.0 / bloom_size.x, 0.0));
         blit(
             &self.bloom[0].texture,
             Some(&self.bloom[1]),
             blur,
             bloom_size,
+            false,
         );
         blur.set_uniform("direction", Vec2::new(0.0, 1.0 / bloom_size.y));
         blit(
@@ -347,6 +352,7 @@ impl Renderer {
             Some(&self.bloom[0]),
             blur,
             bloom_size,
+            false,
         );
 
         // Composite onto the screen.
@@ -361,6 +367,7 @@ impl Renderer {
             None,
             composite,
             vec2(screen_width(), screen_height()),
+            true,
         );
 
         set_default_camera();
@@ -905,9 +912,22 @@ fn build_scene_targets(
 /// Runs one full-screen pass: draws `source` through `material` into `target`,
 /// or onto the screen when `target` is `None`.
 ///
-/// Render target textures are stored bottom up, so every blit flips vertically
-/// to keep the image the right way round.
-fn blit(source: &Texture2D, target: Option<&RenderTarget>, material: &Material, size: Vec2) {
+/// Render target textures are stored bottom up, so a blit that lands on
+/// screen (or otherwise feeds something read at the same UV as a
+/// right-way-round texture, like `composite`'s `bloom` sampler) needs
+/// `flip` to keep the image the right way round. A blit that only feeds the
+/// *next* offscreen pass in a chain (bright pass, blur) should leave `flip`
+/// false - it's never displayed on its own, and flipping mid-chain is what
+/// used to leave the bloom texture upside down relative to the scene it's
+/// composited against, since both are sampled at the same `v_uv` in the
+/// composite shader.
+fn blit(
+    source: &Texture2D,
+    target: Option<&RenderTarget>,
+    material: &Material,
+    size: Vec2,
+    flip: bool,
+) {
     let camera = Camera2D {
         zoom: vec2(2.0 / size.x, 2.0 / size.y),
         target: size * 0.5,
@@ -924,7 +944,7 @@ fn blit(source: &Texture2D, target: Option<&RenderTarget>, material: &Material, 
         WHITE,
         DrawTextureParams {
             dest_size: Some(size),
-            flip_y: true,
+            flip_y: flip,
             ..Default::default()
         },
     );
