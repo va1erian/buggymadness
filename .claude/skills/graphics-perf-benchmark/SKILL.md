@@ -89,6 +89,22 @@ count, and CPU-side mesh-building cost during chunk streaming all factor in
 too). Always follow up a `--geom-stats` win with a `--render-bench` run
 before calling a perf fix done.
 
+`--render-bench` starts a fresh `Game`, so it always measures against the
+tuning panel's *default* `far_view_radius` (the far ring's view distance,
+12 tiles / ~5.6 km as of this writing) - not whatever a saved `tuning.txt`
+happens to have. If you are specifically benchmarking a change to the far
+ring (its radius, its height bias, `ChunkCache::meshes_visible`'s frustum
+cull), that default is what moves the number; a change that only touches
+the near ring should not move it much either way, and if it does, that is
+itself worth investigating. The far ring's tiles are drawn only when
+`meshes_visible`'s coarse cone test keeps them, not unconditionally like
+the near ring's much smaller radius - a regression there specifically would
+show up as a `--render-bench` number that scales with `far_view_radius`
+far more steeply than the far ring's own tile count does (each doubling of
+the radius roughly quadruples the *resident* tile count, but should barely
+move the *drawn* one, since only what is actually ahead of the camera gets
+through the cull).
+
 After it exits, **look at the screenshots** - see below. They are the fastest
 way to confirm a geometry change didn't just get cheaper, but still looks
 like what it's supposed to (a tree that got cheaper by losing its canopy

@@ -39,9 +39,32 @@ that matters:
   invalidates the baked terrain shadow lattice, since that is marched towards
   the sun at chunk-build time; the world quietly rebakes over the next couple
   of seconds the same way it does on a seed change.
-- **Fog** - distance fog range is tunable from the panel too, defaulting inside
-  the chunk streaming radius so a chunk arriving at the edge of the world is
-  already hidden in haze rather than popping into view.
+- **Terrain LOD** - two independently-cached rings, not one mesh that
+  changes resolution: a fine near ring (`ChunkSpec::LOD0`, full tessellation
+  and scenery) for what you are actually driving on, and a coarse far ring
+  (`ChunkSpec::LOD1`, terrain only, no scenery) that reaches far past it for
+  "ultra long distance visibility." The two never draw overlapping ground on
+  purpose - the far ring skips any tile the near ring's own radius already
+  fully covers - but a tile straddling that boundary is still built and
+  drawn in full, so the two levels' independently-interpolated surfaces can
+  still meet in a thin band. A per-vertex height bias pushes the far ring's
+  surface down to settle that tie in the near ring's favour: flat on level
+  ground (a couple of metres, comfortably past ordinary depth-buffer
+  jitter), scaled up sharply by local steepness on mountains, where the far
+  ring's much coarser 16 m lattice can otherwise sit metres above the true
+  heightfield and poke through the near ring's finer one. The far ring's
+  view distance and that height bias are all tunable from the `F2` panel
+  (`far_view_radius`, `far_height_bias`, `far_height_bias_steep`) - dragging
+  the radius clears and rebuilds the far ring, the same one-time pause a
+  seed change causes. Because that radius can reach thousands of tiles, the
+  far ring is frustum-culled at draw time (a coarse horizontal cone test
+  around the camera's facing, not a true multi-plane frustum) rather than
+  drawn unconditionally the way the near ring's much smaller radius still
+  is.
+- **Fog** - distance fog range is tunable from the panel too, clamped to stay
+  inside the far ring's own live streaming radius (`far_view_radius`) so a
+  tile arriving at the edge of the world is already hidden in haze rather
+  than popping into view.
 - **Water** - after Far Cry 1. A camera-following grid displaced by travelling
   waves, carrying two procedural bump layers that scroll across each other, and
   shaded with a Fresnel mix of the water body and a *real* planar reflection:
