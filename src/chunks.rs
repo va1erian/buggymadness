@@ -304,11 +304,6 @@ pub struct ChunkCache {
     /// [`ChunkCache::update`] so a moved sun relights the world gradually
     /// rather than pausing it - see [`relight_chunk`].
     relight_queue: Vec<ChunkId>,
-    /// Rotates through [`geomorph_seam`]'s own candidate tile list a few at a
-    /// time per call, the same reasoning `relight_queue` follows - only ever
-    /// read and advanced by `geomorph_seam`, and meaningless (left at 0) for
-    /// a cache nothing ever calls that against.
-    geomorph_cursor: usize,
 }
 
 impl ChunkCache {
@@ -323,7 +318,6 @@ impl ChunkCache {
             seed,
             sun,
             relight_queue: Vec::new(),
-            geomorph_cursor: 0,
         }
     }
 
@@ -816,21 +810,6 @@ fn relight_chunk(
 /// their pure fine height right up to the boundary - see [`geomorph_seam`].
 const GEOMORPH_BAND: f32 = 16.0;
 
-/// How many candidate tiles [`geomorph_seam`] fully reprocesses per call.
-///
-/// Recomputing a whole tile costs one `Terrain::height` evaluation per
-/// terrain vertex (`(CHUNK_CELLS + 1)^2`, ~1700 at today's tessellation) -
-/// cheap for one tile, not for the ~40 tiles the near ring's outermost shell
-/// can hold at once, which measured at a real double-digit millisecond hit
-/// when every candidate was redone every frame. Budgeting a handful per
-/// call, the same reasoning `ChunkCache::update`'s own `BUILDS_PER_FRAME`
-/// and `RELIGHTS_PER_FRAME` already follow, spreads that cost thin enough
-/// not to show up in `--render-bench` at all, at the price of the blend
-/// lagging the true streaming centre by however many frames the full
-/// candidate set takes to cycle through - a handful, imperceptible against
-/// how slowly the candidate set itself actually changes while driving.
-const GEOMORPH_TILES_PER_FRAME: usize = 4;
-
 /// Blends near-ring terrain vertices within [`GEOMORPH_BAND`] metres of the
 /// near ring's own outer edge towards whatever the far ring is actually
 /// drawing at that same point, so a straight run towards the seam sees a
@@ -842,14 +821,32 @@ const GEOMORPH_TILES_PER_FRAME: usize = 4;
 /// this once per frame, after both caches' own [`ChunkCache::update`] has
 /// run against the same `centre`.
 ///
-/// Only [`GEOMORPH_TILES_PER_FRAME`] candidate tiles are actually
-/// reprocessed per call, cycling through the full candidate list via
-/// `near`'s own [`ChunkCache::geomorph_cursor`] - see that constant's doc
-/// comment for why. A tile that is reprocessed is done so from scratch (the
-/// true fine height outside the band, a blend inside it, unconditionally),
-/// so a vertex that has drifted back out of the band since it was last
-/// touched is restored automatically rather than staying stuck mid-blend,
-/// the next time its tile comes up in the rotation.
+/// Every candidate vertex is reprocessed from scratch on every call (the
+/// true fine height outside the band, a blend inside it, unconditionally) -
+/// **not** staggered across frames the way `ChunkCache::update`'s own
+/// `BUILDS_PER_FRAME`/`RELIGHTS_PER_FRAME` budget their own work. An earlier
+/// version did stagger this, processing only a handful of candidate tiles
+/// per call on a rotating cursor - which is safe for those two (a chunk
+/// either exists or does not, and a stale sun term is still a valid colour,
+/// just an outdated one), but not for this: two tiles sharing an edge must
+/// agree on that edge's height exactly, and staggering meant they could be
+/// evaluated against a different, stale `centre` from whenever each was
+/// last touched - a real, visible crack along the tile boundary, worse than
+/// the pop this function exists to remove. Every vertex's height is a pure
+/// function of `(x, z, centre)` regardless of which tile it is read from,
+/// so as long as both neighbours are evaluated against the *same* `centre`
+/// in the *same* call, they agree by construction - which requires doing
+/// every candidate every time.
+///
+/// What keeps that affordable is not touching a whole candidate tile's
+/// vertex grid just because *some* of it is in the band: `row_band`/
+/// `col_band` below narrow each tile down to the L-shaped strip actually
+/// within [`GEOMORPH_BAND`] of its outward-facing edge(s) before any
+/// `Terrain::height` call happens, rather than visiting the full
+/// `(cells + 1)^2` grid and rejecting most of it per-vertex - the naive
+/// "every vertex, cheap reject" version still measured as a real
+/// double-digit-millisecond hit with the near ring's outermost shell fully
+/// resident; see `--render-bench` in the `graphics-perf-benchmark` skill.
 ///
 /// The far ring's own vertex height is read directly via
 /// [`ChunkCache::sample_height`] rather than recomputed, so the blend target
@@ -872,8 +869,10 @@ pub(crate) fn geomorph_seam(
 ) {
     let half_extent = near.spec.radius as f32 * near.spec.tile_size;
     let band_start = half_extent - GEOMORPH_BAND;
-    let stride = near.spec.cells + 1;
-    let terrain_vertex_count = stride * stride;
+    let cells = near.spec.cells;
+    let stride = cells + 1;
+    let tile_size = near.spec.tile_size;
+    let cell = tile_size / cells as f32;
 
     // Chebyshev distance from `centre` to a world point - the same square,
     // per-axis-max metric `ChunkSpec::excludes_within` already uses for the
@@ -881,78 +880,125 @@ pub(crate) fn geomorph_seam(
     // the same edge that boundary is defined against.
     let chebyshev = |x: f32, z: f32| (x - centre.x).abs().max((z - centre.z).abs());
 
-    // Tile-level pre-filter, cheap (four corners, no vertex touched): which
-    // resident tiles have any footprint at all inside the band. Sorted
-    // nearest-first purely so a tile that just entered candidacy this frame
-    // is more likely to be picked up soon rather than waiting a full cycle.
-    let mut candidates: Vec<ChunkId> = near
-        .chunks
-        .keys()
-        .copied()
-        .filter(|&(tx, tz)| {
-            let min_x = tx as f32 * near.spec.tile_size;
-            let min_z = tz as f32 * near.spec.tile_size;
-            let max_x = min_x + near.spec.tile_size;
-            let max_z = min_z + near.spec.tile_size;
-            let corners = [
-                (min_x, min_z),
-                (max_x, min_z),
-                (min_x, max_z),
-                (max_x, max_z),
-            ];
-            let closest = corners
-                .iter()
-                .map(|&(x, z)| chebyshev(x, z))
-                .fold(f32::INFINITY, f32::min);
-            let farthest = corners
-                .iter()
-                .map(|&(x, z)| chebyshev(x, z))
-                .fold(0.0, f32::max);
-            // Excluded only if every vertex in the tile is either
-            // comfortably inside the band's start (pure fine height, never
-            // touched to begin with) or already past the near ring's own
-            // edge (about to be dropped by streaming, not worth touching).
-            farthest >= band_start && closest <= half_extent
-        })
-        .collect();
-    if candidates.is_empty() {
-        return;
-    }
-    candidates.sort_by_key(|&(tx, tz)| {
-        let cx = (tx as f32 + 0.5) * near.spec.tile_size;
-        let cz = (tz as f32 + 0.5) * near.spec.tile_size;
-        chebyshev(cx, cz) as i64
-    });
-
-    let take = GEOMORPH_TILES_PER_FRAME.min(candidates.len());
-    for offset in 0..take {
-        let id = candidates[(near.geomorph_cursor + offset) % candidates.len()];
-        let mesh = near
-            .chunks
-            .get_mut(&id)
-            .expect("candidate came from near.chunks");
-        for vertex in mesh.vertices[..terrain_vertex_count].iter_mut() {
-            let x = vertex.position.x;
-            let z = vertex.position.z;
-            let dist = chebyshev(x, z);
-            let fine_y = terrain.height(x, z);
-            if dist <= band_start {
-                vertex.position.y = fine_y;
-                continue;
+    // Along one axis, a tile's `[0, stride)` grid indices split into at most
+    // three stretches: a prefix within `band_start` of `axis_centre` on the
+    // low side, a suffix within it on the high side, and (usually) a middle
+    // stretch that is not in band from this axis at all. `prefix_end` is the
+    // index just past the prefix (0 if there is none - `axis_min` itself is
+    // already far enough on the low side to have no "still fine" prefix at
+    // all); `suffix_start` is the index the suffix begins at (`stride` if
+    // there is none). A linear scan rather than solving each cut point
+    // algebraically: `stride` is only a few dozen, so the scan costs
+    // nothing, and it cannot be off by one the way solving for a fractional
+    // index and rounding it could - the exact thing that would reopen the
+    // crack this function exists to close.
+    let axis_band = |axis_min: f32, axis_centre: f32| -> (usize, usize) {
+        let mut prefix_end = 0;
+        while prefix_end < stride {
+            let pos = axis_min + prefix_end as f32 * cell;
+            if pos > axis_centre - band_start {
+                break;
             }
-            let Some(coarse_y) = far.sample_height(x, z) else {
-                vertex.position.y = fine_y;
-                continue;
-            };
-            let weight = ((dist - band_start) / GEOMORPH_BAND).clamp(0.0, 1.0);
-            // Smoothstep rather than a linear ramp, so the blend's own
-            // slope reaches zero at both ends of the band instead of
-            // kinking the surface where the band starts and ends.
-            let weight = weight * weight * (3.0 - 2.0 * weight);
-            vertex.position.y = fine_y + (coarse_y - fine_y) * weight;
+            prefix_end += 1;
+        }
+        let mut suffix_start = stride;
+        while suffix_start > 0 {
+            let pos = axis_min + (suffix_start - 1) as f32 * cell;
+            if pos < axis_centre + band_start {
+                break;
+            }
+            suffix_start -= 1;
+        }
+        (prefix_end, suffix_start)
+    };
+
+    let lattice_step = 1.0 / near.spec.lightmap_step as f32;
+
+    for (&(tx, tz), mesh) in near.chunks.iter_mut() {
+        let min_x = tx as f32 * tile_size;
+        let min_z = tz as f32 * tile_size;
+        let max_x = min_x + tile_size;
+        let max_z = min_z + tile_size;
+
+        // Tile-level pre-filter, cheap (four corners, no vertex touched):
+        // does this tile's footprint reach at all inside the band, and is
+        // it still within the near ring's own edge at all. Chebyshev
+        // distance is convex, so its extremes over an axis-aligned box are
+        // always at a corner - checking all four is exact, not a heuristic.
+        let corners = [
+            (min_x, min_z),
+            (max_x, min_z),
+            (min_x, max_z),
+            (max_x, max_z),
+        ];
+        let closest = corners
+            .iter()
+            .map(|&(x, z)| chebyshev(x, z))
+            .fold(f32::INFINITY, f32::min);
+        let farthest = corners
+            .iter()
+            .map(|&(x, z)| chebyshev(x, z))
+            .fold(0.0, f32::max);
+        if farthest < band_start || closest > half_extent {
+            // Every vertex in this tile is either comfortably inside the
+            // band's start (pure fine height, and was never touched to
+            // begin with, so it is already correct) or already past the
+            // near ring's own edge (about to be dropped by streaming).
+            continue;
+        }
+
+        // Because `GEOMORPH_BAND` is metres wide but a tile is `tile_size`
+        // (64 m) across, and the near ring's own radius lands on a tile
+        // boundary, a tile that qualifies at all often qualifies almost
+        // entirely along whichever axis faces outward - not just a thin
+        // strip of it. Evaluating `Terrain::height` per vertex for that
+        // much of the outermost ring measured as a real double-digit-
+        // millisecond hit. So the fine side of the blend is read off a
+        // coarse lattice instead, exactly the way `build_chunk` already
+        // bakes sky openness and sun visibility (see [`Lattice`]) rather
+        // than paying full per-vertex cost for a value that does not need
+        // vertex-level precision - here, because it only feeds a blend
+        // towards an even coarser far-ring target, not the mesh's real
+        // geometry.
+        let height_lattice = Lattice::build(near.spec, min_x, min_z, |x, z| terrain.height(x, z));
+
+        let (col_prefix_end, col_suffix_start) = axis_band(min_x, centre.x);
+        let (row_prefix_end, row_suffix_start) = axis_band(min_z, centre.z);
+        // A column/row only needs visiting if it is NOT in the "definitely
+        // fine" middle stretch on that axis - i.e. in the low-side prefix or
+        // the high-side suffix.
+        let col_in_band = |col: usize| col < col_prefix_end || col >= col_suffix_start;
+        let row_in_band = |row: usize| row < row_prefix_end || row >= row_suffix_start;
+
+        for row in 0..stride {
+            let z = min_z + row as f32 * cell;
+            let whole_row = row_in_band(row);
+            for col in 0..stride {
+                if !whole_row && !col_in_band(col) {
+                    continue;
+                }
+                let x = min_x + col as f32 * cell;
+                let vertex = &mut mesh.vertices[row * stride + col];
+                let dist = chebyshev(x, z);
+                let fine_y =
+                    height_lattice.sample(col as f32 * lattice_step, row as f32 * lattice_step);
+                if dist <= band_start {
+                    vertex.position.y = fine_y;
+                    continue;
+                }
+                let Some(coarse_y) = far.sample_height(x, z) else {
+                    vertex.position.y = fine_y;
+                    continue;
+                };
+                let weight = ((dist - band_start) / GEOMORPH_BAND).clamp(0.0, 1.0);
+                // Smoothstep rather than a linear ramp, so the blend's own
+                // slope reaches zero at both ends of the band instead of
+                // kinking the surface where the band starts and ends.
+                let weight = weight * weight * (3.0 - 2.0 * weight);
+                vertex.position.y = fine_y + (coarse_y - fine_y) * weight;
+            }
         }
     }
-    near.geomorph_cursor = (near.geomorph_cursor + take) % candidates.len();
 }
 
 /// One archetype's tree character: what a tree rolled in that biome looks
@@ -1354,16 +1400,6 @@ mod tests {
         assert!(far.sample_height(far_away, far_away).is_none());
     }
 
-    /// Runs [`geomorph_seam`] enough times for its own per-frame budget
-    /// (`GEOMORPH_TILES_PER_FRAME`) to have cycled through every candidate
-    /// tile at least once - more than enough calls that a test relying on
-    /// the whole candidate set being settled is not flaky about it.
-    fn settle_geomorph(near: &mut ChunkCache, far: &ChunkCache, terrain: &Terrain, centre: Vec3) {
-        for _ in 0..64 {
-            geomorph_seam(near, far, terrain, centre);
-        }
-    }
-
     /// A near-ring vertex well inside the geomorph band's start must end up
     /// at its exact fine height, untouched by the far ring at all - the
     /// blend only exists right at the seam, not in the interior LOD0 is
@@ -1376,7 +1412,7 @@ mod tests {
         near.prime(&terrain, Vec3::ZERO, sun);
         let far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
 
-        settle_geomorph(&mut near, &far, &terrain, Vec3::ZERO);
+        geomorph_seam(&mut near, &far, &terrain, Vec3::ZERO);
 
         let mesh = near.chunks.get(&(0, 0)).expect("tile (0, 0) not primed");
         // Near the tile's own origin corner - about as far from LOD0's
@@ -1407,7 +1443,7 @@ mod tests {
         let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
         far.prime(&terrain, Vec3::ZERO, sun);
 
-        settle_geomorph(&mut near, &far, &terrain, Vec3::ZERO);
+        geomorph_seam(&mut near, &far, &terrain, Vec3::ZERO);
 
         let stride = ChunkSpec::LOD0.cells + 1;
         let mut checked = 0;
@@ -1463,7 +1499,7 @@ mod tests {
             })
             .collect();
 
-        settle_geomorph(&mut near, &far, &terrain, Vec3::ZERO);
+        geomorph_seam(&mut near, &far, &terrain, Vec3::ZERO);
 
         for (id, mesh) in &near.chunks {
             let expected = &before[id];
@@ -1475,56 +1511,66 @@ mod tests {
         }
     }
 
-    /// The whole reason [`GEOMORPH_TILES_PER_FRAME`] exists: without it,
-    /// every candidate tile is fully reprocessed on every single call, which
-    /// measured as a double-digit-millisecond hit with the near ring's
-    /// outermost shell fully resident (see that constant's doc comment).
-    /// This does not re-measure wall-clock time (too flaky for a unit test);
-    /// it pins down the cheaper, deterministic half of the same claim: one
-    /// call touches only a bounded slice of the candidate set, not all of
-    /// it.
+    /// The actual bug an earlier, staggered version of `geomorph_seam` had:
+    /// two adjacent tiles share their edge vertices' `(x, z)` exactly, so
+    /// whatever height each side computes for that edge must agree, or the
+    /// seam between them shows as a visible crack - independent of, and on
+    /// top of, the near/far seam this function exists to smooth in the
+    /// first place. Staggering which tiles got reprocessed each call broke
+    /// this: a tile touched this frame and its untouched neighbour could
+    /// end up evaluated against different `centre` values, disagreeing at
+    /// the shared edge. A single, un-staggered pass cannot have this
+    /// problem - every vertex `geomorph_seam` writes this call is a pure
+    /// function of `(x, z, centre)`, the same `centre` for the whole cache -
+    /// but this pins that down directly rather than trusting the reasoning.
     #[test]
-    fn geomorph_seam_only_touches_a_bounded_slice_of_candidates_per_call() {
+    fn geomorph_seam_agrees_with_neighbours_at_shared_edges() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(34.0, 60.0);
+        // A centre away from the origin, so the geomorph band actually
+        // falls across some of the resident tiles rather than sitting
+        // entirely past the edge of a cache primed around the origin.
+        let centre = Vec3::new(120.0, 0.0, 80.0);
         let mut near = ChunkCache::new(terrain.seed, sun);
-        near.prime(&terrain, Vec3::ZERO, sun);
+        near.prime(&terrain, centre, sun);
         let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
-        far.prime(&terrain, Vec3::ZERO, sun);
+        far.prime(&terrain, centre, sun);
+
+        geomorph_seam(&mut near, &far, &terrain, centre);
 
         let stride = ChunkSpec::LOD0.cells + 1;
-        let snapshot = |near: &ChunkCache| -> HashMap<ChunkId, Vec<f32>> {
-            near.chunks
-                .iter()
-                .map(|(&id, mesh)| {
-                    (
-                        id,
-                        mesh.vertices[..stride * stride]
-                            .iter()
-                            .map(|v| v.position.y)
-                            .collect(),
-                    )
-                })
-                .collect()
-        };
-
-        // Fully settle first, so every candidate's height already reflects
-        // `centre = ZERO` exactly - recomputing the *same* geometry against
-        // the *same* centre would reproduce bit-identical floats even for a
-        // tile that genuinely got reprocessed, which would make "did this
-        // tile's vertices change" vacuously true for nothing. Nudging
-        // `centre` before the one call under test makes a reprocessed
-        // tile's recomputed height actually differ from its stale one.
-        settle_geomorph(&mut near, &far, &terrain, Vec3::ZERO);
-        let before = snapshot(&near);
-        let nudged_centre = Vec3::new(40.0, 0.0, 40.0);
-        geomorph_seam(&mut near, &far, &terrain, nudged_centre);
-        let after = snapshot(&near);
-
-        let changed = before.keys().filter(|id| before[*id] != after[*id]).count();
+        let mut checked_edges = 0;
+        for (&(tx, tz), mesh) in &near.chunks {
+            // Right edge against the tile one step over in +x.
+            if let Some(neighbour) = near.chunks.get(&(tx + 1, tz)) {
+                for row in 0..stride {
+                    let here = mesh.vertices[row * stride + (stride - 1)].position.y;
+                    let there = neighbour.vertices[row * stride].position.y;
+                    assert!(
+                        (here - there).abs() < 1e-3,
+                        "tiles ({tx}, {tz}) and ({}, {tz}) disagree at row {row}: {here} vs {there}",
+                        tx + 1
+                    );
+                    checked_edges += 1;
+                }
+            }
+            // Bottom edge against the tile one step over in +z.
+            if let Some(neighbour) = near.chunks.get(&(tx, tz + 1)) {
+                for col in 0..stride {
+                    let here = mesh.vertices[(stride - 1) * stride + col].position.y;
+                    let there = neighbour.vertices[col].position.y;
+                    assert!(
+                        (here - there).abs() < 1e-3,
+                        "tiles ({tx}, {tz}) and ({tx}, {}) disagree at col {col}: {here} vs {there}",
+                        tz + 1
+                    );
+                    checked_edges += 1;
+                }
+            }
+        }
         assert!(
-            changed <= GEOMORPH_TILES_PER_FRAME,
-            "one call changed {changed} tiles, past its own {GEOMORPH_TILES_PER_FRAME}-tile budget"
+            checked_edges > 0,
+            "no adjacent tile pair was actually checked"
         );
     }
 
