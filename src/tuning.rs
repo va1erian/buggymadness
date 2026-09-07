@@ -232,17 +232,45 @@ tuning! {
         water_heave_damping = 4_500.0, 0.0, 20_000.0, "heave damp";
     }
 
+    "LOD" {
+        /// Far-ring tiles kept loaded in every direction, in `FAR_TILE_SIZE`
+        /// (512 m) units - this is what "view distance" actually means past
+        /// LOD0's own short radius. Doubled from the far ring's original
+        /// launch default (6) now that the LOD0/LOD1 seam holds up at
+        /// distance - see `chunks::ChunkSpec::height_bias_steepness_scale`.
+        /// Changing this clears and rebuilds the far ring, same as a seed
+        /// change - expect one visible pause right after dragging it.
+        far_view_radius = 12.0, 3.0, 24.0, "view dist (tiles)";
+        /// Flat metres the far ring's coarse mesh sits below its true
+        /// height, before the steepness scaling below - see
+        /// `chunks::ChunkSpec::height_bias`. Governs the size of the visible
+        /// step at the far ring's own outer edge on flat ground; too low and
+        /// the near/far seam can fight for a depth tie again.
+        far_height_bias = 2.0, 0.0, 10.0, "seam bias m";
+        /// Extra bias on top of the flat one above, scaled by local
+        /// steepness (0 flat, full value at a vertical wall) - see
+        /// `chunks::ChunkSpec::height_bias_steepness_scale`. This is what
+        /// actually stops the far ring's coarse geometry from poking through
+        /// the near ring on mountains; too low and it can happen again,
+        /// visible as low-res geometry flickering in and out of steep
+        /// terrain right at the seam.
+        far_height_bias_steep = 20.0, 0.0, 60.0, "seam bias (steep)";
+    }
+
     "Fog" {
         /// Distance the haze starts creeping in, in metres.
         fog_near = 140.0, 40.0, 400.0, "fog near m";
         /// Distance the world is fully hidden by, in metres. Kept inside the
-        /// far ring's loaded radius by `config::clamp_fog_range` so a tile
+        /// far ring's actual loaded radius by `config::clamp_fog_range`
+        /// (`far_view_radius`, not the old fixed constant) so a tile
         /// streaming in at the edge of the world is already invisible rather
-        /// than popping into view mid-frame. The slider's own range now
-        /// reaches past LOD0 into the far ring's territory (`#62`); its
-        /// *default* stays conservative for now - retuning it to actually
-        /// show off the extra distance is `#64`'s job.
-        fog_far = 300.0, 120.0, 2_500.0, "fog far m";
+        /// than popping into view mid-frame. The slider's range covers the
+        /// far ring's doubled default reach (`far_view_radius` = 12 tiles,
+        /// ~5.6 km); the default itself is nudged up from the original
+        /// LOD0-only-tuned 300 m so the extra distance is visible without
+        /// having to find this slider first, while staying well short of the
+        /// max so there is still headroom to push it out further.
+        fog_far = 450.0, 120.0, 6_000.0, "fog far m";
     }
 }
 
@@ -290,7 +318,7 @@ fn path() -> PathBuf {
 /// Fields that count something rather than measure it, so a fractional value
 /// on the slider would be meaningless. Snapped to whole numbers as they are
 /// dragged rather than left to land wherever the mouse does.
-const INTEGER_FIELDS: &[&str] = &["cpu_driver_count"];
+const INTEGER_FIELDS: &[&str] = &["cpu_driver_count", "far_view_radius"];
 
 /// Draws the tuning panel, editing `tuning` in place.
 ///

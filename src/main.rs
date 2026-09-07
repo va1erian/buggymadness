@@ -166,7 +166,12 @@ impl Game {
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
         let mut chunks = ChunkCache::new(seed, sun);
         chunks.prime(&terrain, vehicle.pos, sun);
-        let mut chunks_far = ChunkCache::with_spec(seed, sun, ChunkSpec::LOD1);
+        let far_spec = ChunkSpec::lod1_tuned(
+            tuning.far_view_radius.round() as i32,
+            tuning.far_height_bias,
+            tuning.far_height_bias_steep,
+        );
+        let mut chunks_far = ChunkCache::with_spec(seed, sun, far_spec);
         chunks_far.prime(&terrain, vehicle.pos, sun);
 
         Self {
@@ -216,6 +221,7 @@ impl Game {
         self.camera.snap(&self.vehicle);
         self.chunks
             .prime(&self.terrain, self.vehicle.pos, self.sun());
+        self.chunks_far.set_spec(self.far_spec());
         self.chunks_far
             .prime(&self.terrain, self.vehicle.pos, self.sun());
         self.dust.clear();
@@ -291,7 +297,23 @@ impl Game {
     /// metres, from the tuning panel - clamped so it can never expose the
     /// streaming edge (see [`config::clamp_fog_range`]).
     fn fog_range(&self) -> Vec2 {
-        config::clamp_fog_range(self.tuning.fog_near, self.tuning.fog_far)
+        config::clamp_fog_range(
+            self.tuning.fog_near,
+            self.tuning.fog_far,
+            self.tuning.far_view_radius.round() as i32,
+        )
+    }
+
+    /// The far ring's spec, built fresh from the tuning panel's `far_*`
+    /// sliders every time it is needed - see [`ChunkSpec::lod1_tuned`] and
+    /// [`chunks::ChunkCache::set_spec`], which only actually rebuilds the
+    /// far ring when this comes out different from what it already has.
+    fn far_spec(&self) -> ChunkSpec {
+        ChunkSpec::lod1_tuned(
+            self.tuning.far_view_radius.round() as i32,
+            self.tuning.far_height_bias,
+            self.tuning.far_height_bias_steep,
+        )
     }
 
     // -----------------------------------------------------------------------
@@ -487,6 +509,7 @@ impl Game {
             self.camera.position()
         };
         self.chunks.update(&self.terrain, stream_centre, self.sun());
+        self.chunks_far.set_spec(self.far_spec());
         self.chunks_far
             .update(&self.terrain, stream_centre, self.sun());
 
@@ -700,7 +723,9 @@ impl Game {
         // the same ground on purpose.
         self.renderer
             .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
-        for mesh in self.chunks_far.meshes() {
+        let forward = camera3d.target - camera3d.position;
+        let forward = Vec2::new(forward.x, forward.z);
+        for mesh in self.chunks_far.meshes_visible(eye, forward) {
             draw_mesh(mesh);
         }
         for mesh in self.chunks.meshes() {

@@ -34,10 +34,15 @@ pub const FAR_TILE_SIZE: f32 = 512.0;
 /// cell is exactly 16 m - coarse relative to LOD0's 1.6 m, but still fine
 /// enough that a hillside silhouette reads as a hill and not a facet.
 pub const FAR_TILE_CELLS: usize = 32;
-/// How many far-ring tiles are kept loaded in every direction. `FAR_RADIUS *
-/// FAR_TILE_SIZE` = ~3 km, the "ultra long distance visibility" the far ring
-/// exists for - see `chunks::ChunkSpec::LOD1`.
-pub const FAR_RADIUS: i32 = 6;
+/// How many far-ring tiles are kept loaded in every direction, by default -
+/// `far_view_radius` on the tuning panel overrides this live; see
+/// `chunks::ChunkSpec::LOD1` and `Tuning`. `FAR_RADIUS * FAR_TILE_SIZE` =
+/// ~6 km at this default, the "ultra long distance visibility" the far ring
+/// exists for - doubled from the far ring's original ~3 km reach once the
+/// LOD0/LOD1 seam (see `chunks::ChunkSpec::height_bias_steepness_scale`) was
+/// solid enough to stretch it further without the far ring's own edge
+/// becoming the next thing worth noticing.
+pub const FAR_RADIUS: i32 = 12;
 
 /// Clamps a fog window so it can never reach past the streaming radius.
 ///
@@ -48,13 +53,11 @@ pub const FAR_RADIUS: i32 = 6;
 /// the loaded radius, since the outermost ring can still be mid-build when
 /// the buggy is moving.
 ///
-/// Bounded by the far ring's reach now, not LOD0's - the far ring is the one
-/// that actually decides how much world exists to see at all. Tuning the
-/// *default* fog distance to make good use of that headroom (today's
-/// panel default is still tuned for the old, much shorter LOD0-only view)
-/// is `#64`'s job, not this clamp's.
-pub fn clamp_fog_range(near: f32, far: f32) -> Vec2 {
-    let max_far = (FAR_RADIUS - 1) as f32 * FAR_TILE_SIZE;
+/// Bounded by the far ring's *actual, live* reach - `far_radius` is
+/// `Tuning::far_view_radius`, not the compile-time `FAR_RADIUS` default,
+/// since the panel can now change how many rings are actually loaded.
+pub fn clamp_fog_range(near: f32, far: f32, far_radius: i32) -> Vec2 {
+    let max_far = (far_radius - 1).max(0) as f32 * FAR_TILE_SIZE;
     let far = far.min(max_far);
     let near = near.min(far);
     Vec2::new(near, far)
@@ -140,7 +143,7 @@ mod tests {
         // Comfortably past the tuning panel's actual maximum for fog_far -
         // this pins the clamp itself down independent of wherever that
         // panel maximum is set today.
-        let clamped = clamp_fog_range(140.0, 50_000.0);
+        let clamped = clamp_fog_range(140.0, 50_000.0, FAR_RADIUS);
         let max_far = (FAR_RADIUS - 1) as f32 * FAR_TILE_SIZE;
         assert!(
             clamped.y <= max_far,
@@ -151,10 +154,19 @@ mod tests {
     }
 
     #[test]
+    fn fog_follows_a_live_far_radius_smaller_than_the_default() {
+        // The panel can shrink the far ring well below its compile-time
+        // default; the clamp must follow that down too, not just the
+        // constant.
+        let clamped = clamp_fog_range(140.0, 50_000.0, 3);
+        assert_eq!(clamped.y, 2.0 * FAR_TILE_SIZE);
+    }
+
+    #[test]
     fn an_unclamped_fog_window_is_left_alone() {
         // Well inside the far ring's streaming radius: nothing here should
         // move.
-        let clamped = clamp_fog_range(140.0, 200.0);
+        let clamped = clamp_fog_range(140.0, 200.0, FAR_RADIUS);
         assert_eq!(clamped, Vec2::new(140.0, 200.0));
     }
 
@@ -163,7 +175,7 @@ mod tests {
         // The sliders' ranges overlap, so this combination is reachable from
         // the panel even though it makes no sense: fog starting farther out
         // than it finishes.
-        let clamped = clamp_fog_range(400.0, 120.0);
+        let clamped = clamp_fog_range(400.0, 120.0, FAR_RADIUS);
         assert!(
             clamped.x <= clamped.y,
             "fog_near {} exceeds fog_far {}",

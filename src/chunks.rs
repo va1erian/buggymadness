@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 
 use macroquad::color::Color;
-use macroquad::math::{Quat, Vec3};
+use macroquad::math::{Quat, Vec2, Vec3};
 use macroquad::models::{Mesh, Vertex};
 
 use crate::config::{
@@ -34,6 +34,16 @@ use crate::noise::Rng;
 use crate::terrain::Terrain;
 use crate::world::biomes;
 
+/// Half-angle of the cone [`ChunkCache::meshes_visible`] treats as
+/// "in front of the camera," before a tile's own angular width is added on
+/// top. Comfortably past the camera's actual horizontal half-FOV (~40-45
+/// degrees at the game's vertical FOV and a widescreen aspect, plus a
+/// little more under boost) so panning, camera lag, and anything else that
+/// makes the view direction wobble relative to the streaming centre never
+/// costs a visible pop at the screen edge - the margin is there to be
+/// wasteful in the camera's favour, not to be tight.
+const FAR_RING_CULL_HALF_ANGLE: f32 = 65.0 * std::f32::consts::PI / 180.0;
+
 /// Integer chunk coordinate on a [`ChunkSpec`]'s own grid - two caches at
 /// different tile sizes both use `(0, 0)` for the tile straddling the world
 /// origin, but disagree on how many metres that tile spans, so an id is only
@@ -43,9 +53,11 @@ type ChunkId = (i32, i32);
 /// Tile size, tessellation, lighting-lattice spacing, scenery presence and
 /// streaming radius for one level of detail's chunk mesher.
 ///
-/// A single [`ChunkCache`] is built against one spec and never changes it -
-/// a multi-resolution view of the world is several caches, one per LOD
-/// level, not one cache that varies internally. [`ChunkSpec::LOD0`] is
+/// A single [`ChunkCache`] is built against one spec at a time - a multi-
+/// resolution view of the world is several caches, one per LOD level, not
+/// one cache that varies internally - though [`ChunkCache::set_spec`] can
+/// swap it for another spec at the *same* level later, for parameters the
+/// tuning panel exposes live (see [`ChunkSpec::lod1_tuned`]). [`ChunkSpec::LOD0`] is
 /// exactly today's `CHUNK_SIZE`/`CHUNK_CELLS`/`CHUNK_RADIUS`/`LIGHTMAP_STEP`,
 /// so building against it is byte-for-byte identical to the mesher before
 /// this type existed - see `chunks::tests` for the regression coverage that
@@ -222,6 +234,27 @@ impl ChunkSpec {
         height_bias_steepness_scale: 20.0,
     };
 
+    /// [`Self::LOD1`] with its view distance and seam-hiding bias swapped
+    /// for whatever the tuning panel's `far_view_radius`, `far_height_bias`
+    /// and `far_height_bias_steep` sliders currently say, so those are
+    /// actually live rather than baked in at compile time. Everything else
+    /// (tile size, tessellation, the exclusion square against LOD0) stays
+    /// fixed: those are geometry the rest of the far ring's invariants (see
+    /// `the_far_rings_exclusion_never_exceeds_lod0s_guaranteed_minimum_reach`)
+    /// are only checked against, not things a slider should be able to move.
+    pub(crate) fn lod1_tuned(
+        radius: i32,
+        height_bias: f32,
+        height_bias_steepness_scale: f32,
+    ) -> ChunkSpec {
+        ChunkSpec {
+            radius,
+            height_bias,
+            height_bias_steepness_scale,
+            ..Self::LOD1
+        }
+    }
+
     /// Whether the tile `id` sits entirely within a square of half-extent
     /// `threshold` world metres around `centre` - the shared test behind
     /// both the build and drop sides of [`Self::inner_exclude`]'s hysteresis
@@ -286,6 +319,25 @@ impl ChunkCache {
             sun,
             relight_queue: Vec::new(),
         }
+    }
+
+    /// Swaps in a different spec at the same LOD level - a tuning-panel
+    /// change to the far ring's radius or seam bias (see
+    /// [`ChunkSpec::lod1_tuned`]) - clearing every cached tile so nothing
+    /// built under the old spec's radius, exclusion square or height bias
+    /// lingers. A no-op, cheap to call every frame, when nothing actually
+    /// changed - the same treatment a seed change gets in [`Self::update`],
+    /// just triggered by a slider instead of a new world.
+    pub(crate) fn set_spec(&mut self, spec: ChunkSpec) {
+        if spec.radius == self.spec.radius
+            && spec.height_bias == self.spec.height_bias
+            && spec.height_bias_steepness_scale == self.spec.height_bias_steepness_scale
+        {
+            return;
+        }
+        self.spec = spec;
+        self.chunks.clear();
+        self.relight_queue.clear();
     }
 
     /// Rebuilds the cache around `centre`, adding any chunk that has come into
@@ -368,6 +420,45 @@ impl ChunkCache {
 
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
         self.chunks.values()
+    }
+
+    /// The chunks that could plausibly be on screen from `eye` looking
+    /// towards `forward` (horizontal, need not be normalised) - a coarse,
+    /// horizontal-only cull: no pitch, no true frustum planes, just "is this
+    /// tile's footprint within a generous cone in front of the camera."
+    ///
+    /// Cheap because it is a handful of scalar ops per resident tile, not
+    /// per vertex, and it only matters once a cache's own radius gets large
+    /// enough that most of what it keeps loaded, at any one heading, sits
+    /// behind the camera rather than in front of it - true of the far ring
+    /// at its doubled `far_view_radius` default (625 tiles resident, a
+    /// handful actually on screen at once), not of LOD0's much tighter
+    /// radius, so only the far ring's draw call reaches for this.
+    /// [`Self::meshes`] is still what everything else (including tests) uses.
+    pub fn meshes_visible(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = &Mesh> {
+        let forward = forward.normalize_or(Vec2::X);
+        let tile_size = self.spec.tile_size;
+        // Half the tile's diagonal: the radius of a circle guaranteed to
+        // contain the whole tile, so the angular test below only ever
+        // under-culls (draws a tile it did not need to), never over-culls.
+        let bounding_radius = tile_size * std::f32::consts::SQRT_2 * 0.5;
+        self.chunks
+            .iter()
+            .filter(move |(&(tx, tz), _)| {
+                let centre =
+                    Vec2::new((tx as f32 + 0.5) * tile_size, (tz as f32 + 0.5) * tile_size);
+                let to_tile = centre - Vec2::new(eye.x, eye.z);
+                let dist = to_tile.length();
+                // The camera is inside (or right next to) this tile's own
+                // footprint - direction is meaningless at that range, and it
+                // is almost certainly on screen anyway.
+                if dist <= bounding_radius {
+                    return true;
+                }
+                let half_angle = FAR_RING_CULL_HALF_ANGLE + (bounding_radius / dist).atan();
+                to_tile.normalize_or(forward).dot(forward) >= half_angle.cos()
+            })
+            .map(|(_, mesh)| mesh)
     }
 
     /// The chunks within `radius` metres of `centre`, for the shadow pass.
