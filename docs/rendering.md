@@ -60,7 +60,16 @@ that matters:
   far ring is frustum-culled at draw time (a coarse horizontal cone test
   around the camera's facing, not a true multi-plane frustum) rather than
   drawn unconditionally the way the near ring's much smaller radius still
-  is.
+  is. On top of the height bias, `chunks::geomorph_seam` blends near-ring
+  vertices within a thin band of the near ring's own outer edge towards the
+  far ring's actual rendered height at that point, so a straight run
+  towards the boundary sees a smooth ramp rather than the near ring's own
+  edge snapping straight to the (biased-down) far ring the instant a tile
+  streams out. Spread across several frames rather than done all at once -
+  recomputing every candidate vertex's height every frame measured as a
+  real hitch - so the blend itself lags the streaming centre by a handful
+  of frames, imperceptible against how slowly the boundary actually moves
+  while driving.
 - **Fog** - distance fog range is tunable from the panel too, clamped to stay
   inside the far ring's own live streaming radius (`far_view_radius`) so a
   tile arriving at the edge of the world is already hidden in haze rather
