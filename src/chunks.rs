@@ -99,10 +99,25 @@ pub(crate) struct ChunkSpec {
     /// at all (LOD0).
     pub inner_exclude_drop_margin: f32,
     /// Whether tiles at this level get a downward skirt around their
-    /// perimeter - see [`add_skirt`]. Only meaningful for a level whose tile
-    /// size disagrees with whatever borders it: LOD0's own neighbours share
-    /// its exact tessellation, so an LOD0-to-LOD0 seam already matches
-    /// vertex-for-vertex with no help needed.
+    /// perimeter - see [`add_skirt`].
+    ///
+    /// Currently `false` on every spec, [`ChunkSpec::LOD1`] included - kept
+    /// as a per-tile, all-four-edges knob rather than removed outright,
+    /// because it is the wrong shape for the problem, not a dead idea: a
+    /// tile's four edges are not equally in need of one. Only the outer
+    /// face of the far ring's own last ring, and the inner face of tiles
+    /// bordering LOD0, ever border a different tessellation - the other two
+    /// (sometimes three, sometimes four) sides of most tiles border another
+    /// LOD1 tile at the *same* resolution, which was never cracked to begin
+    /// with. A first version skirted all four edges of every tile
+    /// unconditionally; the result was a visible dark line tracing every
+    /// internal LOD1-to-LOD1 boundary - the far ring's own 512 m grid,
+    /// outlined across the whole horizon, which read as worse than any
+    /// crack it might have covered. Making this actually per-edge needs
+    /// each tile to know at build time whether its specific neighbour in
+    /// each direction will also be built (the streaming centre, not just
+    /// the tile's own id) - real, scoped follow-up work, not a same-ticket
+    /// fix; `height_bias` alone is carrying the LOD0/LOD1 seam for now.
     pub skirt: bool,
     /// Metres subtracted from every vertex's height at this level. `0.0` for
     /// a level nothing else ever overlaps (LOD0).
@@ -164,10 +179,13 @@ impl ChunkSpec {
         // `the_far_rings_exclusion_never_exceeds_lod0s_guaranteed_minimum_reach`,
         // which this margin must stay under too.
         inner_exclude_drop_margin: FAR_TILE_SIZE * 0.25,
-        skirt: true,
+        // Not skirted - see `skirt`'s doc comment for why a tile's own
+        // internal (LOD1-to-LOD1) edges must never get one, and why that
+        // ruled out unconditional per-tile skirting rather than just this
+        // one field.
+        skirt: false,
         // Comfortably past what floating-point noise or depth-buffer
-        // precision could plausibly close back up at this distance, and
-        // still a fraction of the 6 m skirt depth it sits alongside.
+        // precision could plausibly close back up at this distance.
         height_bias: 2.0,
     };
 
@@ -1227,9 +1245,11 @@ mod tests {
     fn a_far_ring_tile_carries_no_scenery() {
         let terrain = Terrain::new(11);
         let stride = ChunkSpec::LOD1.cells + 1;
-        // Four walls, `stride - 1` quads each, four vertices per quad -
-        // see add_skirt.
-        let skirt_vertices = 4 * (stride - 1) * 4;
+        // Universal per-tile skirting is off (see ChunkSpec::skirt's doc
+        // comment - it painted a visible dark line along every internal
+        // LOD1-to-LOD1 boundary), so a far tile's mesh should be exactly its
+        // terrain grid today. Revisit this alongside that field if it is
+        // ever turned back on for specific edges.
         for radius in 0..4 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
@@ -1241,8 +1261,8 @@ mod tests {
                     );
                     assert_eq!(
                         mesh.vertices.len(),
-                        stride * stride + skirt_vertices,
-                        "far tile ({dx}, {dz}) carried scenery past its terrain grid and skirt"
+                        stride * stride,
+                        "far tile ({dx}, {dz}) carried scenery past its terrain grid"
                     );
                 }
             }
