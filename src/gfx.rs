@@ -42,6 +42,11 @@ const SHADOW_DEPTH: f32 = 420.0;
 const WATER_EXTENT: f32 = 620.0;
 const WATER_CELLS: usize = 128;
 
+/// Metres the water plane sits above `WATER_LEVEL` - see [`water_grid`]'s doc
+/// comment for why a flat plane exactly at `WATER_LEVEL` fights the rising
+/// shoreline for depth, worst from far off at a shallow angle.
+const WATER_BIAS: f32 = 0.15;
+
 /// The seabed under the water grid is sampled every this many cells and
 /// interpolated across the vertices in between.
 ///
@@ -982,6 +987,18 @@ fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
 /// the depth tint. That height is interpolated off a coarser lattice rather than
 /// being one `Terrain::height` call per vertex, which would be sixteen thousand
 /// noise evaluations per rebuild.
+///
+/// The plane itself sits at `WATER_LEVEL + WATER_BIAS`, not exactly
+/// `WATER_LEVEL`: the shader never discards on dry land (see
+/// `water_fragment`'s `alpha`/`foam` - a wet shoreline edge fades rather than
+/// cuts), so the water plane draws, alpha-blended, over every shoreline it
+/// crosses. A flat plane and the rising terrain surface are then nearly
+/// coplanar right along that crossing, and depth precision is worst exactly
+/// where a shore is seen from far off and at a shallow angle - both true of
+/// this game's own long sightlines. A few centimetres of upward bias settles
+/// that fight in the water's favour every time, invisible on the water
+/// itself (its own waves move it far more than this) and imperceptible as a
+/// "float" at the shoreline.
 fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
     // `Mesh::indices` is `Vec<u16>`: past this, indices silently wrap and the
     // mesh scrambles rather than failing loudly.
@@ -1043,7 +1060,7 @@ fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
         for column in 0..stride {
             let x = origin_x + column as f32 * cell;
             let z = origin_z + row as f32 * cell;
-            let mut vertex = Vertex::new(x, WATER_LEVEL, z, 0.0, 0.0, WHITE);
+            let mut vertex = Vertex::new(x, WATER_LEVEL + WATER_BIAS, z, 0.0, 0.0, WHITE);
             vertex.normal = Vec4::new(0.0, 1.0, 0.0, sample(x, z));
             vertices.push(vertex);
         }
