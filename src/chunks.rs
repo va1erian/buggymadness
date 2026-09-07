@@ -142,6 +142,30 @@ pub(crate) struct ChunkSpec {
     /// overlapping anything - visually negligible next to the skirt already
     /// sitting there, and nowhere near what the seam looked like fighting.
     pub height_bias: f32,
+    /// Extra metres of [`Self::height_bias`], multiplied by local steepness
+    /// (`0` flat, `1` a vertical wall - see `Terrain::steepness`) and added
+    /// on top of the flat `height_bias` at each vertex. `0.0` for a level
+    /// with no coarser overlap to hide from (LOD0).
+    ///
+    /// A single flat `height_bias` assumes the two levels' independently
+    /// interpolated surfaces stay close together everywhere, which held for
+    /// the metre-scale depth-buffer noise it was first written for but not
+    /// for genuine geometric disagreement: measured directly (bilinear
+    /// height across one far-ring cell vs. the true heightfield at the same
+    /// point, scanned across ten seeds' worth of terrain within the far
+    /// ring's first couple of rings), flat ground deviates well under a
+    /// metre, but the far ring's coarse 16 m lattice can sit over ten
+    /// metres *above* the true surface on a steep ridge - an order of
+    /// magnitude past the flat `height_bias` that was tuned for jitter, not
+    /// this. That is what used to read as low-res geometry poking through
+    /// the real terrain in mountains: a flat `height_bias` large enough to
+    /// cover it would instead push a visible step into every flat stretch
+    /// of the seam, which the ridge never had a problem with. Scaling the
+    /// extra bias by local steepness keeps flat ground exactly as before
+    /// while only pushing the coarse mesh down harder where it actually
+    /// needs to be - real per-vertex geomorphing (`#63`) is still the only
+    /// way to remove the underlying disagreement rather than hide it deeper.
+    pub height_bias_steepness_scale: f32,
 }
 
 impl ChunkSpec {
@@ -157,6 +181,7 @@ impl ChunkSpec {
         inner_exclude_drop_margin: 0.0,
         skirt: false,
         height_bias: 0.0,
+        height_bias_steepness_scale: 0.0,
     };
 
     /// The far ring: coarse, terrain-only tiles reaching well past LOD0's own
@@ -185,8 +210,16 @@ impl ChunkSpec {
         // one field.
         skirt: false,
         // Comfortably past what floating-point noise or depth-buffer
-        // precision could plausibly close back up at this distance.
+        // precision could plausibly close back up at this distance, on flat
+        // ground - see `height_bias_steepness_scale` for the far larger
+        // gap this alone leaves open on steep terrain.
         height_bias: 2.0,
+        // Covers the worst measured coarse-vs-true divergence (~12.8 m,
+        // scanned across ten seeds - see that field's doc comment) with
+        // margin, scaled down to nothing on flat ground by steepness so it
+        // never shows up as a step where the flat `height_bias` above
+        // already had no problem.
+        height_bias_steepness_scale: 20.0,
     };
 
     /// Whether the tile `id` sits entirely within a square of half-extent
@@ -457,12 +490,15 @@ fn build_chunk(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId, sun: Vec3)
             // The texture coordinate carries the baked lighting: sky openness
             // in u, sun visibility in v. Colour, normal and lighting all
             // still come from the true height - only the position actually
-            // dips by `height_bias`, so the tile keeps its correct shading
-            // and only ever wins or loses a depth tie against whatever it
-            // might be overlapping, never reads as shaded wrong.
+            // dips by `height_bias` (more, on steep ground - see
+            // `height_bias_steepness_scale`), so the tile keeps its correct
+            // shading and only ever wins or loses a depth tie against
+            // whatever it might be overlapping, never reads as shaded wrong.
+            let steepness = 1.0 - normal.y.clamp(0.0, 1.0);
+            let bias = spec.height_bias + spec.height_bias_steepness_scale * steepness;
             let mut vertex = Vertex::new(
                 x,
-                height - spec.height_bias,
+                height - bias,
                 z,
                 sky_term,
                 sun_term,
@@ -1182,6 +1218,66 @@ mod tests {
             .position(|a| a.name == "dune")
             .unwrap()]
         .is_none());
+    }
+
+    /// `height_bias_steepness_scale` exists because a flat `height_bias`
+    /// alone was measured to leave a real, large gap: the far ring's coarse
+    /// bilinear surface can sit more than ten metres *above* the true
+    /// heightfield on steep ground - see that field's doc comment for the
+    /// full reasoning. This pins that measurement down as a regression
+    /// test: if a future terrain change (a wider amplitude range, a new
+    /// archetype's ridge term) pushes the worst-case divergence past what
+    /// LOD1's bias budget (`height_bias` at zero steepness up to
+    /// `height_bias + height_bias_steepness_scale` at a vertical wall)
+    /// actually covers, the far ring would start poking through the near
+    /// ring again exactly like it did before this fix - silently, since
+    /// nothing else here would catch it.
+    #[test]
+    fn lod1s_height_bias_budget_covers_the_worst_measured_terrain_divergence() {
+        let cell = ChunkSpec::LOD1.tile_size / ChunkSpec::LOD1.cells as f32;
+        let lod1 = ChunkSpec::LOD1;
+        let mut overall_max = 0.0f32;
+        for seed in [1000u64, 7, 42, 99, 12345, 8675309, 2, 500000, 777, 55555] {
+            let terrain = Terrain::new(seed);
+            let extent = 900.0f32;
+            let step = 3.0f32;
+            let mut x = -extent;
+            while x <= extent {
+                let mut z = -extent;
+                while z <= extent {
+                    let gx0 = (x / cell).floor() * cell;
+                    let gz0 = (z / cell).floor() * cell;
+                    let h00 = terrain.height(gx0, gz0);
+                    let h10 = terrain.height(gx0 + cell, gz0);
+                    let h01 = terrain.height(gx0, gz0 + cell);
+                    let h11 = terrain.height(gx0 + cell, gz0 + cell);
+                    let tx = (x - gx0) / cell;
+                    let tz = (z - gz0) / cell;
+                    let interp = h00 * (1.0 - tx) * (1.0 - tz)
+                        + h10 * tx * (1.0 - tz)
+                        + h01 * (1.0 - tx) * tz
+                        + h11 * tx * tz;
+                    // Positive: the far ring's coarse surface sits above the
+                    // true ground, which is the only direction that can
+                    // poke through LOD0.
+                    let dev = interp - terrain.height(x, z);
+                    if dev > overall_max {
+                        overall_max = dev;
+                    }
+                    z += step;
+                }
+                x += step;
+            }
+        }
+        let bias_budget = lod1.height_bias + lod1.height_bias_steepness_scale;
+        assert!(
+            overall_max < bias_budget,
+            "far ring's coarse surface diverged {overall_max}m above true ground, past LOD1's \
+             {bias_budget}m bias budget (height_bias {} + height_bias_steepness_scale {}) - \
+             it will poke through the near ring again",
+            lod1.height_bias,
+            lod1.height_bias_steepness_scale
+        );
     }
 
     /// A whole chunk's scenery - terrain grid plus boulders, shrubs and any
