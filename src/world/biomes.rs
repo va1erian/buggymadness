@@ -160,6 +160,10 @@ pub(crate) const ALPINE: usize = 0;
 /// roads pass (`crate::world::roads`) can penalise routing a road through
 /// marsh without hard-coding `5`.
 pub(crate) const WETLAND: usize = 5;
+/// Index of the dune archetype within [`ARCHETYPES`] - true desert, the
+/// other extreme `crate::world::settlements`' habitability score
+/// penalises alongside alpine's bare rock.
+pub(crate) const DUNE: usize = 4;
 
 /// The archetype table. Order matters only in that it fixes each archetype's
 /// index (and therefore the byte written into [`super::WorldField::biome`]

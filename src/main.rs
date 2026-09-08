@@ -1208,6 +1208,9 @@ struct Options {
     /// Print the routed road network's site and edge stats for both cost
     /// profiles and exit, instead of opening a window.
     road_stats: bool,
+    /// Print every settlement grown from the road network - site count,
+    /// block/parcel counts - and exit, instead of opening a window.
+    settlement_stats: bool,
     /// Skip the title screen and start straight in noclip at this eye
     /// position and look orientation - `x,y,z,yaw,pitch`, the exact fields
     /// a screenshot filename already carries (see `save_screenshot`), so
@@ -1227,6 +1230,7 @@ fn parse_args() -> Options {
         render_bench: false,
         biome_tour: false,
         road_stats: false,
+        settlement_stats: false,
         spawn_at: None,
     };
     let mut args = std::env::args().skip(1);
@@ -1243,6 +1247,7 @@ fn parse_args() -> Options {
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
             "--road-stats" => options.road_stats = true,
+            "--settlement-stats" => options.settlement_stats = true,
             "--spawn-at" => {
                 options.spawn_at = args.next().and_then(|value| parse_spawn_at(&value));
             }
@@ -1571,36 +1576,131 @@ fn road_stats(seed: u64) {
             stamp_seconds * 1000.0,
         );
         if let Some(site) = nearest_site {
-            // Hover back and up from the site rather than spawning right on
-            // top of it looking straight down - an oblique approach shot,
-            // the same framing `biome_tour_waypoints` uses, so the corridor
-            // actually reads as a road in frame instead of a single point
-            // directly underfoot.
-            const BACK_OFFSET: f32 = 55.0;
-            const EYE_HEIGHT: f32 = 40.0;
-            let eye_xz = site.pos + Vec2::new(BACK_OFFSET, BACK_OFFSET);
-            let eye_y = terrain.height(eye_xz.x, eye_xz.y) + EYE_HEIGHT;
-            let to_site = Vec3::new(
-                site.pos.x - eye_xz.x,
-                terrain.height(site.pos.x, site.pos.y) - eye_y,
-                site.pos.y - eye_xz.y,
-            );
-            let yaw = to_site.z.atan2(to_site.x).to_degrees();
-            let pitch = (to_site.y / to_site.length())
-                .clamp(-1.0, 1.0)
-                .asin()
-                .to_degrees();
             println!(
                 "    nearest site to origin: {:?} at ({:.0}, {:.0}), {:.0} m away - see it now: \
-                 --seed {seed} --spawn-at {:.0},{eye_y:.0},{:.0},{yaw:.0},{pitch:.0}",
+                 --seed {seed} {}",
                 site.kind,
                 site.pos.x,
                 site.pos.y,
                 site.pos.length(),
-                eye_xz.x,
-                eye_xz.y,
+                spawn_at_command(&terrain, site.pos),
             );
         }
+    }
+}
+
+/// An oblique-approach `--spawn-at` argument (`x,y,z,yaw,pitch`) looking
+/// down at `target` from up and behind it - the same framing
+/// `biome_tour_waypoints` uses, so whatever is at `target` actually reads
+/// as something in frame rather than a single point directly underfoot.
+/// Shared by `--road-stats` and `--settlement-stats`, both of which point
+/// at a spot the arena's ~4 km extent makes otherwise easy to never
+/// stumble across on foot.
+fn spawn_at_command(terrain: &Terrain, target: Vec2) -> String {
+    const BACK_OFFSET: f32 = 55.0;
+    const EYE_HEIGHT: f32 = 40.0;
+    let eye_xz = target + Vec2::new(BACK_OFFSET, BACK_OFFSET);
+    let eye_y = terrain.height(eye_xz.x, eye_xz.y) + EYE_HEIGHT;
+    let to_target = Vec3::new(
+        target.x - eye_xz.x,
+        terrain.height(target.x, target.y) - eye_y,
+        target.y - eye_xz.y,
+    );
+    let yaw = to_target.z.atan2(to_target.x).to_degrees();
+    let pitch = (to_target.y / to_target.length())
+        .clamp(-1.0, 1.0)
+        .asin()
+        .to_degrees();
+    format!(
+        "--spawn-at {:.0},{eye_y:.0},{:.0},{yaw:.0},{pitch:.0}",
+        eye_xz.x, eye_xz.y
+    )
+}
+
+/// Prints every settlement grown from the road network - the routing-only
+/// counterpart to `--road-stats` for a pass with no mesh or terrain
+/// footprint of its own yet: how many settlements, and each one's block
+/// and parcel counts - along with a `--spawn-at` command for the one
+/// nearest the origin, since settlements inherit the same "could be
+/// anywhere in ~4 km" problem `--road-stats` already has.
+fn settlement_stats(seed: u64) {
+    let terrain = Terrain::new(seed);
+    let network = roads::generate(&terrain, &roads::GRADED);
+    let settlements = world::settlements::generate(&terrain, &network, &roads::GRADED);
+
+    println!(
+        "settlement stats for seed {seed}: {} settlements",
+        settlements.len()
+    );
+    for (i, settlement) in settlements.iter().enumerate() {
+        let parcels: usize = settlement.blocks.iter().map(|b| b.parcels.len()).sum();
+        let block_area: f32 = settlement
+            .blocks
+            .iter()
+            .map(|b| b.polygon[0].distance(b.polygon[1]) * b.polygon[1].distance(b.polygon[2]))
+            .sum();
+        // Longest street segment, as a cheap sanity check that the grid
+        // wasn't built with some wildly stretched-out spacing - every
+        // segment should be close to BLOCK_PITCH or its diagonal.
+        let longest_street = settlement
+            .street_edges
+            .iter()
+            .map(|e| {
+                settlement.streets[e.a]
+                    .pos
+                    .distance(settlement.streets[e.b].pos)
+            })
+            .fold(0.0f32, f32::max);
+        let smallest_footprint = settlement
+            .blocks
+            .iter()
+            .flat_map(|b| &b.parcels)
+            .map(|p| {
+                p.footprint[0].distance(p.footprint[1]) * p.footprint[1].distance(p.footprint[2])
+            })
+            .fold(f32::INFINITY, f32::min);
+        // How much of each parcel's own lot the setback actually eats,
+        // averaged - a sanity check that SETBACK isn't so large relative to
+        // TARGET_FRONTAGE that most lots lose the majority of their area.
+        let (lot_area, footprint_area): (f32, f32) = settlement
+            .blocks
+            .iter()
+            .flat_map(|b| &b.parcels)
+            .map(|p| {
+                let lot = p.polygon[0].distance(p.polygon[1]) * p.polygon[1].distance(p.polygon[2]);
+                let footprint = p.footprint[0].distance(p.footprint[1])
+                    * p.footprint[1].distance(p.footprint[2]);
+                (lot, footprint)
+            })
+            .fold((0.0, 0.0), |(la, fa), (l, f)| (la + l, fa + f));
+        let setback_coverage_pct = if lot_area > 0.0 {
+            footprint_area / lot_area * 100.0
+        } else {
+            0.0
+        };
+        let anchor_x = settlement.anchor.x;
+        let anchor_y = settlement.anchor.y;
+        let street_nodes = settlement.streets.len();
+        let street_segments = settlement.street_edges.len();
+        let block_count = settlement.blocks.len();
+        let distance_from_origin = settlement.anchor.length();
+        println!(
+            "  {i}: anchor ({anchor_x:.0}, {anchor_y:.0}), {street_nodes} street nodes, \
+             {street_segments} street segments (longest {longest_street:.0} m), \
+             {block_count} blocks ({block_area:.0} m^2 total), {parcels} parcels \
+             (smallest footprint {smallest_footprint:.0} m^2, setback leaves \
+             {setback_coverage_pct:.0}% of lot area), {distance_from_origin:.0} m from origin",
+        );
+    }
+
+    if let Some(nearest) = settlements
+        .iter()
+        .min_by(|a, b| a.anchor.length().partial_cmp(&b.anchor.length()).unwrap())
+    {
+        println!(
+            "  nearest to origin: see it now: --seed {seed} {}",
+            spawn_at_command(&terrain, nearest.anchor)
+        );
     }
 }
 
@@ -1993,6 +2093,11 @@ async fn main() {
 
     if options.road_stats {
         road_stats(seed);
+        return;
+    }
+
+    if options.settlement_stats {
+        settlement_stats(seed);
         return;
     }
 

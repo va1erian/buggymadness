@@ -100,6 +100,36 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   than open ground, wetland grips worse) - the same per-wheel hook
   `in_water` already used.
 
+## Settlements
+
+[`src/world/settlements.rs`](../src/world/settlements.rs) sites and grows
+settlements from the road network, purely as data - it never touches the
+overlay or a mesh, the same "where, not what" split the road passes settled.
+It is not wired into `Terrain::new`: nothing consumes it yet (levelled pads
+are #36, buildings are #35), so nothing should pay to build it on every boot
+until something does - call `settlements::generate` directly, or use
+`--settlement-stats`, to inspect it today.
+
+A settlement grows from a point on an existing road edge rather than being
+sited independently and connected up afterward - candidates are gathered by
+marching every road edge's polyline, scored on flatness, closeness to open
+water and how habitable the biome underneath is (alpine and dune both
+penalised), and the highest-scoring well-spaced subset kept. From each
+anchor, a small regular grid of blocks grows aligned to the road's own
+tangent there - snapped branch angles at exactly 90 degrees, and short
+cycles closed for free since every block is already a closed rectangle by
+construction, rather than the full Parish & Müller (2001) L-system the
+issue's own reference names (overkill at the scale of a handful of blocks
+around one road anchor, per that reference's own caveat). Each block is
+tested against a slope limit and against overlapping the road it grew from
+or open water, and dropped if it fails either; kept blocks are inset for a
+verge, then recursively halved along their longer axis until each piece's
+own frontage is close to a target width - closed-form, always terminating,
+no iterative relaxation to chase unlike the curvature/grade passes above.
+Each resulting parcel is inset once more by a setback to produce a
+footprint, checked again directly against the road corridor and open water
+rather than only trusted from how the block it sits in was placed.
+
 ## Determinism
 
 Everything above runs from the seed alone, with a fixed iteration order
@@ -136,6 +166,11 @@ touched `Terrain::new` or `WorldField` - not in the test.
   starts (that's issue #45, "lay the course out on the road network," not
   done yet), so a road can be many hundreds of metres from a normal spawn
   point and easy to never stumble across while just driving.
+- `--settlement-stats` builds every settlement the road network supports and
+  prints each one's street node/segment counts, block count and total area,
+  parcel count, and how much of a parcel's own lot the setback leaves as
+  footprint - plus, as with `--road-stats`, a ready-to-paste `--spawn-at`
+  command for the settlement nearest the origin.
 - `--spawn-at x,y,z,yaw,pitch` skips the title screen and starts already in
   noclip at that eye position and look orientation - the same five fields a
   screenshot filename or `--road-stats`' own suggestion carries, so a spot
