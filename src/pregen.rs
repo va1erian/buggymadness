@@ -1,26 +1,19 @@
-//! `--pregen-bench`: per-phase timing for whatever runs before the world is
-//! playable.
+//! `--pregen-bench`: timing for whatever runs before the world is playable.
 //!
-//! [`Terrain::new`] runs erosion and biome-province generation internally
-//! (see [`crate::world::erosion`] and [`crate::world::biomes`]), each a
-//! pre-generation pass over the same seed and each a candidate for turning
-//! "the world takes a moment to load" into an actual regression nobody
-//! notices until a course feels laggy to start - which is exactly why this
-//! exists, even though it can only report their *combined* cost: both run
-//! inside `Terrain::new` rather than as separate steps this module calls, so
-//! there is nothing to time individually without either pass exposing its
-//! own entry point.
-//!
-//! Road-network generation ([`crate::world::roads`], #31) is the first pass
-//! that *does* run as its own timed step, since it deliberately stays
-//! outside `Terrain::new` - see that module's doc comment for why - so its
-//! own `phase(...)` call below times it in isolation rather than folded into
-//! `Terrain::new`'s own line.
+//! [`Terrain::new`] runs erosion, biome provinces, route finding and road
+//! geometry internally (see [`crate::world::erosion`],
+//! [`crate::world::biomes`], [`crate::world::roads`] and
+//! [`crate::world::road_geometry`]) - four pre-generation passes over the
+//! same seed, each a candidate for turning "the world takes a moment to
+//! load" into an actual regression nobody notices until a course feels
+//! laggy to start, which is exactly why this exists even though it can only
+//! report their *combined* cost: all four run inside `Terrain::new` rather
+//! than as separate steps this module calls, so there is nothing to time
+//! individually without one of them exposing its own entry point.
 
 use std::time::Instant;
 
 use crate::terrain::Terrain;
-use crate::world::roads;
 
 /// One timed phase of pregeneration, in the order it ran.
 struct Phase {
@@ -48,17 +41,9 @@ pub fn run(seed: u64) {
 
     let terrain = phase(
         &mut phases,
-        "Terrain::new (erosion + biome provinces)",
+        "Terrain::new (erosion + biomes + roads)",
         || Terrain::new(seed),
     );
-
-    // Runs as its own step after Terrain::new, not inside it - see
-    // `crate::world::roads`'s module doc for why. #32 (road geometry) will
-    // want the network itself once it exists to stamp; for now this only
-    // times site selection plus the A* topology solve.
-    let network = phase(&mut phases, "road network (#31)", || {
-        roads::generate(&terrain, &roads::GRADED)
-    });
 
     let total: f64 = phases.iter().map(|p| p.seconds).sum();
     let name_width = phases
@@ -88,15 +73,9 @@ pub fn run(seed: u64) {
     }
 
     println!(
-        "  ({} road sites, {} edges)",
-        network.sites.len(),
-        network.edges.len()
+        "  ({} road overlay cells stamped - --road-stats breaks the network itself down further)",
+        terrain.field().overlay().len()
     );
-
-    // Keep `terrain` around for the duration of the report - a future phase
-    // reads and writes it, and dropping it early here would be the first
-    // thing that trips someone up wiring one in.
-    let _ = terrain;
 }
 
 /// Times `f` and records it as a phase, returning `f`'s result.

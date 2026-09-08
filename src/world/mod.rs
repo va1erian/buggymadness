@@ -25,16 +25,15 @@ pub(crate) mod biomes;
 pub(crate) mod erosion;
 mod grid;
 mod overlay;
+pub(crate) mod road_geometry;
 pub(crate) mod roads;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 pub use grid::Grid;
-// OverlayCell has no non-test caller yet - #32 (road geometry) and #36
-// (terrain adaptation) are the first ones that will construct it - so it is
-// only "unused" until then.
-#[allow(unused_imports)]
+// #32's road_geometry pass is OverlayCell's first real constructor - #36
+// (terrain adaptation) will be the second.
 pub use overlay::{Overlay, OverlayCell};
 
 /// Cells across one edge of the coarse height, flow and surface grids.

@@ -16,15 +16,18 @@
 //! 3. A fine *chatter* octave for surface texture, small enough to feel through
 //!    the suspension without shaking the camera apart.
 //!
-//! [`Terrain::new`] runs two pregen passes into the residual field before
-//! anything ever samples it: erosion and hydrology (see
-//! [`crate::world::erosion`]), which carve the height residual and flow
-//! layers, and biome provinces (see [`crate::world::biomes`]), which fill in
-//! the biome and surface layers from Worley cells and climate noise. Roads and
-//! building pads (later issues) will add more. Every other method here -
-//! `normal`, `steepness`, `sun_visibility`, `sky_openness`, `nearest_dry_land`,
-//! all going through `height` rather than touching the noise directly - picks
-//! up whatever every pass writes for free.
+//! [`Terrain::new`] runs three pregen passes before anything ever samples the
+//! field: erosion and hydrology (see [`crate::world::erosion`]), which carve
+//! the height residual and flow layers; biome provinces (see
+//! [`crate::world::biomes`]), which fill in the biome and surface layers from
+//! Worley cells and climate noise; and route finding plus road geometry (see
+//! [`crate::world::roads`] and [`crate::world::road_geometry`]), which read
+//! the fully-erosion-and-biome-baked `Terrain` the first two passes leave
+//! behind and stamp a road network's corridors into the fine overlay. Building
+//! pads (a later issue) will add more. Every other method here - `normal`,
+//! `steepness`, `sun_visibility`, `sky_openness`, `nearest_dry_land`, all
+//! going through `height` rather than touching the noise directly - picks up
+//! whatever every pass writes for free.
 
 use macroquad::math::{Vec2, Vec3};
 
@@ -142,8 +145,9 @@ pub(crate) fn alpine_ridge_term(
 /// Ground height at a world position from the analytic base, the baked
 /// residual and the alpine ridge term alone - everything [`Terrain::height`]
 /// computes except the fine overlay, which is empty at pregen time anyway
-/// (roads and building pads, both later issues than whatever is reading
-/// this, are the overlay's only writers). This is what a pregen pass reads
+/// (the overlay's only writers - road corridors, and building pads, a later
+/// issue - both run after erosion and biomes have already finished, see
+/// `Terrain::new`). This is what a pregen pass reads
 /// when it needs the ground's real shape and has only a `WorldField` and a
 /// seed, not a live `Terrain` - the roads solver costing a candidate route's
 /// grade, for one.
@@ -181,11 +185,32 @@ impl Terrain {
         let mut field = WorldField::empty(seed);
         crate::world::erosion::generate(&mut field, seed);
         biomes::generate(&mut field, seed);
-        Self {
+        let mut terrain = Self {
             seed,
             params: AnalyticParams::derive(seed),
             field,
-        }
+        };
+
+        // Roads run as a third, later pass rather than alongside the two
+        // above: unlike erosion and biomes (which only ever write into
+        // their own disjoint grids), routing and stamping need a working
+        // Terrain to query - `roads::generate` reads `Terrain::height` and
+        // `Terrain::steepness`, both already folding in erosion and biome
+        // data - so it has to run against a `Terrain` that already has
+        // those two passes baked in, not the bare `WorldField` erosion and
+        // biomes themselves work from. See `crate::world::roads`'s module
+        // doc for why the network and the corridor stamp are computed
+        // against the *pristine* terrain (no overlay yet) rather than
+        // reading and writing the same field at once.
+        let network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
+        let overlay = crate::world::road_geometry::stamp_network(
+            &terrain,
+            &network,
+            &crate::world::roads::GRADED,
+        );
+        *terrain.field.overlay_mut() = overlay;
+
+        terrain
     }
 
     /// The pure analytic height, with no baked residual - the terrain shape

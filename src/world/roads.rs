@@ -15,14 +15,15 @@
 //!
 //! This is deliberately a *routing* pass, not a *building* one: it never
 //! touches [`crate::world::WorldField::overlay`] or bakes anything into a
-//! mesh. #32 (road geometry) is what turns a [`RoadNetwork`]'s polylines
-//! into cut-and-fill overlay stamps and drivable tessellation; this module's
-//! job ends at "here is where the roads go and roughly what they cost."
-//! That is also why it runs as its own step after [`crate::terrain::Terrain`]
-//! is fully built (see `crate::pregen`), not as another pass wired into
-//! [`crate::terrain::Terrain::new`] the way erosion and biomes are: nothing
-//! yet consumes a `RoadNetwork`, so nothing should pay to build one on every
-//! game boot until something does.
+//! mesh itself. [`crate::world::road_geometry`] is what turns a
+//! [`RoadNetwork`]'s polylines into cut-and-fill overlay stamps and a
+//! drivable centreline; this module's own job ends at "here is where the
+//! roads go and roughly what they cost." [`crate::terrain::Terrain::new`]
+//! runs both passes back to back, *after* constructing the `Terrain` erosion
+//! and biomes already wrote into (this module reads `Terrain::height` and
+//! `Terrain::steepness`, which need biome and erosion data already baked in
+//! to mean anything) rather than the bare `WorldField` those two passes
+//! work from directly - see that constructor for the exact sequencing.
 //!
 //! # Determinism
 //!
@@ -286,19 +287,53 @@ fn select_sites(terrain: &Terrain) -> Vec<Site> {
 // Cost profiles
 // ---------------------------------------------------------------------------
 
+/// Coefficient of friction [`max_curvature_for_design_speed`] assumes -
+/// matches the grip limit `crate::vehicle`'s own rollover-threshold test
+/// documents (`vehicle.rs`: "a grip limit of 1.45"), so a road's tightest
+/// allowed turn is exactly the tightest turn the tyre model can actually
+/// hold, not an independently-guessed number that could drift from it.
+const ASSUMED_TYRE_GRIP: f32 = 1.45;
+const GRAVITY: f32 = 9.81;
+
+/// The tightest turn (1/turn-radius, per metre) the tyre model can hold at
+/// `design_speed` m/s - `mu * g / v^2`. A `const fn` rather than
+/// hand-computed decimal literals in [`GRADED`]/[`TRACK`] so the two
+/// profiles' `max_curvature` can never quietly drift from the derivation
+/// their own doc comments claim - the compiler recomputes it from
+/// [`ASSUMED_TYRE_GRIP`], [`GRAVITY`] and the design speed every time,
+/// rather than trusting a literal someone typed once and never re-checked.
+pub(crate) const fn max_curvature_for_design_speed(design_speed: f32) -> f32 {
+    ASSUMED_TYRE_GRIP * GRAVITY / (design_speed * design_speed)
+}
+
+/// Assumed cruising speed, in m/s, [`GRADED`]'s `max_curvature` is derived
+/// from - 65 km/h, not a full highway pace: this world's terrain features
+/// (roughly the biome grid's own 240 m Worley cells) sit close enough
+/// together that a genuinely highway-speed curvature bound left real,
+/// well-behaved routes with no feasible way to turn tightly enough between
+/// two close, fixed sites - see `crate::world::road_geometry`'s acceptance
+/// test notes for how that was diagnosed.
+const GRADED_DESIGN_SPEED: f32 = 18.0;
+/// As [`GRADED_DESIGN_SPEED`], for [`TRACK`] - roughly 32 km/h, a track
+/// nobody engineered for speed.
+const TRACK_DESIGN_SPEED: f32 = 9.0;
+
 /// Weights turning terrain into a cost the A* solver minimises. Two
 /// profiles ([`GRADED`], [`TRACK`]) share this shape and the same
 /// [`astar`]/[`edge_cost`] code - Galin et al. (2011)'s point that a graded
 /// road and a worn track are the same routing problem with different
 /// weights, not two different algorithms.
 pub(crate) struct RoadProfile {
-    pub name: &'static str,
+    pub(crate) name: &'static str,
     /// Grade (rise over run) above which this profile's solver will never
     /// propose a step at all, full stop - not merely expensive, structurally
     /// absent from the search. This is what makes "no route climbs a face
     /// the buggy cannot" true by construction rather than by hoping the
-    /// weights below discourage it enough.
-    max_grade: f32,
+    /// weights below discourage it enough. Also the bound
+    /// `crate::world::road_geometry`'s longitudinal relaxation (#32) holds
+    /// the final, smoothed profile to - the same number, so a route the
+    /// solver accepted can't come out of relaxation steeper than it went in.
+    pub(crate) max_grade: f32,
     /// Weight on `grade^2` in [`edge_cost`] - a graded road is built to stay
     /// gentle, so its cost turns up fast as grade climbs; a track already
     /// tolerates rougher going, so this matters less to it.
@@ -317,6 +352,18 @@ pub(crate) struct RoadProfile {
     /// profile, worse for a graded road's earthwork than for a track that
     /// can pick a drier line through it.
     biome_weight: f32,
+    /// Half the drivable width of this profile's road, in metres - a graded
+    /// road built to carry the buggy at speed vs. a track barely wider than
+    /// the tyres that wore it in. Read by `crate::world::road_geometry`'s
+    /// corridor stamp; #31 itself has no notion of width.
+    pub(crate) half_width: f32,
+    /// Curvature bound (1/turn-radius, per metre) `crate::world::road_geometry`'s
+    /// lateral relaxation holds the centreline to - see
+    /// [`max_curvature_for_design_speed`]. Tying it to the tyre model's
+    /// actual grip limit rather than an arbitrary "looks curvy enough"
+    /// number is what makes a finished road drivable at speed by
+    /// construction, per the issue's own framing.
+    pub(crate) max_curvature: f32,
 }
 
 pub(crate) const GRADED: RoadProfile = RoadProfile {
@@ -326,6 +373,8 @@ pub(crate) const GRADED: RoadProfile = RoadProfile {
     cutfill_weight: 3.0,
     water_penalty: 140.0,
     biome_weight: 6.0,
+    half_width: 3.0,
+    max_curvature: max_curvature_for_design_speed(GRADED_DESIGN_SPEED),
 };
 
 pub(crate) const TRACK: RoadProfile = RoadProfile {
@@ -335,6 +384,8 @@ pub(crate) const TRACK: RoadProfile = RoadProfile {
     cutfill_weight: 0.6,
     water_penalty: 260.0,
     biome_weight: 2.0,
+    half_width: 1.5,
+    max_curvature: max_curvature_for_design_speed(TRACK_DESIGN_SPEED),
 };
 
 /// Cost of one routing-grid step from `a` to `b` under `profile`, or `None`

@@ -1495,12 +1495,19 @@ fn road_stats(seed: u64) {
             total_cost / network.edges.len() as f32
         };
 
+        let stamp_start = std::time::Instant::now();
+        let overlay = world::road_geometry::stamp_network(&terrain, &network, profile);
+        let stamp_seconds = stamp_start.elapsed().as_secs_f64();
+
         println!(
             "  {}: {} sites (pass {passes}, ford {fords}, valley floor {valley_floors}), \
-             {} edges, {total_length:.0} m total length, avg cost/edge {average_cost:.1}",
+             {} edges, {total_length:.0} m total length, avg cost/edge {average_cost:.1}, \
+             {} overlay cells stamped in {:.3} ms",
             profile.name,
             network.sites.len(),
             network.edges.len(),
+            overlay.len(),
+            stamp_seconds * 1000.0,
         );
     }
 }
