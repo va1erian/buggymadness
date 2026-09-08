@@ -246,7 +246,7 @@ tuning! {
         /// carries full tessellation and scenery, far more expensive per
         /// tile than the far ring's coarse, scenery-free ones - check
         /// `--render-bench` after a large change.
-        near_view_radius = 5.0, 2.0, 10.0, "near dist (tiles)";
+        near_view_radius = 7.0, 2.0, 10.0, "near dist (tiles)";
         /// How far from the streaming centre, in metres, scenery (trees,
         /// rocks, shrubs) is still scattered - see
         /// `chunks::ChunkSpec::scenery_radius`. Independent of
@@ -254,11 +254,12 @@ tuning! {
         /// where decorations stop, so a lower-end machine (or just a
         /// preference for open sightlines) can thin out scenery without
         /// coarsening the ground itself. Defaults to comfortably past
-        /// `near_view_radius`'s own default reach (320 m), so decorations
-        /// fill the near ring exactly as before this slider existed; pull it
-        /// in for a real perf or visual-clutter win. Changes are picked up
-        /// gradually, a handful of tiles a frame, not a full rebuild.
-        scenery_view_radius = 360.0, 0.0, 640.0, "scenery dist m";
+        /// `near_view_radius`'s own default reach (7 tiles x `CHUNK_SIZE` =
+        /// 448 m), so decorations fill the near ring exactly as before this
+        /// slider existed; pull it in for a real perf or visual-clutter win.
+        /// Changes are picked up gradually, a handful of tiles a frame, not
+        /// a full rebuild.
+        scenery_view_radius = 500.0, 0.0, 640.0, "scenery dist m";
         /// Far-ring tiles kept loaded in every direction, in `FAR_TILE_SIZE`
         /// (512 m) units - this is what "view distance" actually means past
         /// LOD0's own short radius. Doubled from the far ring's original
@@ -298,7 +299,7 @@ tuning! {
 
     "Fog" {
         /// Distance the haze starts creeping in, in metres.
-        fog_near = 140.0, 40.0, 400.0, "fog near m";
+        fog_near = 250.0, 40.0, 400.0, "fog near m";
         /// Distance the world is fully hidden by, in metres. Kept inside the
         /// far ring's actual loaded radius by `config::clamp_fog_range`
         /// (`far_view_radius`, not the old fixed constant) so a tile
@@ -309,7 +310,7 @@ tuning! {
         /// LOD0-only-tuned 300 m so the extra distance is visible without
         /// having to find this slider first, while staying well short of the
         /// max so there is still headroom to push it out further.
-        fog_far = 450.0, 120.0, 6_000.0, "fog far m";
+        fog_far = 400.0, 120.0, 6_000.0, "fog far m";
     }
 }
 
