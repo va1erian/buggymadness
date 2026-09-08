@@ -98,6 +98,67 @@ pub(crate) fn analytic_height(params: &AnalyticParams, seed: u64, x: f32, z: f32
     basin + hills + chatter
 }
 
+/// Sharp ridged-multifractal crest lines, faded in by how strongly the
+/// alpine archetype claims this point - see the "Ridged terrain" section
+/// of [`crate::world::biomes`] for why this lives here rather than in
+/// [`analytic_height`] or the height residual grid.
+///
+/// A free function for the same reason [`analytic_height`] is one: the
+/// roads pregen pass (`crate::world::roads`) needs this exact term when
+/// costing a route's grade against the ground it will actually be built on,
+/// and it only has a `WorldField` and a seed to work with, not a `Terrain`.
+pub(crate) fn alpine_ridge_term(
+    field: &WorldField,
+    params: &AnalyticParams,
+    seed: u64,
+    x: f32,
+    z: f32,
+) -> f32 {
+    let alpine = &biomes::ARCHETYPES[biomes::ALPINE];
+    if alpine.ridge_amplitude <= 0.0 {
+        return 0.0;
+    }
+    let biome = field.biome();
+    let weight = biome
+        .sample_archetype_weight(biomes::ALPINE as u8, x, z)
+        .unwrap_or(0.0);
+    if weight <= 0.0 {
+        return 0.0;
+    }
+    // Without this, the term hard-cuts to zero the instant
+    // sample_archetype_weight runs off the biome grid's edge - invisible
+    // as long as nothing ever rendered that far out, but the far
+    // terrain ring (`chunks::ChunkSpec::LOD1`) now routinely does. See
+    // `crate::world::edge_fade`'s doc comment.
+    let fade = edge_fade(biome.half_extent(), x, z);
+    if fade <= 0.0 {
+        return 0.0;
+    }
+    let f = 1.0 / params.hill_scale;
+    let ridge = ridged_multifractal(x * f, z * f, seed ^ 0xA1_9E_D6_E5, 4, 0.55);
+    ridge * alpine.ridge_amplitude * weight * fade
+}
+
+/// Ground height at a world position from the analytic base, the baked
+/// residual and the alpine ridge term alone - everything [`Terrain::height`]
+/// computes except the fine overlay, which is empty at pregen time anyway
+/// (roads and building pads, both later issues than whatever is reading
+/// this, are the overlay's only writers). This is what a pregen pass reads
+/// when it needs the ground's real shape and has only a `WorldField` and a
+/// seed, not a live `Terrain` - the roads solver costing a candidate route's
+/// grade, for one.
+pub(crate) fn pregen_height(
+    field: &WorldField,
+    params: &AnalyticParams,
+    seed: u64,
+    x: f32,
+    z: f32,
+) -> f32 {
+    analytic_height(params, seed, x, z)
+        + field.height_residual_at(x, z)
+        + alpine_ridge_term(field, params, seed, x, z)
+}
+
 pub struct Terrain {
     pub seed: u64,
     /// Seed-derived hill shape, shared with the erosion pregen pass. See
@@ -128,9 +189,11 @@ impl Terrain {
     }
 
     /// The pure analytic height, with no baked residual - the terrain shape
-    /// this game shipped with before [`WorldField`] existed. Kept separate so
-    /// the residual and the overlay (both in [`Self::height`]) are additions on
-    /// top of it, never a replacement for it.
+    /// this game shipped with before [`WorldField`] existed. Test-only: the
+    /// determinism/isolation tests below use it to tell what a departure
+    /// from analytic actually came from; [`Self::height`] itself now calls
+    /// the free [`pregen_height`] directly, which folds this in already.
+    #[cfg(test)]
     fn analytic_height(&self, x: f32, z: f32) -> f32 {
         analytic_height(&self.params, self.seed, x, z)
     }
@@ -144,43 +207,11 @@ impl Terrain {
     /// it with a graded surface, not add a corridor-shaped bump on top of
     /// whatever hill happened to be there.
     pub fn height(&self, x: f32, z: f32) -> f32 {
-        let base = self.analytic_height(x, z)
-            + self.field.height_residual_at(x, z)
-            + self.alpine_ridge_term(x, z);
+        let base = pregen_height(&self.field, &self.params, self.seed, x, z);
         match self.field.overlay().get(x, z) {
             Some(cell) if cell.weight > 0.0 => base + (cell.height - base) * cell.weight,
             _ => base,
         }
-    }
-
-    /// Sharp ridged-multifractal crest lines, faded in by how strongly the
-    /// alpine archetype claims this point - see the "Ridged terrain" section
-    /// of [`crate::world::biomes`] for why this lives here rather than in
-    /// [`Self::analytic_height`] or the height residual grid.
-    fn alpine_ridge_term(&self, x: f32, z: f32) -> f32 {
-        let alpine = &biomes::ARCHETYPES[biomes::ALPINE];
-        if alpine.ridge_amplitude <= 0.0 {
-            return 0.0;
-        }
-        let biome = self.field.biome();
-        let weight = biome
-            .sample_archetype_weight(biomes::ALPINE as u8, x, z)
-            .unwrap_or(0.0);
-        if weight <= 0.0 {
-            return 0.0;
-        }
-        // Without this, the term hard-cuts to zero the instant
-        // sample_archetype_weight runs off the biome grid's edge - invisible
-        // as long as nothing ever rendered that far out, but the far
-        // terrain ring (`chunks::ChunkSpec::LOD1`) now routinely does. See
-        // `crate::world::edge_fade`'s doc comment.
-        let fade = edge_fade(biome.half_extent(), x, z);
-        if fade <= 0.0 {
-            return 0.0;
-        }
-        let f = 1.0 / self.params.hill_scale;
-        let ridge = ridged_multifractal(x * f, z * f, self.seed ^ 0xA1_9E_D6_E5, 4, 0.55);
-        ridge * alpine.ridge_amplitude * weight * fade
     }
 
     /// The baked residual field, for a generation pass to read.
@@ -1026,7 +1057,7 @@ mod tests {
         let half = terrain.field().biome().half_extent();
 
         assert_eq!(
-            terrain.alpine_ridge_term(half + 500.0, 0.0),
+            alpine_ridge_term(terrain.field(), &terrain.params, terrain.seed, half + 500.0, 0.0),
             0.0,
             "alpine ridge term did not reach exactly zero well past the biome grid"
         );
