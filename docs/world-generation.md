@@ -45,6 +45,43 @@ A sparse 0.5 m overlay sits alongside the coarse grid, ready for a future road
 or building-pad stamp to override the ground under it outright; nothing writes
 to it yet.
 
+## Road network
+
+**Route finding** ([`src/world/roads.rs`](../src/world/roads.rs)) runs as its
+own step *after* `Terrain::new` finishes, not as a third pass wired into it -
+nothing consumes its output yet, so nothing should pay to build one on every
+boot. It picks candidate sites by scanning a dedicated 16 m routing grid for
+three terrain features - saddles between the surrounding high ground
+(passes), crossings over a channel the hydrology pass considers a real river
+(fords, shallow and gentle enough to cross without a bridge), and flat ground
+sitting below its own neighbourhood (valley floors) - then keeps a
+well-spaced, capped subset of them, filled round-robin across the three kinds
+so a seed with abundant valley floors and rare fords doesn't fill the cap
+before ever reaching one.
+
+An A* solver joins sites together, minimising length plus a grade-squared
+penalty, an approximate cut/fill cost from the height change itself, a flat
+penalty for touching water, and a bias against routing through wetland. Two
+profiles - a graded road that reshapes the ground to stay gentle, and a track
+that just follows what's there - share this exact cost function with
+different weights; either one's own maximum grade rules out a step from the
+search outright, which is what makes "no route climbs a face the buggy
+cannot" true by construction rather than merely discouraged. The raw
+grid-staircase path A* returns is simplified with Douglas-Peucker before
+being kept.
+
+Topology comes before geometry: candidate edges are the union of the
+sites' Gabriel graph (Gabriel 1969 - an edge survives only if no third site
+sits inside the circle it spans) and each site's nearest few neighbours,
+scored by running A* on each candidate and built into a minimum spanning
+tree with Kruskal's algorithm. A handful of the Gabriel edges the tree didn't
+use are added back wherever both endpoints are already connected, closing
+loops so the network circulates rather than radiating from one hub.
+
+This pass produces routes and their approximate costs only - it never writes
+to `WorldField::overlay` or bakes anything into a mesh. Turning a route into
+an overlay stamp and drivable geometry is a later issue's job.
+
 ## Determinism
 
 Everything above runs from the seed alone, with a fixed iteration order
@@ -69,6 +106,10 @@ touched `Terrain::new` or `WorldField` - not in the test.
   layer's resolution and extent, alongside the usual course layout, without
   opening a window.
 - `--pregen-bench` times each pregeneration phase and prints a per-phase and
-  total report, for profiling a generation pass without opening a window.
+  total report, for profiling a generation pass without opening a window,
+  including the road network as its own timed phase.
+- `--road-stats` builds the road network for both cost profiles and prints
+  each one's site counts (by kind), edge count, total simplified length and
+  average edge cost, without opening a window or needing a mesh to exist.
 
 See [`src/debugview.rs`](../src/debugview.rs) and [`src/pregen.rs`](../src/pregen.rs).
