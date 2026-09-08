@@ -358,10 +358,6 @@ pub struct ChunkCache {
 }
 
 impl ChunkCache {
-    pub fn new(seed: u64, sun: Vec3) -> Self {
-        Self::with_spec(seed, sun, ChunkSpec::LOD0)
-    }
-
     pub(crate) fn with_spec(seed: u64, sun: Vec3, spec: ChunkSpec) -> Self {
         Self {
             spec,
@@ -1421,7 +1417,7 @@ mod tests {
     fn a_tiny_sun_nudge_does_not_disturb_the_cache() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(34.0, 60.0);
-        let mut cache = ChunkCache::new(terrain.seed, sun);
+        let mut cache = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
         cache.prime(&terrain, Vec3::ZERO, sun);
         let built = cache.chunks.len();
         assert!(built > 0, "prime built nothing");
@@ -1448,7 +1444,7 @@ mod tests {
         let dawn = sun_direction(10.0, 60.0);
         let noon = sun_direction(60.0, 60.0);
 
-        let mut cache = ChunkCache::new(terrain.seed, dawn);
+        let mut cache = ChunkCache::with_spec(terrain.seed, dawn, ChunkSpec::LOD0);
         cache.prime(&terrain, Vec3::ZERO, dawn);
         let before: HashMap<ChunkId, Vec<f32>> = cache
             .chunks
@@ -1545,7 +1541,7 @@ mod tests {
     fn a_vertex_deep_inside_lod0_keeps_its_pure_fine_height() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(34.0, 60.0);
-        let mut near = ChunkCache::new(terrain.seed, sun);
+        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
         near.prime(&terrain, Vec3::ZERO, sun);
         let far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
 
@@ -1575,7 +1571,7 @@ mod tests {
         let sun = sun_direction(34.0, 60.0);
         let half_extent = ChunkSpec::LOD0.radius as f32 * ChunkSpec::LOD0.tile_size;
 
-        let mut near = ChunkCache::new(terrain.seed, sun);
+        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
         near.prime(&terrain, Vec3::ZERO, sun);
         let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
         far.prime(&terrain, Vec3::ZERO, sun);
@@ -1617,7 +1613,7 @@ mod tests {
     fn geomorph_seam_never_touches_scenery_vertices() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(34.0, 60.0);
-        let mut near = ChunkCache::new(terrain.seed, sun);
+        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
         near.prime(&terrain, Vec3::ZERO, sun);
         let far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
 
@@ -1668,7 +1664,7 @@ mod tests {
         // falls across some of the resident tiles rather than sitting
         // entirely past the edge of a cache primed around the origin.
         let centre = Vec3::new(120.0, 0.0, 80.0);
-        let mut near = ChunkCache::new(terrain.seed, sun);
+        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
         near.prime(&terrain, centre, sun);
         let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
         far.prime(&terrain, centre, sun);

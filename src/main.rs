@@ -39,7 +39,7 @@ use gilrs::{Axis, Button, Gilrs};
 
 use camera::{ChaseCamera, FreeCamera};
 use chunks::{ChunkCache, ChunkSpec};
-use config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
+use config::{FAR_TILE_SIZE, MAX_PHYSICS_STEPS, PHYSICS_DT};
 use course::{Course, Progress};
 use debugview::FieldView;
 use effects::Dust;
@@ -1373,16 +1373,45 @@ async fn load_display_font() -> Option<Font> {
 fn geom_stats(seed: u64) {
     let terrain = Terrain::new(seed);
     let sun = gfx::sun_direction(34.0, 63.0);
-    let mut cache = ChunkCache::new(terrain.seed, sun);
-    cache.prime(&terrain, Vec3::ZERO, sun);
+    let tuning = Tuning::load();
 
+    let near_spec = ChunkSpec::lod0_tuned(
+        tuning.near_view_radius.round() as i32,
+        tuning.scenery_view_radius,
+    );
+    let mut near = ChunkCache::with_spec(terrain.seed, sun, near_spec);
+    near.prime(&terrain, Vec3::ZERO, sun);
+
+    let far_spec = ChunkSpec::lod1_tuned(
+        tuning.far_view_radius.round() as i32,
+        tuning.far_height_bias,
+        tuning.far_height_bias_steep,
+        near_spec.radius as f32 * near_spec.tile_size,
+    );
+    let mut far = ChunkCache::with_spec(terrain.seed, sun, far_spec);
+    far.prime(&terrain, Vec3::ZERO, sun);
+
+    println!("geometry stats for seed {seed}");
+    // Per-LOD level, not just a combined total: the near and far rings carry
+    // very different per-tile costs (full tessellation + scenery vs. coarse
+    // terrain-only), so a regression confined to one ring would wash out
+    // against the other's much larger tile count in a single blended number.
+    print_mesh_stats("LOD0 (near ring)", near.meshes());
+    print_mesh_stats("LOD1 (far ring)", far.meshes());
+    print_mesh_stats("combined", near.meshes().chain(far.meshes()));
+}
+
+/// Prints the same total/average/largest breakdown [`geom_stats`] has always
+/// reported, against whatever mesh set the caller hands it - one LOD level,
+/// or several chained together for a combined total.
+fn print_mesh_stats<'a>(label: &str, meshes: impl Iterator<Item = &'a Mesh>) {
     let mut chunk_count = 0usize;
     let mut total_vertices = 0usize;
     let mut total_indices = 0usize;
     let mut max_vertices = 0usize;
     let mut max_indices = 0usize;
 
-    for mesh in cache.meshes() {
+    for mesh in meshes {
         chunk_count += 1;
         total_vertices += mesh.vertices.len();
         total_indices += mesh.indices.len();
@@ -1390,18 +1419,18 @@ fn geom_stats(seed: u64) {
         max_indices = max_indices.max(mesh.indices.len());
     }
 
-    println!("geometry stats for seed {seed}, {chunk_count} chunks primed");
+    println!("  {label}: {chunk_count} chunks");
     println!(
-        "  total   {total_vertices:>8} vertices  {total_indices:>8} indices  {:>10} triangles",
+        "    total   {total_vertices:>8} vertices  {total_indices:>8} indices  {:>10} triangles",
         total_indices / 3
     );
     println!(
-        "  average {:>8} vertices  {:>8} indices per chunk",
+        "    average {:>8} vertices  {:>8} indices per chunk",
         total_vertices / chunk_count.max(1),
         total_indices / chunk_count.max(1)
     );
     println!(
-        "  largest {max_vertices:>8} vertices  {max_indices:>8} indices  \
+        "    largest {max_vertices:>8} vertices  {max_indices:>8} indices  \
          ({:.0}% of the {MAX_BATCH_VERTICES}-vertex batch buffer, \
          {:.0}% of the 65536-vertex u16 index ceiling)",
         max_vertices as f32 / MAX_BATCH_VERTICES as f32 * 100.0,
@@ -1483,6 +1512,30 @@ fn render_bench_waypoints(course: &Course, terrain: &Terrain) -> Vec<Waypoint> {
         });
     }
     waypoints
+}
+
+/// A point well beyond the far ring's own live reach at `start_race` time,
+/// so arriving there forces genuinely fresh coarse-tile streaming rather
+/// than landing on ground the initial full-radius prime around the start
+/// line already built - which is all the five course waypoints above can
+/// ever exercise, since they sit inside that same starting prime. This is
+/// what #64's "zero hitches" acceptance criterion actually needs driven
+/// through: the far ring's per-frame build budget (`BUILDS_PER_FRAME` in
+/// `chunks.rs`) working through a patch of world it has never touched.
+fn far_territory_waypoint(course: &Course, terrain: &Terrain, far_reach: f32) -> Waypoint {
+    const EYE_HEIGHT: f32 = 40.0;
+    let start = Vec2::new(course.start.x, course.start.z);
+    // Any heading works - streaming cost doesn't depend on direction - so a
+    // fixed compass bearing is as good as one derived from the seed.
+    let direction = Vec2::new(1.0, 0.3).normalize();
+    let xz = start + direction * (far_reach + 4.0 * FAR_TILE_SIZE);
+    let eye = Vec3::new(xz.x, terrain.height(xz.x, xz.y) + EYE_HEIGHT, xz.y);
+    let look_at = eye + Vec3::new(direction.x, 0.0, direction.y);
+    Waypoint {
+        label: "far territory".to_string(),
+        eye,
+        look_at,
+    }
 }
 
 /// The world position, within one archetype's province, where that
@@ -1610,7 +1663,16 @@ async fn render_bench(seed: u64) {
     game.start_race(seed);
     game.noclip = true;
 
-    let waypoints = render_bench_waypoints(&game.course, &game.terrain);
+    let mut waypoints = render_bench_waypoints(&game.course, &game.terrain);
+    let far_reach = {
+        let far_spec = game.far_spec();
+        far_spec.radius as f32 * far_spec.tile_size
+    };
+    waypoints.push(far_territory_waypoint(
+        &game.course,
+        &game.terrain,
+        far_reach,
+    ));
     println!("render-bench: seed {seed}, {} waypoints", waypoints.len());
 
     /// Frames flown through and discarded before timing starts, so chunk
@@ -1619,39 +1681,71 @@ async fn render_bench(seed: u64) {
     const SETTLE_FRAMES: usize = 20;
     /// Frames actually timed and averaged, once settled.
     const SAMPLE_FRAMES: usize = 60;
+    /// Frames run (and, unlike the settled waypoints above, all timed - see
+    /// below) at the far-territory waypoint, long enough to see the far
+    /// ring's per-frame build budget working through freshly-streamed tiles
+    /// without waiting for the whole radius to finish populating.
+    const FAR_TERRITORY_FRAMES: usize = 180;
 
     let mut overall_frame_times: Vec<f32> = Vec::new();
 
     for waypoint in &waypoints {
         game.free_cam.position = waypoint.eye;
         game.free_cam.look_towards(waypoint.look_at);
-        game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
 
-        let mut frame_times = Vec::with_capacity(SAMPLE_FRAMES);
-        for frame in 0..(SETTLE_FRAMES + SAMPLE_FRAMES) {
+        // Every other waypoint force-primes instantly so streaming pop-in
+        // doesn't pollute its *steady-state* measurement - see the module
+        // doc comment. That is exactly wrong for this one: the whole point
+        // of the far-territory waypoint is to measure the streaming-in
+        // itself, so it is left to the same per-frame budget a real drive
+        // would hit, and none of its frames are discarded as "settling."
+        let fresh_territory = waypoint.label == "far territory";
+        if !fresh_territory {
+            game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
+        }
+
+        let (settle_frames, sample_frames) = if fresh_territory {
+            (0, FAR_TERRITORY_FRAMES)
+        } else {
+            (SETTLE_FRAMES, SAMPLE_FRAMES)
+        };
+
+        let mut frame_times = Vec::with_capacity(sample_frames);
+        for frame in 0..(settle_frames + sample_frames) {
             let dt = get_frame_time().min(MAX_FRAME_TIME);
             game.update(dt);
             game.draw();
-            if frame == SETTLE_FRAMES + SAMPLE_FRAMES - 1 {
+            if frame == settle_frames + sample_frames - 1 {
                 save_screenshot(&format!("bench_{}", waypoint.label.replace(' ', "_")));
             }
             next_frame().await;
-            if frame >= SETTLE_FRAMES {
+            if frame >= settle_frames {
                 frame_times.push(get_frame_time());
             }
         }
 
         let avg = frame_times.iter().sum::<f32>() / frame_times.len() as f32;
         let max = frame_times.iter().cloned().fold(0.0f32, f32::max);
+        let note = if fresh_territory {
+            " (unprimed - measures live streaming, not steady state)"
+        } else {
+            ""
+        };
         println!(
-            "  {:<8} avg {:>6.2} ms ({:>5.1} fps)  worst {:>6.2} ms ({:>5.1} fps)",
+            "  {:<14} avg {:>6.2} ms ({:>5.1} fps)  worst {:>6.2} ms ({:>5.1} fps){note}",
             waypoint.label,
             avg * 1000.0,
             1.0 / avg,
             max * 1000.0,
             1.0 / max
         );
-        overall_frame_times.extend(frame_times);
+        // The far-territory waypoint measures something deliberately
+        // different (streaming cost, not steady-state frame cost at a
+        // primed viewpoint) - folding it into "overall" would conflate the
+        // two, so it's reported on its own line above and left out here.
+        if !fresh_territory {
+            overall_frame_times.extend(frame_times);
+        }
     }
 
     let avg = overall_frame_times.iter().sum::<f32>() / overall_frame_times.len().max(1) as f32;
