@@ -160,6 +160,16 @@ a bug report, a spot the scripted flythrough doesn't visit - that the
 benchmark's fixed waypoints won't reach. F3 toggles the noclip free camera
 first if you want to fly somewhere specific before capturing.
 
+### `--spawn-at x,y,z,yaw,pitch` - jump straight into noclip at a known spot
+
+`./target/release/buggymadness.exe --seed 1000 --spawn-at 232,44,-81,-135,-29`
+skips the title screen and starts the run already in noclip, eye at
+`(x, y, z)` looking along `(yaw, pitch)` degrees - the exact five fields a
+screenshot's own filename carries, so a shot worth revisiting is pasted
+straight back rather than re-found by eye. Combine with F9 to capture it
+again, or with `--render-bench`'s own screenshot naming to compare the same
+spot across changes.
+
 ## Looking at the screenshots
 
 Screenshots land in `screenshots/` (gitignored - they're scratch output, not

@@ -130,6 +130,15 @@ touched `Terrain::new` or `WorldField` - not in the test.
   each one's site counts (by kind), edge count, total simplified length,
   average edge cost, and how many overlay cells the corridor stamp wrote
   and how long that took - without opening a window or needing a mesh to
-  exist.
+  exist. It also prints a ready-to-paste `--spawn-at` command for the site
+  nearest the origin: the road network's sites are scattered across the
+  whole ~4 km arena with no relationship yet to where a course actually
+  starts (that's issue #45, "lay the course out on the road network," not
+  done yet), so a road can be many hundreds of metres from a normal spawn
+  point and easy to never stumble across while just driving.
+- `--spawn-at x,y,z,yaw,pitch` skips the title screen and starts already in
+  noclip at that eye position and look orientation - the same five fields a
+  screenshot filename or `--road-stats`' own suggestion carries, so a spot
+  worth revisiting is pasted straight back rather than re-found by eye.
 
 See [`src/debugview.rs`](../src/debugview.rs) and [`src/pregen.rs`](../src/pregen.rs).

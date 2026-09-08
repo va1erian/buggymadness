@@ -1208,6 +1208,11 @@ struct Options {
     /// Print the routed road network's site and edge stats for both cost
     /// profiles and exit, instead of opening a window.
     road_stats: bool,
+    /// Skip the title screen and start straight in noclip at this eye
+    /// position and look orientation - `x,y,z,yaw,pitch`, the exact fields
+    /// a screenshot filename already carries (see `save_screenshot`), so
+    /// one can be pasted straight back in without re-deriving anything.
+    spawn_at: Option<[f32; 5]>,
 }
 
 fn parse_args() -> Options {
@@ -1222,6 +1227,7 @@ fn parse_args() -> Options {
         render_bench: false,
         biome_tour: false,
         road_stats: false,
+        spawn_at: None,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1237,6 +1243,9 @@ fn parse_args() -> Options {
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
             "--road-stats" => options.road_stats = true,
+            "--spawn-at" => {
+                options.spawn_at = args.next().and_then(|value| parse_spawn_at(&value));
+            }
             // Fleet size is optional; 16 matches a typical core count.
             "--bench" => {
                 options.bench = Some(16);
@@ -1259,6 +1268,53 @@ fn parse_args() -> Options {
         }
     }
     options
+}
+
+/// Parses `--spawn-at`'s `x,y,z,yaw,pitch` argument, `None` on anything that
+/// isn't exactly 5 comma-separated numbers - silently falling back to the
+/// title screen on a malformed value is friendlier than panicking over a
+/// typo in a value that's almost always pasted from a screenshot filename.
+fn parse_spawn_at(value: &str) -> Option<[f32; 5]> {
+    let parts: Vec<f32> = value
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    parts.try_into().ok()
+}
+
+#[cfg(test)]
+mod spawn_at_tests {
+    use super::parse_spawn_at;
+
+    #[test]
+    fn parses_five_comma_separated_numbers() {
+        assert_eq!(
+            parse_spawn_at("232,44,-81,-135,-29"),
+            Some([232.0, 44.0, -81.0, -135.0, -29.0])
+        );
+    }
+
+    #[test]
+    fn rejects_the_wrong_field_count() {
+        assert_eq!(parse_spawn_at("1,2,3,4"), None);
+        assert_eq!(parse_spawn_at("1,2,3,4,5,6"), None);
+        assert_eq!(parse_spawn_at(""), None);
+    }
+
+    #[test]
+    fn rejects_a_non_numeric_field() {
+        assert_eq!(parse_spawn_at("1,2,three,4,5"), None);
+    }
+
+    #[test]
+    fn tolerates_stray_whitespace_around_fields() {
+        // A value copied out of a terminal or a screenshot filename by hand
+        // can easily pick up a stray space after a comma.
+        assert_eq!(
+            parse_spawn_at(" 1, 2, 3, 4, 5 "),
+            Some([1.0, 2.0, 3.0, 4.0, 5.0])
+        );
+    }
 }
 
 /// Prints the layout of a seed's course, for checking a map without driving it.
@@ -1499,6 +1555,11 @@ fn road_stats(seed: u64) {
         let overlay = world::road_geometry::stamp_network(&terrain, &network, profile);
         let stamp_seconds = stamp_start.elapsed().as_secs_f64();
 
+        let nearest_site = network
+            .sites
+            .iter()
+            .min_by(|a, b| a.pos.length().partial_cmp(&b.pos.length()).unwrap());
+
         println!(
             "  {}: {} sites (pass {passes}, ford {fords}, valley floor {valley_floors}), \
              {} edges, {total_length:.0} m total length, avg cost/edge {average_cost:.1}, \
@@ -1509,6 +1570,37 @@ fn road_stats(seed: u64) {
             overlay.len(),
             stamp_seconds * 1000.0,
         );
+        if let Some(site) = nearest_site {
+            // Hover back and up from the site rather than spawning right on
+            // top of it looking straight down - an oblique approach shot,
+            // the same framing `biome_tour_waypoints` uses, so the corridor
+            // actually reads as a road in frame instead of a single point
+            // directly underfoot.
+            const BACK_OFFSET: f32 = 55.0;
+            const EYE_HEIGHT: f32 = 40.0;
+            let eye_xz = site.pos + Vec2::new(BACK_OFFSET, BACK_OFFSET);
+            let eye_y = terrain.height(eye_xz.x, eye_xz.y) + EYE_HEIGHT;
+            let to_site = Vec3::new(
+                site.pos.x - eye_xz.x,
+                terrain.height(site.pos.x, site.pos.y) - eye_y,
+                site.pos.y - eye_xz.y,
+            );
+            let yaw = to_site.z.atan2(to_site.x).to_degrees();
+            let pitch = (to_site.y / to_site.length())
+                .clamp(-1.0, 1.0)
+                .asin()
+                .to_degrees();
+            println!(
+                "    nearest site to origin: {:?} at ({:.0}, {:.0}), {:.0} m away - see it now: \
+                 --seed {seed} --spawn-at {:.0},{eye_y:.0},{:.0},{yaw:.0},{pitch:.0}",
+                site.kind,
+                site.pos.x,
+                site.pos.y,
+                site.pos.length(),
+                eye_xz.x,
+                eye_xz.y,
+            );
+        }
     }
 }
 
@@ -1520,8 +1612,7 @@ fn road_stats(seed: u64) {
 /// echoed to stdout) specifically so a screenshot from a graphics-iteration
 /// session is reproducible later - noclipping back to roughly the same
 /// framing by eye is tedious and imprecise, while `x,y,z`/`yaw,pitch` can be
-/// typed straight back into a `FreeCamera` (or a future `--spawn-at` flag)
-/// to stand in exactly the same spot.
+/// pasted straight into `--spawn-at` to stand in exactly the same spot.
 ///
 /// Must be called after [`Game::draw`] but before `next_frame().await` -
 /// `get_screen_data` reads back whatever is currently in the frame buffer,
@@ -1923,6 +2014,24 @@ async fn main() {
     if options.demo {
         game.demo = true;
         game.start_race(seed);
+    }
+    if let Some([x, y, z, yaw_deg, pitch_deg]) = options.spawn_at {
+        game.start_race(seed);
+        game.noclip = true;
+        game.free_cam.position = Vec3::new(x, y, z);
+        // Same yaw/pitch -> direction convention `FreeCamera::forward` and
+        // `save_screenshot` both use, inverted: `look_towards` takes a
+        // target point, not an angle, so the parsed degrees are turned into
+        // one before handing it off.
+        let (yaw, pitch) = (yaw_deg.to_radians(), pitch_deg.to_radians());
+        let forward = Vec3::new(
+            yaw.cos() * pitch.cos(),
+            pitch.sin(),
+            yaw.sin() * pitch.cos(),
+        );
+        game.free_cam.look_towards(game.free_cam.position + forward);
+        set_cursor_grab(true);
+        show_mouse(false);
     }
 
     loop {
