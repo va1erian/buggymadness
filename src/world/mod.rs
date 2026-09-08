@@ -25,6 +25,7 @@ pub(crate) mod biomes;
 pub(crate) mod erosion;
 mod grid;
 mod overlay;
+pub(crate) mod roads;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

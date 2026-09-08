@@ -49,7 +49,7 @@ use records::Records;
 use terrain::Terrain;
 use tuning::Tuning;
 use vehicle::{Controls, Vehicle};
-use world::{biomes, Grid, WorldField};
+use world::{biomes, roads, Grid, WorldField};
 
 /// Seconds of "3, 2, 1, GO" before the clock starts.
 const COUNTDOWN: f32 = 3.0;
@@ -1205,6 +1205,9 @@ struct Options {
     /// Fly to each biome archetype's most representative point and save a
     /// screenshot of each, then exit.
     biome_tour: bool,
+    /// Print the routed road network's site and edge stats for both cost
+    /// profiles and exit, instead of opening a window.
+    road_stats: bool,
 }
 
 fn parse_args() -> Options {
@@ -1218,6 +1221,7 @@ fn parse_args() -> Options {
         geom_stats: false,
         render_bench: false,
         biome_tour: false,
+        road_stats: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1232,6 +1236,7 @@ fn parse_args() -> Options {
             "--geom-stats" => options.geom_stats = true,
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
+            "--road-stats" => options.road_stats = true,
             // Fleet size is optional; 16 matches a typical core count.
             "--bench" => {
                 options.bench = Some(16);
@@ -1444,6 +1449,60 @@ fn print_mesh_stats<'a>(label: &str, meshes: impl Iterator<Item = &'a Mesh>) {
         max_vertices as f32 / MAX_BATCH_VERTICES as f32 * 100.0,
         max_vertices as f32 / 65536.0 * 100.0
     );
+}
+
+/// Prints [`world::roads`]'s routed network for `seed` under both cost
+/// profiles and exits - the routing-only counterpart to `--geom-stats`, for
+/// a pass with no mesh of its own yet to measure (#32 is what gives it
+/// one). Reports what [`world::roads::generate`] actually produced: how
+/// many sites of each kind, how many edges the minimum-spanning-tree-plus-
+/// loops topology kept, and the network's total simplified length and
+/// average edge cost - enough to sanity-check a change to the site
+/// scoring, the cost weights, or the topology step without needing #32's
+/// tessellation to exist first.
+fn road_stats(seed: u64) {
+    let terrain = Terrain::new(seed);
+    println!("road network stats for seed {seed}");
+
+    for profile in [&roads::GRADED, &roads::TRACK] {
+        let network = roads::generate(&terrain, profile);
+
+        let mut passes = 0usize;
+        let mut fords = 0usize;
+        let mut valley_floors = 0usize;
+        for site in &network.sites {
+            match site.kind {
+                roads::SiteKind::Pass => passes += 1,
+                roads::SiteKind::Ford => fords += 1,
+                roads::SiteKind::ValleyFloor => valley_floors += 1,
+            }
+        }
+
+        let total_length: f32 = network
+            .edges
+            .iter()
+            .map(|e| {
+                e.polyline
+                    .windows(2)
+                    .map(|w| w[0].distance(w[1]))
+                    .sum::<f32>()
+            })
+            .sum();
+        let total_cost: f32 = network.edges.iter().map(|e| e.cost).sum();
+        let average_cost = if network.edges.is_empty() {
+            0.0
+        } else {
+            total_cost / network.edges.len() as f32
+        };
+
+        println!(
+            "  {}: {} sites (pass {passes}, ford {fords}, valley floor {valley_floors}), \
+             {} edges, {total_length:.0} m total length, avg cost/edge {average_cost:.1}",
+            profile.name,
+            network.sites.len(),
+            network.edges.len(),
+        );
+    }
 }
 
 /// Saves the just-drawn frame to
@@ -1831,6 +1890,11 @@ async fn main() {
 
     if options.biome_tour {
         biome_tour(seed).await;
+        return;
+    }
+
+    if options.road_stats {
+        road_stats(seed);
         return;
     }
 

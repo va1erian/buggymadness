@@ -155,6 +155,11 @@ pub(crate) struct Archetype {
 /// is the one archetype-specific effect wired into [`crate::terrain::Terrain`]
 /// so far, so callers need a stable way to name it without hard-coding `0`.
 pub(crate) const ALPINE: usize = 0;
+/// Index of the wetland archetype within [`ARCHETYPES`] - the other
+/// archetype callers outside this module name directly, this time so the
+/// roads pass (`crate::world::roads`) can penalise routing a road through
+/// marsh without hard-coding `5`.
+pub(crate) const WETLAND: usize = 5;
 
 /// The archetype table. Order matters only in that it fixes each archetype's
 /// index (and therefore the byte written into [`super::WorldField::biome`]

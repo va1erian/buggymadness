@@ -139,7 +139,12 @@ const THERMAL_SETTLE_RATE: f32 = 0.5;
 /// At [`crate::world`]'s 4 m cell spacing this is a ~6400 m^2 catchment -
 /// enough that only channels with real upstream terrain behind them qualify,
 /// not every noise-induced crease.
-const RIVER_THRESHOLD: f32 = 400.0;
+///
+/// `pub(crate)` rather than private: the roads pass (`crate::world::roads`)
+/// wants "is this a river a ford needs to cross" to mean exactly the same
+/// thing this pass means by "worth carving," not an independently-guessed
+/// second threshold that could quietly drift from it.
+pub(crate) const RIVER_THRESHOLD: f32 = 400.0;
 /// How many multiples of the threshold it takes to reach maximum river depth.
 /// Bounds how deep even the single largest drainage on the map can cut.
 const RIVER_DEPTH_SPAN: f32 = 6.0;
@@ -150,7 +155,11 @@ const RIVER_MAX_DEPTH: f32 = 2.6;
 /// stores. Chosen so a very large drainage area (tens of thousands of cells,
 /// the entire arena draining through one exit) still lands under 65535
 /// without every ordinary hillside rounding down to 0.
-const FLOW_LOG_SCALE: f32 = 3000.0;
+///
+/// `pub(crate)`: this is the inverse of [`RIVER_THRESHOLD`] any reader of the
+/// stored `u16` flow layer needs - see `write_flow` - and the roads pass is
+/// exactly such a reader.
+pub(crate) const FLOW_LOG_SCALE: f32 = 3000.0;
 
 /// Runs the full erosion and hydrology pass over `field`, seeded from `seed`.
 ///

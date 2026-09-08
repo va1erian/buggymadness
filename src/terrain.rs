@@ -1057,7 +1057,13 @@ mod tests {
         let half = terrain.field().biome().half_extent();
 
         assert_eq!(
-            alpine_ridge_term(terrain.field(), &terrain.params, terrain.seed, half + 500.0, 0.0),
+            alpine_ridge_term(
+                terrain.field(),
+                &terrain.params,
+                terrain.seed,
+                half + 500.0,
+                0.0
+            ),
             0.0,
             "alpine ridge term did not reach exactly zero well past the biome grid"
         );
