@@ -37,50 +37,68 @@ Both passes are seeded from the world seed alone with a fixed iteration order
 throughout - droplet sequence, sweep order, flood and flow tie-breaks - so the
 same seed produces a bit-identical field every time; `WorldField::content_hash`
 is what the test suite checks that against. Together they run in well under a
-second on a modern machine, comfortably inside the sub-2-second budget
-`--pregen-bench` reports against. Press `F4` in-game to see the raw fields
-directly, coloured by whichever layer `Tab` selects.
+second on a modern machine. Press `F4` in-game to see the raw fields directly,
+coloured by whichever layer `Tab` selects.
 
-A sparse 0.5 m overlay sits alongside the coarse grid, ready for a future road
-or building-pad stamp to override the ground under it outright; nothing writes
-to it yet.
+A sparse 0.5 m overlay sits alongside the coarse grid, holding road corridor
+stamps - the fine layer erosion and biomes never touch, but the road network
+described below writes into on every `Terrain::new`.
 
 ## Road network
 
-**Route finding** ([`src/world/roads.rs`](../src/world/roads.rs)) runs as its
-own step *after* `Terrain::new` finishes, not as a third pass wired into it -
-nothing consumes its output yet, so nothing should pay to build one on every
-boot. It picks candidate sites by scanning a dedicated 16 m routing grid for
-three terrain features - saddles between the surrounding high ground
-(passes), crossings over a channel the hydrology pass considers a real river
-(fords, shallow and gentle enough to cross without a bridge), and flat ground
-sitting below its own neighbourhood (valley floors) - then keeps a
-well-spaced, capped subset of them, filled round-robin across the three kinds
-so a seed with abundant valley floors and rare fords doesn't fill the cap
-before ever reaching one.
+`Terrain::new` runs two more passes after erosion and biomes finish, both
+reading the fully-baked `Terrain` those two leave behind (not the bare
+`WorldField` they themselves work from):
 
-An A* solver joins sites together, minimising length plus a grade-squared
-penalty, an approximate cut/fill cost from the height change itself, a flat
-penalty for touching water, and a bias against routing through wetland. Two
-profiles - a graded road that reshapes the ground to stay gentle, and a track
-that just follows what's there - share this exact cost function with
-different weights; either one's own maximum grade rules out a step from the
-search outright, which is what makes "no route climbs a face the buggy
-cannot" true by construction rather than merely discouraged. The raw
-grid-staircase path A* returns is simplified with Douglas-Peucker before
-being kept.
+- **Route finding** ([`src/world/roads.rs`](../src/world/roads.rs)) picks
+  candidate sites by scanning a dedicated 16 m routing grid for three terrain
+  features - saddles between the surrounding high ground (passes), crossings
+  over a channel the hydrology pass considers a real river (fords, shallow
+  and gentle enough to cross without a bridge), and flat ground sitting below
+  its own neighbourhood (valley floors) - then keeps a well-spaced, capped
+  subset of them, filled round-robin across the three kinds so a seed with
+  abundant valley floors and rare fords doesn't fill the cap before ever
+  reaching one.
 
-Topology comes before geometry: candidate edges are the union of the
-sites' Gabriel graph (Gabriel 1969 - an edge survives only if no third site
-sits inside the circle it spans) and each site's nearest few neighbours,
-scored by running A* on each candidate and built into a minimum spanning
-tree with Kruskal's algorithm. A handful of the Gabriel edges the tree didn't
-use are added back wherever both endpoints are already connected, closing
-loops so the network circulates rather than radiating from one hub.
+  An A* solver joins sites together, minimising length plus a grade-squared
+  penalty, an approximate cut/fill cost from the height change itself, a flat
+  penalty for touching water, and a bias against routing through wetland. Two
+  profiles - a graded road that reshapes the ground to stay gentle, and a
+  track that just follows what's there - share this exact cost function with
+  different weights; either one's own maximum grade rules out a step from
+  the search outright, which is what makes "no route climbs a face the buggy
+  cannot" true by construction rather than merely discouraged.
 
-This pass produces routes and their approximate costs only - it never writes
-to `WorldField::overlay` or bakes anything into a mesh. Turning a route into
-an overlay stamp and drivable geometry is a later issue's job.
+  Topology comes before geometry: candidate edges are the union of the
+  sites' Gabriel graph (Gabriel 1969 - an edge survives only if no third site
+  sits inside the circle it spans) and each site's nearest few neighbours,
+  scored by running A* on each candidate and built into a minimum spanning
+  tree with Kruskal's algorithm. A handful of the Gabriel edges the tree
+  didn't use are added back wherever both endpoints are already connected,
+  closing loops so the network circulates rather than radiating from one hub.
+
+- **Road geometry** ([`src/world/road_geometry.rs`](../src/world/road_geometry.rs))
+  turns each edge's Douglas-Peucker-simplified path into an actual drivable
+  shape: a Catmull-Rom spline fit and arc-length resample, iterative
+  curvature relaxation holding turns to a bound derived from the tyre
+  model's real grip limit at an assumed cruising speed (not picked by eye),
+  and grade relaxation holding the longitudinal profile to the same
+  max_grade the A* search already enforced - now using each segment's real
+  spacing, since curvature relaxation leaves stations unevenly spaced. The
+  relaxed centreline is marched at the overlay's own 0.5 m resolution and
+  stamped as a cross-section per station: full height override within the
+  profile's half-width, smoothstepping to zero over an embankment margin,
+  tagged with a surface class recording whether that station cuts into the
+  original ground, fills over it, runs level, or crosses water (a
+  bridge-flagged causeway with no deck geometry or collision of its own -
+  that needs #37, which doesn't exist yet).
+
+  The chunk mesher (`chunks::build_chunk`) reads a stamped cell's surface
+  class into the vertex albedo it would otherwise compute from
+  `Terrain::surface_color`, and `vehicle.rs` scales tyre grip by
+  `Terrain::surface_class` at each wheel's contact point (roads grip better
+  than open ground, wetland grips worse) - the same per-wheel hook
+  `in_water` already used.
 
 ## Determinism
 
@@ -105,11 +123,13 @@ touched `Terrain::new` or `WorldField` - not in the test.
 - `--inspect` prints pregeneration timing, the field's content hash, and each
   layer's resolution and extent, alongside the usual course layout, without
   opening a window.
-- `--pregen-bench` times each pregeneration phase and prints a per-phase and
-  total report, for profiling a generation pass without opening a window,
-  including the road network as its own timed phase.
+- `--pregen-bench` times `Terrain::new` (erosion, biomes, route finding and
+  road geometry all run inside it, so this is their combined cost) and
+  prints a total report, for profiling generation without opening a window.
 - `--road-stats` builds the road network for both cost profiles and prints
-  each one's site counts (by kind), edge count, total simplified length and
-  average edge cost, without opening a window or needing a mesh to exist.
+  each one's site counts (by kind), edge count, total simplified length,
+  average edge cost, and how many overlay cells the corridor stamp wrote
+  and how long that took - without opening a window or needing a mesh to
+  exist.
 
 See [`src/debugview.rs`](../src/debugview.rs) and [`src/pregen.rs`](../src/pregen.rs).

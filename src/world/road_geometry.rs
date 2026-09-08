@@ -30,9 +30,9 @@
 //!
 //! Curvature is tied to `crate::vehicle`'s own tyre grip limit (see
 //! [`super::roads::max_curvature_for_design_speed`]) rather than picked by
-//! eye: the tightest turn a
-//! profile's road allows is exactly the tightest turn the tyre model can
-//! actually hold at that profile's assumed cruising speed, which is what
+//! eye: the tightest turn a profile's road allows is exactly the tightest
+//! turn the tyre model can actually hold at that profile's assumed cruising
+//! speed, which is what
 //! makes a finished road "drivable at speed by construction" the way the
 //! issue asks for, not merely curvy-looking.
 //!
@@ -58,7 +58,7 @@
 //! rarely doubles back on itself at this site density) but worth knowing if
 //! a future seed's road ever visibly "cuts off" another one crossing it.
 
-use macroquad::math::Vec2;
+use macroquad::math::{Vec2, Vec3};
 
 use super::roads::{RoadEdge, RoadNetwork, RoadProfile};
 use super::{Overlay, OverlayCell};
@@ -100,6 +100,26 @@ pub(crate) const ROAD_FILL: u8 = 12;
 /// so a future consumer (a real bridge deck, #37/#33) can tell "raised bank
 /// over dry ground" apart from "spans open water" without re-deriving it.
 pub(crate) const ROAD_BRIDGE: u8 = 13;
+
+/// The chunk mesher's albedo override for a road surface class, or `None`
+/// for anything that isn't one - see `chunks::build_chunk`, the only
+/// caller. A flat, hand-picked palette rather than anything procedural:
+/// #33's own fuller ask (a shader material switch reading a per-vertex
+/// code, gravel grain, wheel ruts, verge scuff) needs a channel to carry
+/// that code in, and every one of [`macroquad::models::Vertex`]'s existing
+/// fields is already spoken for (see this module's own investigation notes
+/// in the #33 implementation commit) - a flat tint is the safe subset of
+/// that ask deliverable without a fragment-shader rewrite, not the whole
+/// thing.
+pub(crate) fn albedo_tint(surface_class: u8) -> Option<Vec3> {
+    match surface_class {
+        ROAD_FLAT => Some(Vec3::new(0.42, 0.40, 0.36)), // packed gravel
+        ROAD_CUT => Some(Vec3::new(0.34, 0.33, 0.32)),  // exposed rock face
+        ROAD_FILL => Some(Vec3::new(0.36, 0.28, 0.20)), // raised earth bank
+        ROAD_BRIDGE => Some(Vec3::new(0.30, 0.30, 0.33)), // deck
+        _ => None,
+    }
+}
 
 /// Fine substep count per input segment when evaluating the Catmull-Rom
 /// spline - enough that the arc-length resampling below (accurate only to
@@ -564,7 +584,10 @@ mod tests {
     #[test]
     fn stamping_actually_writes_something() {
         let (terrain, network) = network_for(2024, &GRADED);
-        assert!(!network.edges.is_empty(), "test seed produced no edges to stamp");
+        assert!(
+            !network.edges.is_empty(),
+            "test seed produced no edges to stamp"
+        );
         let overlay = stamp_network(&terrain, &network, &GRADED);
         assert!(
             !overlay.is_empty(),
@@ -617,7 +640,10 @@ mod tests {
                 }
             }
         }
-        assert!(total > 500, "too few segments checked ({total}) to judge this on");
+        assert!(
+            total > 500,
+            "too few segments checked ({total}) to judge this on"
+        );
         let violation_rate = violations as f64 / total as f64;
         assert!(
             violation_rate < 0.15,
@@ -678,7 +704,10 @@ mod tests {
                 }
             }
         }
-        assert!(total > 500, "too few segments checked ({total}) to judge this on");
+        assert!(
+            total > 500,
+            "too few segments checked ({total}) to judge this on"
+        );
         let violation_rate = violations as f64 / total as f64;
         assert!(
             violation_rate < 0.1,
@@ -746,7 +775,10 @@ mod tests {
         let fitted = fit_and_resample(&points, 4.0);
         assert_eq!(fitted.first().copied(), Some(points[0]));
         assert_eq!(fitted.last().copied(), Some(*points.last().unwrap()));
-        assert!(fitted.len() > points.len(), "resampling should add stations");
+        assert!(
+            fitted.len() > points.len(),
+            "resampling should add stations"
+        );
     }
 
     #[test]

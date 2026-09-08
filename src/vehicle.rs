@@ -33,6 +33,41 @@ use macroquad::math::{Quat, Vec3};
 use crate::config::*;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
+use crate::world::{biomes, road_geometry};
+
+/// Surface class of the biome archetype whose ground is the least willing
+/// to hold a tyre - wetland, marsh underfoot rather than the mesa/savannah/
+/// dune/alpine/boreal ground the buggy otherwise drives on everywhere.
+const WETLAND_SURFACE_CLASS: u8 = biomes::ARCHETYPES[biomes::WETLAND].surface_class;
+
+/// Multiplier on [`Tuning::tyre_grip`] for whatever [`Terrain::surface_class`]
+/// reports under a wheel's contact point - the water scale just above this
+/// function's own call site is the existing hook this follows (#33's own
+/// framing): one more field lookup, keyed off the same per-wheel contact
+/// point rather than a second raycast or anything expensive.
+///
+/// A road corridor (any of `road_geometry`'s `ROAD_*` classes - flat, cut,
+/// fill or a bridge deck all drive the same once you're on them) grips
+/// better than open ground: it's the whole reason a road gets built rather
+/// than just driving cross-country, and is what makes a lap along the
+/// network measurably faster than the same route off it, per the issue's
+/// own acceptance test. Wetland is the one archetype that should feel
+/// noticeably worse - soft, waterlogged ground - so the drop at a road's
+/// own verge (gravel to marsh) reads as sudden rather than merely
+/// gradual. Every other biome archetype (and bare, unclaimed ground) stays
+/// at the tuning panel's own baseline grip, `1.0` - this hook is for
+/// surfaces that are distinctly better or worse than "ordinary," not a
+/// full per-biome grip table nothing has asked for yet.
+fn grip_scale_for_surface(surface: u8) -> f32 {
+    match surface {
+        road_geometry::ROAD_FLAT
+        | road_geometry::ROAD_CUT
+        | road_geometry::ROAD_FILL
+        | road_geometry::ROAD_BRIDGE => 1.15,
+        WETLAND_SURFACE_CLASS => 0.75,
+        _ => 1.0,
+    }
+}
 
 /// Where a wheel lives on the chassis and what it is allowed to do.
 #[derive(Clone, Copy)]
@@ -61,6 +96,9 @@ pub struct Wheel {
     /// Rolling angle, for drawing the wheel spinning.
     pub spin: f32,
     pub in_water: bool,
+    /// Surface class under the contact point - see [`Terrain::surface_class`]
+    /// and [`grip_scale_for_surface`].
+    pub surface: u8,
 }
 
 impl Wheel {
@@ -76,6 +114,7 @@ impl Wheel {
             slip: 0.0,
             spin: 0.0,
             in_water: false,
+            surface: 0,
         }
     }
 
@@ -406,6 +445,7 @@ impl Vehicle {
             wheel.contact_point = contact_point;
             wheel.contact_normal = normal;
             wheel.in_water = contact_point.y < WATER_LEVEL;
+            wheel.surface = terrain.surface_class(contact_point.x, contact_point.z);
 
             // Spring, with a progressive bump stop over the last stretch of
             // travel so bottoming out is firm instead of a hard stop.
@@ -579,6 +619,7 @@ impl Vehicle {
             if wheel.in_water {
                 mu *= tuning.water_grip_scale;
             }
+            mu *= grip_scale_for_surface(wheel.surface);
             if handbrake_here {
                 // Locked rears break traction sideways: that is the drift.
                 mu *= 0.55;
@@ -1344,5 +1385,61 @@ mod tests {
             "steering right produced a yaw rate of {} rad/s, expected negative",
             vehicle.ang_vel.y
         );
+    }
+
+    /// #33's own framing, checked directly against the lookup table rather
+    /// than through a full simulated lap: a road surface should grip
+    /// better than ordinary ground, and wetland - the one archetype this
+    /// hook singles out as distinctly worse - should grip noticeably less,
+    /// so the drop felt driving off a road's shoulder into marsh is a real
+    /// step down, not lost in the same-as-everywhere-else baseline.
+    #[test]
+    fn road_surfaces_grip_better_than_baseline_and_wetland_grips_worse() {
+        let baseline = grip_scale_for_surface(0);
+        assert_eq!(baseline, 1.0);
+
+        for road_class in [
+            road_geometry::ROAD_FLAT,
+            road_geometry::ROAD_CUT,
+            road_geometry::ROAD_FILL,
+            road_geometry::ROAD_BRIDGE,
+        ] {
+            assert!(
+                grip_scale_for_surface(road_class) > baseline,
+                "surface class {road_class} (a road) should grip better than baseline"
+            );
+        }
+
+        assert!(
+            grip_scale_for_surface(WETLAND_SURFACE_CLASS) < baseline,
+            "wetland should grip worse than baseline"
+        );
+    }
+
+    /// A wheel's `surface` field should follow it from a real
+    /// `apply_suspension` call, not just from `grip_scale_for_surface`'s
+    /// own table - this is what actually wires the physics up to
+    /// `Terrain::surface_class` in the first place.
+    #[test]
+    fn a_wheel_on_the_ground_picks_up_the_terrain_surface_class_under_it() {
+        let terrain = Terrain::new(7);
+        let (x, z) = flat_ground(&terrain);
+        let mut vehicle = Vehicle::new(
+            Vec3::new(x, terrain.height(x, z) + 3.0, z),
+            std::f32::consts::PI,
+        );
+        run(&mut vehicle, &terrain, Controls::default(), 1.0);
+
+        assert!(
+            vehicle.wheels.iter().any(|w| w.grounded),
+            "the buggy should have settled onto the ground within 1 s"
+        );
+        for wheel in vehicle.wheels.iter().filter(|w| w.grounded) {
+            assert_eq!(
+                wheel.surface,
+                terrain.surface_class(wheel.contact_point.x, wheel.contact_point.z),
+                "a grounded wheel's cached surface class should match a fresh lookup at its own contact point"
+            );
+        }
     }
 }

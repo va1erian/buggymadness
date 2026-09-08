@@ -387,6 +387,23 @@ impl Terrain {
         self.height(x, z) < WATER_LEVEL
     }
 
+    /// The surface class actually underfoot at a world position: the fine
+    /// overlay's own class if a stamp with real weight covers this point
+    /// (a road corridor - see `world::road_geometry`'s `ROAD_*`
+    /// constants), else the coarse biome layer's class
+    /// (`world::biomes::Archetype::surface_class`, `1..=6`, `0` for bare
+    /// ground no archetype has claimed). The two layers use disjoint
+    /// ranges deliberately (road classes start at `10`) so a caller never
+    /// needs to know which layer answered.
+    pub fn surface_class(&self, x: f32, z: f32) -> u8 {
+        if let Some(cell) = self.field.overlay().get(x, z) {
+            if cell.weight > 0.0 && cell.surface != 0 {
+                return cell.surface;
+            }
+        }
+        self.field.surface().sample_nearest(x, z).unwrap_or(0)
+    }
+
     /// Low-frequency colour variation in `-1..1`, used to break the ground up
     /// into patches of richer and drier growth. Without it a large hillside is
     /// one flat wash of green no matter how well it is lit.
@@ -681,6 +698,49 @@ mod tests {
             (terrain.height(x, z) - 123.0).abs() < 1e-3,
             "a full-weight overlay stamp did not override the ground under it: got {}",
             terrain.height(x, z)
+        );
+    }
+
+    #[test]
+    fn surface_class_prefers_a_weighted_overlay_stamp_over_the_coarse_biome_layer() {
+        let mut terrain = Terrain::new(7);
+        let (x, z) = (900.0, 900.0);
+        // Point the coarse layer's answer somewhere identifiable first, so
+        // the test can tell whether the overlay actually won or the lookup
+        // silently fell through to it.
+        let coarse_class = terrain.surface_class(x, z);
+        let height = terrain.height(x, z);
+
+        terrain.field_mut().overlay_mut().set(
+            x,
+            z,
+            OverlayCell {
+                height,
+                weight: 1.0,
+                surface: crate::world::road_geometry::ROAD_FLAT,
+            },
+        );
+        assert_eq!(
+            terrain.surface_class(x, z),
+            crate::world::road_geometry::ROAD_FLAT,
+            "a full-weight overlay stamp should win over the coarse biome surface class"
+        );
+
+        // A zero-weight stamp (or one with surface == 0, "no override") must
+        // fall back to the coarse layer rather than reporting a bogus class.
+        terrain.field_mut().overlay_mut().set(
+            x,
+            z,
+            OverlayCell {
+                height,
+                weight: 0.0,
+                surface: crate::world::road_geometry::ROAD_CUT,
+            },
+        );
+        assert_eq!(
+            terrain.surface_class(x, z),
+            coarse_class,
+            "a zero-weight overlay stamp should not override the coarse surface class"
         );
     }
 

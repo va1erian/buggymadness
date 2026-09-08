@@ -32,7 +32,7 @@ use crate::config::{
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::terrain::Terrain;
-use crate::world::biomes;
+use crate::world::{biomes, road_geometry};
 
 /// Half-angle of the cone [`ChunkCache::meshes_visible`] treats as
 /// "in front of the camera," before a tile's own angular width is added on
@@ -745,7 +745,24 @@ fn build_chunk(
             let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
             let tint = if grid == 0 { 1.0 } else { 0.96 };
             let patch = terrain.patchiness(x, z);
-            let albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
+            let mut albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
+            // A road corridor's stamp overrides the ground's own colour the
+            // same way it already overrides height - see
+            // `world::road_geometry::albedo_tint`. Checked directly against
+            // the overlay rather than through `Terrain::surface_class`
+            // (which doesn't exist): a second `overlay.get` here duplicates
+            // the one `terrain.height` above already did internally, but
+            // it's an O(log n) BTreeMap lookup against, at most, a few
+            // hundred thousand stamped cells - not the per-vertex cost this
+            // loop actually has to watch (see `Lattice`'s own budget notes
+            // for what *does* matter here).
+            if let Some(cell) = terrain.field().overlay().get(x, z) {
+                if cell.weight > 0.0 {
+                    if let Some(road_tint) = road_geometry::albedo_tint(cell.surface) {
+                        albedo = road_tint;
+                    }
+                }
+            }
 
             // The texture coordinate carries the baked lighting: sky openness
             // in u, sun visibility in v. Colour, normal and lighting all
