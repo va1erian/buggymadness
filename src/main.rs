@@ -349,6 +349,19 @@ impl Game {
         config::far_clip(self.tuning.far_view_radius.round() as i32)
     }
 
+    /// The camera actually driving the just-drawn (or about-to-be-drawn)
+    /// frame - the free camera while noclipping, the chase camera
+    /// otherwise. Pulled out of [`Self::draw`] so anything wanting to know
+    /// where the player is actually looking (F9's screenshot label, for
+    /// one) doesn't have to duplicate the noclip branch.
+    fn camera3d(&self) -> Camera3D {
+        if self.noclip {
+            self.free_cam.camera3d(self.far_clip())
+        } else {
+            self.camera.camera3d(self.far_clip())
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Update
     // -----------------------------------------------------------------------
@@ -634,12 +647,7 @@ impl Game {
             return;
         }
 
-        let far_clip = self.far_clip();
-        let camera3d = if self.noclip {
-            self.free_cam.camera3d(far_clip)
-        } else {
-            self.camera.camera3d(far_clip)
-        };
+        let camera3d = self.camera3d();
         let time = get_time() as f32;
         let sun = self.sun();
         let sky = self.sky();
@@ -1438,22 +1446,39 @@ fn print_mesh_stats<'a>(label: &str, meshes: impl Iterator<Item = &'a Mesh>) {
     );
 }
 
-/// Saves the just-drawn frame to `screenshots/<label>_<millis-since-epoch>.png`,
+/// Saves the just-drawn frame to
+/// `screenshots/<label>_p<x>,<y>,<z>_y<yaw>_p<pitch>_<millis-since-epoch>.png`,
 /// creating the directory if needed, and returns the path written.
+///
+/// The eye position and look orientation are folded into the filename (and
+/// echoed to stdout) specifically so a screenshot from a graphics-iteration
+/// session is reproducible later - noclipping back to roughly the same
+/// framing by eye is tedious and imprecise, while `x,y,z`/`yaw,pitch` can be
+/// typed straight back into a `FreeCamera` (or a future `--spawn-at` flag)
+/// to stand in exactly the same spot.
 ///
 /// Must be called after [`Game::draw`] but before `next_frame().await` -
 /// `get_screen_data` reads back whatever is currently in the frame buffer,
 /// so any earlier call would still be holding the previous frame, and any
 /// later one (after the swap) risks the buffer macroquad has already started
 /// clearing for the next frame.
-fn save_screenshot(label: &str) -> String {
+fn save_screenshot(label: &str, eye: Vec3, forward: Vec3) -> String {
     const DIR: &str = "screenshots";
     let _ = std::fs::create_dir_all(DIR);
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = format!("{DIR}/{label}_{millis}.png");
+    // Same convention `FreeCamera` itself builds `forward` from, inverted:
+    // `atan2`/`asin` of the look direction rather than storing yaw/pitch
+    // separately, so this works for any caller's forward vector, not just
+    // an actual `FreeCamera`'s.
+    let yaw = forward.z.atan2(forward.x).to_degrees();
+    let pitch = forward.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let path = format!(
+        "{DIR}/{label}_p{:.1},{:.1},{:.1}_y{yaw:.0}_p{pitch:.0}_{millis}.png",
+        eye.x, eye.y, eye.z
+    );
     get_screen_data().export_png(&path);
     println!("screenshot saved: {path}");
     path
@@ -1639,7 +1664,11 @@ async fn biome_tour(seed: u64) {
             game.update(dt);
             game.draw();
             if frame == SETTLE_FRAMES - 1 {
-                save_screenshot(&format!("biome_{}", waypoint.label));
+                save_screenshot(
+                    &format!("biome_{}", waypoint.label),
+                    waypoint.eye,
+                    game.free_cam.forward(),
+                );
             }
             next_frame().await;
         }
@@ -1716,7 +1745,11 @@ async fn render_bench(seed: u64) {
             game.update(dt);
             game.draw();
             if frame == settle_frames + sample_frames - 1 {
-                save_screenshot(&format!("bench_{}", waypoint.label.replace(' ', "_")));
+                save_screenshot(
+                    &format!("bench_{}", waypoint.label.replace(' ', "_")),
+                    waypoint.eye,
+                    game.free_cam.forward(),
+                );
             }
             next_frame().await;
             if frame >= settle_frames {
@@ -1826,7 +1859,9 @@ async fn main() {
         game.update(dt);
         game.draw();
         if game.want_screenshot() {
-            save_screenshot("manual");
+            let camera3d = game.camera3d();
+            let forward = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
+            save_screenshot("manual", camera3d.position, forward);
         }
         next_frame().await;
     }

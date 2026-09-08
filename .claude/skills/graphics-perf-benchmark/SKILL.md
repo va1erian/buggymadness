@@ -67,7 +67,10 @@ arbitrary empty grass), and at each stop:
    vsync-paced value the game's own FPS counter uses - and reports avg and
    worst for that stop.
 4. Saves one screenshot (`get_screen_data().export_png(...)`) to
-   `screenshots/bench_<label>_<epoch-ms>.png` on the last timed frame.
+   `screenshots/bench_<label>_p<x>,<y>,<z>_y<yaw>_p<pitch>_<epoch-ms>.png`
+   on the last timed frame - the eye position and look orientation are
+   baked into the filename so a shot worth revisiting can be flown back to
+   exactly, not just eyeballed back to roughly.
 
 ```bash
 cargo build --release
@@ -75,12 +78,21 @@ cargo build --release
 ```
 
 ```
-render-bench: seed 1000, 6 waypoints
-screenshot saved: screenshots/bench_start_1788723232063.png
+render-bench: seed 1000, 7 waypoints
+screenshot saved: screenshots/bench_start_p8.6,10.0,-131.2_y71_p6_1788723232063.png
   start    avg   8.79 ms (113.7 fps)  worst  29.29 ms ( 34.1 fps)
   ...
+  far territory  avg   9.35 ms (107.0 fps)  worst  19.09 ms ( 52.4 fps) (unprimed - measures live streaming, not steady state)
 overall  avg 7.59 ms (131.7 fps)  worst 29.29 ms (34.1 fps)
 ```
+
+The seventh waypoint, `far territory`, is deliberately different from the
+other six: it flies well past the far ring's start-of-race prime radius and
+is *not* force-primed first, so its frames measure the far ring's
+per-frame streaming budget actually working through fresh ground rather
+than steady-state cost at an already-built viewpoint - see #64. It's
+reported on its own line and left out of `overall`, which stays a
+steady-state number.
 
 This is the tool that actually confirms a fix worked, not just that the
 geometry got smaller - the CPU-side triangle count and the GPU/driver-side
@@ -119,8 +131,8 @@ dry-land point (`find_archetype_point` in `main.rs` - skips underwater
 candidates outright rather than accepting one and nudging it ashore, so the
 whole neighbourhood in frame is representative, not just the exact point),
 hovers above it looking down at an angle, and saves
-`screenshots/biome_<archetype>_<epoch-ms>.png` for each one present in that
-seed's world.
+`screenshots/biome_<archetype>_p<x>,<y>,<z>_y<yaw>_p<pitch>_<epoch-ms>.png`
+for each one present in that seed's world.
 
 ```bash
 ./target/release/buggymadness.exe --biome-tour --seed 1000
@@ -142,7 +154,8 @@ eye across every archetype at once, in one command.
 ### F9 - manual screenshot during normal play
 
 Press F9 any time during a normal (non-benchmark) run to save
-`screenshots/manual_<epoch-ms>.png`. Useful for grabbing a specific moment -
+`screenshots/manual_p<x>,<y>,<z>_y<yaw>_p<pitch>_<epoch-ms>.png`. Useful for
+grabbing a specific moment -
 a bug report, a spot the scripted flythrough doesn't visit - that the
 benchmark's fixed waypoints won't reach. F3 toggles the noclip free camera
 first if you want to fly somewhere specific before capturing.
