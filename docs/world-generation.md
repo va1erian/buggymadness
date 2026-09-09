@@ -98,11 +98,16 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   which could round to a world cell inconsistently and skip some
   outright - a literal hole in the road): full height override within the
   profile's half-width (9 m drivable for a graded road, 4.5 m for a
-  track), smoothstepping to zero over an embankment margin, tagged with a
-  surface class recording whether that station cuts into the original
-  ground, fills over it, runs level, or crosses water (a bridge-flagged
-  causeway with no deck geometry or collision of its own - that needs #37,
-  which doesn't exist yet). Where a cell past a segment's own end could
+  track), smoothstepping to zero over an embankment margin - a fixed
+  floor widened per station to whatever that station's own cut or fill
+  actually needs to stay a real, drivable-looking batter rather than a
+  cliff, since squeezing several metres of fill into the same fixed few
+  metres a gentle station gets produces a slope far steeper than any real
+  embankment - tagged with a surface class recording whether that station
+  cuts into the original ground, fills over it, runs level, or crosses
+  water (a bridge-flagged causeway with no deck geometry or collision of
+  its own - that needs #37, which doesn't exist yet). Where a cell past a
+  segment's own end could
   belong to more than one segment - routine at every joint, and especially
   once a wide profile's own half-width can exceed the gap between
   stations - each segment defers to whichever neighbour's own straight

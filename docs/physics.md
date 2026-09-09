@@ -26,6 +26,22 @@ and a wheel in the air contributes nothing. Exceeding the friction circle *is*
 wheelspin and sliding - there is no separate drift mode. The springs are
 deliberately under-damped, which is where the bounce comes from.
 
+`mu` and rolling resistance both scale with whatever surface class
+[`Terrain::surface_class`](../src/terrain.rs) reports under a wheel's own
+contact point - the same per-wheel hook `in_water` already used. A road
+corridor grips better and drags less than open ground; wetland grips worse
+and drags more. Grip alone only makes a road easier to *hold a line on*;
+scaling rolling resistance too is what makes a lap along the network
+*measurably faster* than the same route cross-country, not just steadier.
+
+## Where you drive matters
+
+Above and beyond ordinary terrain, [`src/world/road_geometry.rs`](../src/world/road_geometry.rs)
+stamps drivable road corridors into the ground itself (see
+[`docs/world-generation.md`](world-generation.md)'s "Road network"
+section) - flat, wide, graded, and read directly by the physics with no
+separate collision surface to drift out of sync with what is drawn.
+
 One number decides whether hard cornering ends in a slide or on the roof: the
 rollover threshold, half the track width over the height of the centre of mass
 above the contact patch, in g. It has to stay above the tyre's `mu`, or the

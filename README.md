@@ -20,6 +20,9 @@ cargo run --release
 | `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
 | `--seconds <s>` | How long each benchmark buggy drives (default 60) |
 | `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
+| `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
+| `--settlement-stats` | Print the seed's settlements (streets, blocks, parcels) and exit, without opening a window |
+| `--spawn-at x,y,z,yaw,pitch` | Skip the title screen and start already in noclip at that eye position and orientation |
 
 ## Controls
 
@@ -58,7 +61,8 @@ the 64-bit seed, computed live and shared between the physics and the
 renderer. The details live in [`docs/`](docs):
 
 - [World generation](docs/world-generation.md) - the analytic heightfield, the
-  baked residual field, erosion and hydrology, biome provinces
+  baked residual field, erosion and hydrology, biome provinces, the road
+  network and settlements grown from it
 - [Physics](docs/physics.md) - the suspension and tyre model, and how handling
   is measured and tested
 - [Rendering](docs/rendering.md) - shadows, sky, water, fog, post-processing
@@ -80,6 +84,13 @@ why.
 - River channels carved by erosion are dry. The water system is a single
   global plane, with nowhere for water at varying altitude to live, so they
   read as gravel washes rather than flowing streams.
+- Roads are a height-field stamp read by the same general-purpose terrain
+  mesher that tessellates open ground, not dedicated geometry of their own -
+  correct and driveable, but with no independent tessellation density, UV
+  layout or edge treatment.
+- On some seeds, a corridor running across genuinely steep terrain can show
+  faceted spikes rather than a smooth slope - confirmed to be a mesh/shading
+  artifact, not bad height data, but not yet root-caused.
 - miniquad ties the depth test to depth writes, so there is no "test but do not
   write" pass. Transparent surfaces write depth and are simply drawn last.
 - Shaders are GLSL ES 1.00 for the OpenGL backend. On Metal the materials fail
