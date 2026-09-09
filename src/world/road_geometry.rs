@@ -135,9 +135,9 @@ const RESAMPLE_STEP: f32 = 4.0;
 
 /// One dimension of a Catmull-Rom spline through four evenly spaced samples
 /// - the exact same formula `crate::world::grid`'s height sampler uses,
-/// duplicated rather than shared since that one is private to `grid` and
-/// this is a three-line function, not worth coupling two otherwise
-/// unrelated modules over.
+///   duplicated rather than shared since that one is private to `grid` and
+///   this is a three-line function, not worth coupling two otherwise
+///   unrelated modules over.
 fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
     let t2 = t * t;
     let t3 = t2 * t;
@@ -432,8 +432,7 @@ fn drop_near_duplicate_stations(points: &mut Vec<Vec2>) {
     let last = *points.last().unwrap();
     let mut kept = Vec::with_capacity(points.len());
     kept.push(points[0]);
-    for i in 1..points.len() - 1 {
-        let p = points[i];
+    for &p in &points[1..points.len() - 1] {
         // Far enough from both the last *kept* station and the fixed final
         // endpoint - the latter is what stops a short final segment from
         // sneaking in the other way, via a station that was fine relative

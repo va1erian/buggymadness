@@ -109,16 +109,19 @@ const BLOCK_SLOPE_CAP: f32 = 0.10;
 /// adjacent to it, so anything past the outermost ring scores the same
 /// (zero) as truly landlocked ground.
 const WATER_SEARCH_RADII: [f32; 3] = [80.0, 180.0, 320.0];
-const WATER_SEARCH_DIRECTIONS: [Vec2; 8] = [
-    Vec2::new(1.0, 0.0),
-    Vec2::new(-1.0, 0.0),
-    Vec2::new(0.0, 1.0),
-    Vec2::new(0.0, -1.0),
-    Vec2::new(0.7071068, 0.7071068),
-    Vec2::new(-0.7071068, 0.7071068),
-    Vec2::new(0.7071068, -0.7071068),
-    Vec2::new(-0.7071068, -0.7071068),
-];
+const WATER_SEARCH_DIRECTIONS: [Vec2; 8] = {
+    const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    [
+        Vec2::new(1.0, 0.0),
+        Vec2::new(-1.0, 0.0),
+        Vec2::new(0.0, 1.0),
+        Vec2::new(0.0, -1.0),
+        Vec2::new(DIAG, DIAG),
+        Vec2::new(-DIAG, DIAG),
+        Vec2::new(DIAG, -DIAG),
+        Vec2::new(-DIAG, -DIAG),
+    ]
+};
 
 /// Centre-to-centre spacing of the settlement's block grid, in metres -
 /// [`STREET_WIDTH`] of that is the street itself, the rest is the block.

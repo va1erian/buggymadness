@@ -807,7 +807,7 @@ pub(crate) fn generate(terrain: &Terrain, profile: &RoadProfile) -> RoadNetwork 
     // `HashSet` iteration order is not fixed - sort the kept MST edges into
     // a deterministic order before anything downstream (tests, later a
     // stamping pass) walks `edges` expecting a repeatable order.
-    edges.sort_by(|x, y| (x.a, x.b).cmp(&(y.a, y.b)));
+    edges.sort_by_key(|e| (e.a, e.b));
 
     let mut final_forest = UnionFind::new(sites.len());
     for i in &mst {
@@ -985,6 +985,11 @@ mod tests {
     }
 
     #[test]
+    // Both sides are `const`, so clippy sees this as pointless - it's a
+    // regression test pinning the profiles' relative ordering, not a runtime
+    // check, and belongs in the test suite next to the rest of that ordering
+    // rather than as a silent `const _: () = assert!(...)` no one runs.
+    #[allow(clippy::assertions_on_constants)]
     fn track_tolerates_steeper_ground_than_graded() {
         assert!(
             TRACK.max_grade > GRADED.max_grade,
