@@ -25,8 +25,12 @@
 //! 4. [`stamp_edge`] marches the relaxed centreline at the overlay's own
 //!    0.5 m resolution and stamps a cross-section at every station: full
 //!    override (`weight = 1`) within the profile's `half_width`, smoothstep
-//!    down to `0` over [`EMBANKMENT_MARGIN`] beyond it - so a drive off the
-//!    shoulder feels a graceful verge, not a shelf.
+//!    down to `0` over an embankment margin beyond it - a fixed floor
+//!    ([`EMBANKMENT_MARGIN`]) widened per station to whatever
+//!    [`embankment_margin_for`] says that station's own cut or fill
+//!    actually needs to stay a real, drivable-looking batter rather than
+//!    a cliff - so a drive off the shoulder feels a graceful verge, not a
+//!    shelf.
 //!
 //! Curvature is tied to `crate::vehicle`'s own tyre grip limit (see
 //! [`super::roads::max_curvature_for_design_speed`]) rather than picked by
@@ -71,12 +75,43 @@ use crate::terrain::Terrain;
 /// into another module's internals for it.
 const OVERLAY_SPACING: f32 = 0.5;
 
-/// Extra distance beyond a profile's `half_width` the corridor's stamp
-/// weight ramps down over before handing back to natural terrain - the
-/// embankment or verge. Same for both profiles: it's a construction detail
-/// of the edge, not the road itself, so there is no reason a track's verge
-/// should be a different width than a graded road's.
+/// Minimum extra distance beyond a profile's `half_width` the corridor's
+/// stamp weight ramps down over before handing back to natural terrain -
+/// the embankment or verge. Same floor for both profiles: it's a
+/// construction detail of the edge, not the road itself, so there is no
+/// reason a track's verge should be a different width than a graded
+/// road's. This is only a floor, not the actual margin every station
+/// gets - see [`embankment_margin_for`].
 const EMBANKMENT_MARGIN: f32 = 2.5;
+
+/// Steepest slope an embankment's own cut or fill face is allowed to
+/// present, before [`embankment_margin_for`] widens the blend to hold it
+/// there - about 31 degrees, steep for a real earthwork batter but not a
+/// cliff.
+const EMBANKMENT_MAX_SLOPE: f32 = 0.6;
+
+/// How far a station's embankment blend actually needs to reach: whichever
+/// is larger of the flat [`EMBANKMENT_MARGIN`] floor and the distance
+/// [`EMBANKMENT_MAX_SLOPE`] demands for this particular station's own
+/// cut or fill.
+///
+/// A single fixed margin is only right for a station whose road happens to
+/// sit close to the ground it's built on - which most of a network is, but
+/// not all of it. On a real hillside a route can still need several
+/// metres of fill or cut to hold its own grade even after A* and grade
+/// relaxation have already done their job (both cost cut/fill, they don't
+/// forbid it), and squeezing that into the same fixed few metres a gentle
+/// station gets produces a batter far steeper than any real embankment -
+/// a difference of a few metres over `EMBANKMENT_MARGIN`'s own 2.5 m can
+/// exceed a 1:1 slope, which read as a field of sharp, faceted spikes
+/// under the mesher's own tessellation rather than a smooth (if steep)
+/// verge - confirmed directly against a real seed's height field: the
+/// underlying data was already perfectly continuous station to station,
+/// just steep enough (up to a measured 1.39 rise over run) that the mesh
+/// couldn't represent it smoothly at its own resolution.
+fn embankment_margin_for(cutfill: f32) -> f32 {
+    EMBANKMENT_MARGIN.max(cutfill.abs() / EMBANKMENT_MAX_SLOPE)
+}
 
 /// Height difference (relaxed profile vs. original terrain) below which a
 /// station counts as running level with the ground rather than cutting into
@@ -467,12 +502,13 @@ fn smoothstep(t: f32) -> f32 {
 
 /// The stamp weight at `distance` from the centreline under a road of
 /// `half_width`: `1.0` out to the drivable edge, smoothstepping down to
-/// `0.0` over [`EMBANKMENT_MARGIN`] beyond it.
-fn corridor_weight(distance: f32, half_width: f32) -> f32 {
+/// `0.0` over `margin` beyond it - see [`embankment_margin_for`] for how
+/// that margin is actually chosen.
+fn corridor_weight(distance: f32, half_width: f32, margin: f32) -> f32 {
     if distance <= half_width {
         1.0
     } else {
-        1.0 - smoothstep((distance - half_width) / EMBANKMENT_MARGIN)
+        1.0 - smoothstep((distance - half_width) / margin)
     }
 }
 
@@ -667,35 +703,45 @@ fn stamp_segment(
         return;
     }
     let dir = seg / seg_len;
-    let reach = half_width + EMBANKMENT_MARGIN;
 
-    // Classification against the *original* ground only needs to track
-    // how the segment travels along its own length, not vary again across
-    // its width - so it's sampled once per `OVERLAY_SPACING` step along
-    // the centreline here (the same density the old per-station version
+    // Classification against the *original* ground, and the embankment
+    // margin that ground's own cut or fill demands (see
+    // `embankment_margin_for`), only need to track how the segment
+    // travels along its own length, not vary again across its width - so
+    // both are sampled once per `OVERLAY_SPACING` step along the
+    // centreline here (the same density the old per-station version
     // sampled at) and looked up by nearest `along` bucket below, rather
     // than every grid cell in the swept bounding box calling
     // `Terrain::height`/`is_underwater` (each a real multi-octave noise
     // evaluation) for itself - measured at over 20x slower for no visible
     // difference when tried the other way.
     let class_samples = ((seg_len / OVERLAY_SPACING).ceil() as usize).max(1);
-    let classes: Vec<u8> = (0..=class_samples)
-        .map(|i| {
-            let along = (i as f32 / class_samples as f32) * seg_len;
-            let pos = a.pos + dir * along;
-            let height = a.height + (b.height - a.height) * (along / seg_len);
-            let original = terrain.height(pos.x, pos.y);
-            if terrain.is_underwater(pos.x, pos.y) {
-                ROAD_BRIDGE
-            } else if height - original > CUT_FILL_THRESHOLD {
-                ROAD_FILL
-            } else if original - height > CUT_FILL_THRESHOLD {
-                ROAD_CUT
-            } else {
-                ROAD_FLAT
-            }
-        })
-        .collect();
+    let mut classes: Vec<u8> = Vec::with_capacity(class_samples + 1);
+    let mut margins: Vec<f32> = Vec::with_capacity(class_samples + 1);
+    for i in 0..=class_samples {
+        let along = (i as f32 / class_samples as f32) * seg_len;
+        let pos = a.pos + dir * along;
+        let height = a.height + (b.height - a.height) * (along / seg_len);
+        let original = terrain.height(pos.x, pos.y);
+        let cutfill = height - original;
+        margins.push(embankment_margin_for(cutfill));
+        classes.push(if terrain.is_underwater(pos.x, pos.y) {
+            ROAD_BRIDGE
+        } else if cutfill > CUT_FILL_THRESHOLD {
+            ROAD_FILL
+        } else if -cutfill > CUT_FILL_THRESHOLD {
+            ROAD_CUT
+        } else {
+            ROAD_FLAT
+        });
+    }
+
+    // The bounding box has to reach as far as the *widest* margin any
+    // station along this segment actually needs, not just the flat
+    // `EMBANKMENT_MARGIN` floor - a station with several metres of fill
+    // partway along would otherwise have its own widened blend clipped by
+    // a box sized for its gentler neighbours.
+    let reach = half_width + margins.iter().cloned().fold(EMBANKMENT_MARGIN, f32::max);
 
     let min_x = a.pos.x.min(b.pos.x) - reach;
     let max_x = a.pos.x.max(b.pos.x) + reach;
@@ -759,14 +805,15 @@ fn stamp_segment(
             };
             let closest = a.pos + dir * along;
             let distance = pos.distance(closest);
-            let weight = corridor_weight(distance, half_width);
+            let sample_index =
+                (((along / seg_len) * class_samples as f32).round() as usize).min(class_samples);
+            let weight = corridor_weight(distance, half_width, margins[sample_index]);
             if weight <= 0.0 {
                 continue;
             }
 
             let height = a.height + (b.height - a.height) * (along / seg_len);
-            let sample_index = ((along / seg_len) * class_samples as f32).round() as usize;
-            let class = classes[sample_index.min(class_samples)];
+            let class = classes[sample_index];
             // A curving edge's own consecutive segments rotate station to
             // station, so a cell squarely inside one segment's drivable
             // width can fall in the *next* segment's embankment blend
@@ -1232,6 +1279,27 @@ mod tests {
         assert_eq!(derivative(1.0), 0.0);
     }
 
+    /// [`embankment_margin_for`] should never shrink below the flat floor
+    /// for a modest cut/fill, and should widen roughly proportionally to
+    /// a large one so the embankment's own worst-case slope stays bounded
+    /// by [`EMBANKMENT_MAX_SLOPE`] regardless of how big the cut or fill
+    /// gets.
+    #[test]
+    fn embankment_margin_widens_for_a_large_cutfill_but_never_shrinks_below_the_floor() {
+        assert_eq!(embankment_margin_for(0.0), EMBANKMENT_MARGIN);
+        assert_eq!(embankment_margin_for(0.5), EMBANKMENT_MARGIN);
+        // A 3 m fill demands more room than the flat floor gives, on
+        // either sign (a cut needs exactly as much room as a fill of the
+        // same magnitude).
+        let wide = embankment_margin_for(3.0);
+        assert!(wide > EMBANKMENT_MARGIN);
+        assert_eq!(embankment_margin_for(-3.0), wide);
+        assert!(
+            (wide - 3.0 / EMBANKMENT_MAX_SLOPE).abs() < 1e-3,
+            "a 3 m cutfill should demand exactly enough margin to hold EMBANKMENT_MAX_SLOPE, got {wide}"
+        );
+    }
+
     /// #32's C1-continuity acceptance criterion's value-continuity half:
     /// [`corridor_weight`] must not jump at either handoff (plateau-to-ramp
     /// at `half_width`, ramp-to-nothing at `half_width + EMBANKMENT_MARGIN`).
@@ -1245,18 +1313,21 @@ mod tests {
     #[test]
     fn corridor_weight_is_continuous_at_both_edges() {
         let half_width = 3.0;
+        let margin = EMBANKMENT_MARGIN;
         let eps = 1e-4;
         let inner = half_width;
         assert!(
-            (corridor_weight(inner - eps, half_width) - corridor_weight(inner + eps, half_width))
-                .abs()
+            (corridor_weight(inner - eps, half_width, margin)
+                - corridor_weight(inner + eps, half_width, margin))
+            .abs()
                 < 1e-3,
             "corridor_weight jumps in value at its inner edge"
         );
-        let outer = half_width + EMBANKMENT_MARGIN;
+        let outer = half_width + margin;
         assert!(
-            (corridor_weight(outer - eps, half_width) - corridor_weight(outer + eps, half_width))
-                .abs()
+            (corridor_weight(outer - eps, half_width, margin)
+                - corridor_weight(outer + eps, half_width, margin))
+            .abs()
                 < 1e-3,
             "corridor_weight jumps in value at its outer edge"
         );
