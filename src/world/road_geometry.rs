@@ -121,6 +121,76 @@ pub(crate) fn albedo_tint(surface_class: u8) -> Option<Vec3> {
     }
 }
 
+/// The material code [`albedo_tint`]'s own doc comment flagged as blocked on
+/// a free vertex channel - written for the rest of #33: the fragment
+/// shader's procedural grain (gravel, wheel ruts, verge scuff).
+///
+/// The channel that investigation missed: `color0`'s alpha. Every vertex
+/// `world_fragment` shades is either lit (`normal.w == 0` - the whole
+/// terrain, the buggy, scenery) or emissive (`normal.w == 1` - beacons,
+/// flames, the dust billboards in `crate::effects`), and alpha is only ever
+/// *meaningful* for the emissive half: those are the one thing in this game
+/// actually drawn with real blending (a dust puff fades by shrinking its own
+/// alpha towards its rim - see `effects::billboard_vertex`). Every lit
+/// vertex, terrain included, has always written a flat `1.0` there and
+/// relied on nothing downstream ever reading it - `MeshBuilder::push_face`'s
+/// own `alpha` parameter is passed straight through from every call site in
+/// the game, and grepping them all up confirms none is ever anything but
+/// `1.0` for a lit (non-glowing) surface. So `world_fragment` forcing lit
+/// surfaces' *output* alpha to a hardcoded `1.0` (see its own `out_alpha`)
+/// costs nothing visually - it is what they already produced - and turns
+/// their *input* `color0.a` into a channel with no established meaning at
+/// all, free for this to define on the terrain mesher's own vertices without
+/// perturbing anything else that flows through the same shader.
+///
+/// # Packing
+///
+/// [`NOT_ROAD_MATERIAL`] (`1.0`) is that pre-existing default, kept as the
+/// "no override, use the ordinary off-road grain" value precisely so every
+/// vertex this function never touches (every non-terrain mesh, and every
+/// terrain vertex outside a road corridor) keeps behaving exactly as before
+/// without `chunks::build_chunk` needing to special-case them.
+///
+/// A road vertex instead packs two things into one float, the same
+/// four-classes-times-a-continuous-fraction scheme
+/// [`super::WorldField::surface`]'s own byte already uses one level up:
+/// - which of the four `ROAD_*` classes ([`albedo_tint`]'s own switch) -
+///   `world_fragment` picks a different grain family per class (gravel,
+///   rock, earth, deck).
+/// - `weight`, [`corridor_weight`]'s own `0..1` cross-section fade - `1.0`
+///   at the drivable centre where wheel ruts belong, ramping to `0.0` at the
+///   embankment's outer edge where the grain should read as a scuffed verge
+///   rather than a maintained surface. Packing this continuously (not just
+///   the class) is what lets the shader blend the two looks smoothly across
+///   the same cross-section the geometry itself already blends height and
+///   albedo over, rather than having the grain snap at a hard edge the eye
+///   would catch before the tyres ever did.
+///
+/// Each class gets its own `0.2`-wide band (`class * 0.2 ..= class * 0.2 +
+/// 0.18`), `weight` scaled to `0.9` of that band's width rather than the
+/// full `0.2` so no floating-point rounding on the boundary between two
+/// adjacent classes' bands can be misread as the wrong one. The whole packed
+/// range (`0.0..=0.78`) sits a clear `0.2` below [`NOT_ROAD_MATERIAL`], so
+/// `world_fragment`'s `material < 0.9` road/no-road test has margin on both
+/// sides - see `road_material_bands_never_cross_into_not_road_or_each_other`
+/// for the property this relies on, checked exhaustively rather than by eye.
+pub(crate) const NOT_ROAD_MATERIAL: f32 = 1.0;
+
+/// Width, in packed value, of one road class's own band - see
+/// [`material_code`].
+const MATERIAL_BAND: f32 = 0.2;
+
+pub(crate) fn material_code(surface_class: u8, weight: f32) -> f32 {
+    let class = match surface_class {
+        ROAD_FLAT => 0.0,
+        ROAD_CUT => 1.0,
+        ROAD_FILL => 2.0,
+        ROAD_BRIDGE => 3.0,
+        _ => return NOT_ROAD_MATERIAL,
+    };
+    (class + weight.clamp(0.0, 1.0) * 0.9) * MATERIAL_BAND
+}
+
 /// Fine substep count per input segment when evaluating the Catmull-Rom
 /// spline - enough that the arc-length resampling below (accurate only to
 /// the fine polyline's own resolution) doesn't itself introduce a visible
@@ -906,6 +976,76 @@ mod tests {
                 < 1e-3,
             "corridor_weight jumps in value at its outer edge"
         );
+    }
+
+    /// [`material_code`]'s decode, mirroring exactly what `world_fragment`'s
+    /// GLSL does to the packed float - kept as a Rust round-trip so the
+    /// packing scheme is checked on every `cargo test`, not only by eye
+    /// against the shader source.
+    fn decode_material(material: f32) -> Option<(u8, f32)> {
+        if material >= 0.9 {
+            return None;
+        }
+        let class_f = material / MATERIAL_BAND;
+        let class = class_f.floor();
+        let surface = match class as i32 {
+            0 => ROAD_FLAT,
+            1 => ROAD_CUT,
+            2 => ROAD_FILL,
+            3 => ROAD_BRIDGE,
+            _ => return None,
+        };
+        let weight = ((class_f - class) / 0.9).clamp(0.0, 1.0);
+        Some((surface, weight))
+    }
+
+    #[test]
+    fn not_road_material_decodes_to_no_override() {
+        assert!(decode_material(NOT_ROAD_MATERIAL).is_none());
+    }
+
+    #[test]
+    fn material_code_round_trips_through_its_own_decode() {
+        for &surface in &[ROAD_FLAT, ROAD_CUT, ROAD_FILL, ROAD_BRIDGE] {
+            for i in 0..=10 {
+                let weight = i as f32 / 10.0;
+                let packed = material_code(surface, weight);
+                let (decoded_surface, decoded_weight) = decode_material(packed)
+                    .unwrap_or_else(|| panic!("{packed} for class {surface} decoded as not-road"));
+                assert_eq!(
+                    decoded_surface, surface,
+                    "packed {packed} decoded to the wrong road class"
+                );
+                assert!(
+                    (decoded_weight - weight).abs() < 1e-3,
+                    "packed {packed} decoded weight {decoded_weight}, expected {weight}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn road_material_bands_never_cross_into_not_road_or_each_other() {
+        for &surface in &[ROAD_FLAT, ROAD_CUT, ROAD_FILL, ROAD_BRIDGE] {
+            for i in 0..=100 {
+                let weight = i as f32 / 100.0;
+                let packed = material_code(surface, weight);
+                assert!(
+                    packed < NOT_ROAD_MATERIAL - 0.1,
+                    "class {surface} weight {weight} packed to {packed}, \
+                     too close to NOT_ROAD_MATERIAL"
+                );
+                let (decoded_surface, _) = decode_material(packed)
+                    .unwrap_or_else(|| panic!("{packed} decoded as not-road"));
+                assert_eq!(decoded_surface, surface, "band collision at {packed}");
+            }
+        }
+    }
+
+    #[test]
+    fn non_road_surface_classes_pack_to_not_road_material() {
+        assert_eq!(material_code(0, 1.0), NOT_ROAD_MATERIAL);
+        assert_eq!(material_code(1, 0.5), NOT_ROAD_MATERIAL); // an ordinary biome class
     }
 
     #[test]

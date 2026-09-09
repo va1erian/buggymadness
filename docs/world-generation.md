@@ -118,6 +118,44 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   so a lap along the network is both easier to hold a line on and
   genuinely faster than the same route cross-country.
 
+  Two more things happen at the same mesher/shader boundary, both `#33`'s
+  own harder half (deferred out of the first pass that landed the albedo
+  tint and grip above, because both needed live-in-game screenshot
+  iteration rather than headless stats to get right):
+
+  - **A material code, packed into the spare channel.** Every vertex
+    `world_fragment` shades is either lit (terrain, scenery, the buggy) or
+    emissive (beacons, dust); a lit vertex's own `color0.a` has always been
+    a flat, unread `1.0`, since alpha only means something for the emissive
+    half's real transparency. That makes it free: `chunks::build_chunk`
+    packs the stamped cell's `(surface class, cross-section weight)` into a
+    road vertex's alpha via `road_geometry::material_code`, and
+    `world_fragment` forces every lit vertex's *output* alpha back to `1.0`
+    regardless (`out_alpha = mix(1.0, v_color.a, v_emissive)`), so nothing
+    about how anything actually blends changes. The shader decodes the code
+    to switch its procedural grain per road class (gravel/rock/earth/deck)
+    and blend between a "wheel-worn interior" and "scuffed verge" look
+    across the packed weight - see `shaders.rs`'s own doc comment on the
+    vertex conventions for the exact packing, and
+    `road_geometry::material_code`'s for why the channel was free.
+  - **Finer tessellation inside the corridor.** A 9 m road approximated by
+    the mesher's ordinary ~1.6 m cell reads as a blobby staircase, not a
+    curve. `chunks::build_chunk` subdivides any grid cell the overlay
+    stamps (`subdivide_corridor_cell`) into a fan of triangles around one
+    or more interior centroids, each a fresh sample of the true height
+    field - rounder curves, for free, with no bookkeeping about
+    neighbouring cells, because every new vertex is strictly interior to
+    its own cell (the shared boundary edges neighbouring cells rely on are
+    never touched, so an unsubdivided neighbour can never crack against
+    one that is). A road vertex's *shading* normal is deliberately not the
+    same fine finite-difference sample its position is: subdivision packs
+    several independent normal probes into the same small area, and at the
+    terrain's own small, chatter-sensitive epsilon that reads as a field of
+    glinting facets rather than gravel, confirmed by screenshot before
+    `chunks::road_smoothed_normal` (a wider, road-appropriate epsilon - a
+    real graded road is levelled, so it should shade smoother than the
+    rough ground either side of it) replaced it for every corridor vertex.
+
 ## Settlements
 
 [`src/world/settlements.rs`](../src/world/settlements.rs) sites and grows

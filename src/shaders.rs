@@ -14,8 +14,16 @@
 //! macroquad's vertex layout gives us `position`, `texcoord`, `color0` and a
 //! free `normal` slot. This game uses them as:
 //!
-//! - `color0` - surface albedo. Unlike a baked-lighting renderer, this is the
-//!   raw material colour; all lighting happens per pixel.
+//! - `color0.rgb` - surface albedo. Unlike a baked-lighting renderer, this is
+//!   the raw material colour; all lighting happens per pixel.
+//! - `color0.a` - alpha for an emissive vertex (dust, flames - real
+//!   transparency, see `effects::billboard_vertex`); a packed road-corridor
+//!   material code for a lit one, since a lit vertex's own alpha was always a
+//!   flat, unread `1.0` before this and so was free to redefine - see
+//!   `world::road_geometry::material_code`'s doc comment. `world_fragment`
+//!   forces the fragment's *output* alpha back to `1.0` for every lit
+//!   surface regardless of what its `color0.a` now holds, so this never
+//!   changes how anything actually blends.
 //! - `normal.xyz` - world-space surface normal.
 //! - `normal.w` - material flag: 0 for lit surfaces, 1 for emissive ones, which
 //!   skip lighting entirely so beacons and lights read as sources rather than
@@ -209,28 +217,115 @@ void main() {{
     float sky_visibility = v_baked.x;
     float sun_visibility = v_baked.y;
 
+    // The mesher's own road-corridor material code, packed into the
+    // vertex's alpha - see `road_geometry::material_code`'s doc comment for
+    // why that channel was free to repurpose and exactly how it is packed.
+    // `material < 0.9` is `on_road`'s own test: every non-road vertex (every
+    // non-terrain mesh, and ordinary off-road terrain) carries the
+    // pre-existing flat `1.0` default here, comfortably clear of the packed
+    // range's own `0.0..=0.78`.
+    float material = v_color.a;
+    bool on_road = material < 0.9;
+    float road_class = floor(material / 0.2);
+    // `0.9` undoes `material_code`'s own `weight * 0.9` scale - see that
+    // function's doc comment on why the band is not used in full, and
+    // `0.0`/`1.0` off-road this never reads regardless.
+    float road_weight = clamp(fract(material / 0.2) / 0.9, 0.0, 1.0);
+
     // Procedural detail, faded out with distance so it never shimmers.
     // Faded out well before the detail frequency approaches a pixel, since
     // high-frequency noise on a receding slope aliases into moire stripes.
     float detail_fade = detail_strength * (1.0 - clamp((v_depth - 14.0) / 58.0, 0.0, 1.0));
     if (detail_fade > 0.002) {{
-        // Two scales, both subtle. Detail here is meant to give the ground a
-        // grain that survives being looked at closely, not to draw a pattern:
-        // push either of these much harder and the hillsides read as camouflage.
-        float patches = surface_noise(v_world.xz * 0.055) - 0.5;
-        float grain = surface_noise(v_world.xz * 1.55) - 0.5;
-        albedo *= 1.0 + (patches * 0.16 + grain * 0.09) * detail_fade;
-        // A slight hue shift with the patches, so it is not only brightness.
-        albedo *= mix(vec3(1.0), vec3(1.05, 1.01, 0.93), clamp(patches + 0.5, 0.0, 1.0) * detail_fade);
+        float albedo_mod;
+        vec3 hue;
+        float bump_e = 0.22;
+        float bump_scale = 0.40;
 
-        // Perturb the normal from the fine field, which is what makes the ground
-        // catch the light unevenly instead of reading as a smooth sheet.
-        float e = 0.22;
-        float dx = surface_noise((v_world.xz + vec2(e, 0.0)) * 1.55)
-                 - surface_noise((v_world.xz - vec2(e, 0.0)) * 1.55);
-        float dz = surface_noise((v_world.xz + vec2(0.0, e)) * 1.55)
-                 - surface_noise((v_world.xz - vec2(0.0, e)) * 1.55);
-        normal = normalize(normal + vec3(-dx, 0.0, -dz) * 0.40 * detail_fade);
+        if (on_road) {{
+            // A road corridor's own grain, switched on `road_class` (the
+            // mesher's `ROAD_*` classes - see `road_geometry::albedo_tint`
+            // for the same four-way split applied to colour) rather than
+            // drawn the same way as open ground: #33's own ask is that
+            // gravel, a rock cut, an earth fill and a bridge deck all feel
+            // like different surfaces, not just different tints of the same
+            // noise.
+            float fine = surface_noise(v_world.xz * 2.4) - 0.5;
+            float coarse = surface_noise(v_world.xz * 0.30) - 0.5;
+            // Deliberately anisotropic (stretched far more along one axis
+            // than the other): the mesh carries no lateral offset from the
+            // centreline to draw true wheel tracks against (see
+            // `road_geometry::material_code`'s own doc comment on why only
+            // the cross-section fade made it into the packed channel), so a
+            // streaky rather than isotropic field is what stands in for
+            // "grooves running with the road" without literally being one.
+            float rut = surface_noise(v_world.xz * vec2(0.85, 0.16)) - 0.5;
+
+            // Per-class speckle (fine grain) and patch (coarse blotch)
+            // weights - gravel is a fine, even speckle; a cut rock face is
+            // coarse and high-contrast; an earth fill is soft; a bridge
+            // deck is close to bare.
+            float speckle = 0.11;
+            float blotch = 0.05;
+            if (road_class > 0.5 && road_class < 1.5) {{
+                speckle = 0.05;
+                blotch = 0.18;
+            }} else if (road_class > 1.5 && road_class < 2.5) {{
+                speckle = 0.06;
+                blotch = 0.08;
+            }} else if (road_class > 2.5) {{
+                speckle = 0.02;
+                blotch = 0.02;
+            }}
+
+            // Wheel ruts: the drivable interior (`road_weight` near 1)
+            // darkens towards the compacted-looking streaks above. Verge
+            // scuff: as `road_weight` fades towards the embankment's outer
+            // edge, the grain blends towards the same coarse, low-contrast
+            // pattern open ground uses off-road and picks up a slight dusty
+            // hue shift - a transition that reads as "mistake" (the issue's
+            // own word for it), not a hard material swap.
+            float interior = smoothstep(0.5, 1.0, road_weight);
+            float verge = 1.0 - smoothstep(0.0, 0.6, road_weight);
+
+            albedo_mod = fine * speckle + coarse * blotch * (0.5 + verge * 0.5)
+                       - rut * 0.10 * interior;
+            hue = mix(vec3(1.0), vec3(0.93, 0.90, 0.82), verge * 0.55);
+            // Noticeably gentler than open ground's own 0.40: a road's
+            // subdivided corridor cells (see `subdivide_corridor_cell`) are
+            // already smaller than the ordinary grid's, so the same bump
+            // strength that reads as fine grain on a big, flat hillside cell
+            // instead glints as a field of flat-shaded facets under a high
+            // sun here - confirmed by screenshot (`--road-shot`) before this
+            // was turned down. A bridge deck (class 3) stays closer to flat
+            // still.
+            bump_scale = mix(0.16, 0.05, step(2.5, road_class));
+        }} else {{
+            // Two scales, both subtle. Detail here is meant to give the
+            // ground a grain that survives being looked at closely, not to
+            // draw a pattern: push either of these much harder and the
+            // hillsides read as camouflage.
+            float patches = surface_noise(v_world.xz * 0.055) - 0.5;
+            float grain = surface_noise(v_world.xz * 1.55) - 0.5;
+            albedo_mod = patches * 0.16 + grain * 0.09;
+            // A slight hue shift with the patches, so it is not only
+            // brightness.
+            hue = mix(vec3(1.0), vec3(1.05, 1.01, 0.93), clamp(patches + 0.5, 0.0, 1.0));
+        }}
+
+        albedo *= 1.0 + albedo_mod * detail_fade;
+        albedo *= mix(vec3(1.0), hue, detail_fade);
+
+        // Perturb the normal from the fine field, which is what makes the
+        // surface catch the light unevenly instead of reading as a smooth
+        // sheet - the same field whichever branch above just used for
+        // albedo, so the bumps a road's grain implies are the same ones
+        // that actually catch the light.
+        float dx = surface_noise((v_world.xz + vec2(bump_e, 0.0)) * 1.55)
+                 - surface_noise((v_world.xz - vec2(bump_e, 0.0)) * 1.55);
+        float dz = surface_noise((v_world.xz + vec2(0.0, bump_e)) * 1.55)
+                 - surface_noise((v_world.xz - vec2(0.0, bump_e)) * 1.55);
+        normal = normalize(normal + vec3(-dx, 0.0, -dz) * bump_scale * detail_fade);
     }}
 
     vec3 view = normalize(camera_position - v_world);
@@ -263,7 +358,13 @@ void main() {{
     float towards_sun = pow(max(dot(-view, sun_direction), 0.0), 6.0);
     vec3 haze = mix(fog_color.rgb, sun_color, towards_sun * 0.45);
 
-    gl_FragColor = vec4(mix(lit, haze, fog), v_color.a);
+    // A lit surface's own `v_color.a` is data now - the packed road material
+    // code decoded above - not a real alpha, so the output here is forced to
+    // fully opaque regardless of what it holds. Only an emissive surface
+    // (dust, flames) still reads its true alpha for the soft, real
+    // transparency those are drawn with - see `effects::billboard_vertex`.
+    float out_alpha = mix(1.0, v_color.a, v_emissive);
+    gl_FragColor = vec4(mix(lit, haze, fog), out_alpha);
 }}"#
     )
 }

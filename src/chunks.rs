@@ -186,6 +186,19 @@ pub(crate) struct ChunkSpec {
     /// [`Self::scenery`] - and LOD0's own compile-time default, matching
     /// this field's behaviour before it existed).
     pub scenery_radius: f32,
+    /// Whether a road-corridor cell at this level gets the extra interior
+    /// tessellation [`subdivide_corridor_cell`] adds - see that function's
+    /// own doc comment for the mechanism. `true` for [`Self::LOD0`], `false`
+    /// for [`Self::LOD1`]: the far ring is coarse, terrain-only geometry
+    /// meant to be glanced at from a distance, never driven on directly, so
+    /// smoothing a road corridor there buys nothing a player would get close
+    /// enough to see - the same reasoning [`Self::scenery`] already applies
+    /// to boulders and trees, kept as its own field rather than reusing that
+    /// one so a caller can build a scenery-free LOD0 tile (as
+    /// `chunks::tests::terrain_only_vertex_count` does, to isolate a road's
+    /// own contribution from scenery's) without also losing the corridor
+    /// tessellation it is trying to measure around.
+    pub corridor_tessellation: bool,
 }
 
 impl ChunkSpec {
@@ -203,6 +216,7 @@ impl ChunkSpec {
         height_bias: 0.0,
         height_bias_steepness_scale: 0.0,
         scenery_radius: f32::INFINITY,
+        corridor_tessellation: true,
     };
 
     /// The far ring: coarse, terrain-only tiles reaching well past LOD0's own
@@ -242,6 +256,7 @@ impl ChunkSpec {
         // already had no problem.
         height_bias_steepness_scale: 20.0,
         scenery_radius: 0.0,
+        corridor_tessellation: false,
     };
 
     /// [`Self::LOD1`] with its view distance, seam-hiding bias and exclusion
@@ -711,6 +726,65 @@ fn scenery_here(spec: ChunkSpec, (cx, cz): ChunkId, centre: Vec3) -> bool {
 /// Tessellates one chunk of the heightfield into a lit, indexed mesh, at the
 /// tile size and tessellation `spec` describes. `centre` only matters when
 /// `spec.scenery` is set - see [`scenery_here`] - and is otherwise ignored.
+/// Finite-difference epsilon [`road_smoothed_normal`] probes the analytic
+/// heightfield at - wide enough to average out the terrain's own fine
+/// "chatter" grain rather than resolve it, unlike
+/// [`crate::terrain::Terrain::normal`]'s own small, fixed epsilon (tuned to
+/// resolve exactly that grain for open ground). Roughly one grid cell
+/// (`CHUNK_SIZE / CHUNK_CELLS`, ~1.6 m): a real graded road is levelled at
+/// about that scale, not smoother, so this does not iron out genuine
+/// medium-scale terrain shape (a hillside the road climbs, a saddle it
+/// threads) - only the same short-wavelength roughness a road grader would
+/// have already flattened.
+const ROAD_NORMAL_EPS: f32 = 1.6;
+
+/// The shading normal a road-corridor vertex gets instead of
+/// [`crate::terrain::Terrain::normal`]'s own chatter-sensitive one - a
+/// finite difference at [`ROAD_NORMAL_EPS`] instead of that function's own
+/// small, fixed one.
+///
+/// # Why this exists
+///
+/// `subdivide_corridor_cell` packs several independent normal samples into
+/// the same ~1.6 m cell a plain grid vertex alone used to cover; each one is
+/// still a finite-difference probe of the exact same analytic heightfield
+/// dune ripples, rock strata and every other short-wavelength shape term
+/// live in, at the exact same small epsilon `Terrain::normal` always uses.
+/// Spread across one large, two-triangle cell, that chatter reads as the
+/// same fine grain the terrain shader already relies on for open ground
+/// (see `shaders.rs`'s `NOISE` and `surface_noise`); packed into many small
+/// subdivided triangles instead, the same absolute variation is
+/// interpolated over a much shorter distance, so adjacent triangles can
+/// disagree sharply enough to catch a specular highlight independently -
+/// confirmed by screenshot (`--road-shot`) as a field of glinting facets
+/// across the road surface, not present on the same terrain immediately
+/// beside it. Averaging *every* corridor vertex's normal at a wider,
+/// road-appropriate scale - the grid's own un-subdivided corners included,
+/// not just the interior points subdivision adds - is what actually fixes
+/// it: a first attempt that only smoothed the *new interior* vertices
+/// (either by resampling them at this wider epsilon, or by averaging their
+/// immediate parents) left the glinting exactly as visible, because most
+/// subdivided triangles still carry at least one of the cell's four
+/// *un-smoothed* corners, shared with every neighbouring cell whether or not
+/// it is itself subdivided. This function is called for every corridor
+/// vertex regardless of subdivision depth, so the corners themselves are
+/// covered too - see `build_chunk`'s own `vertex_at` closure, the sole
+/// caller, which every subdivided interior point also runs through via the
+/// same closure.
+///
+/// This changes *shading* only. A corridor vertex's *position* still comes
+/// from the true height field at its own exact point - full-resolution
+/// curvature, which is the entire point of `subdivide_corridor_cell` - only
+/// the normal that drives specular and diffuse lighting is pulled back to a
+/// coarser, road-appropriate scale. A real graded road being levelled and
+/// compacted relative to the rough natural ground either side of it is what
+/// makes that the physically apt choice, not merely the convenient one.
+fn road_smoothed_normal(terrain: &Terrain, x: f32, z: f32) -> Vec3 {
+    let dx = terrain.height(x + ROAD_NORMAL_EPS, z) - terrain.height(x - ROAD_NORMAL_EPS, z);
+    let dz = terrain.height(x, z + ROAD_NORMAL_EPS) - terrain.height(x, z - ROAD_NORMAL_EPS);
+    Vec3::new(-dx, 2.0 * ROAD_NORMAL_EPS, -dz).normalize()
+}
+
 fn build_chunk(
     terrain: &Terrain,
     spec: ChunkSpec,
@@ -728,61 +802,118 @@ fn build_chunk(
         terrain.sun_visibility(x, z, sun)
     });
 
+    // Builds one vertex at a fractional `(column, row)` grid position - `f32`
+    // rather than `usize` so [`subdivide_corridor_cell`] can also call this
+    // at a cell's interior centroid points, which fall between grid lines.
+    // `Lattice::sample` already interpolates continuously, so a fractional
+    // lattice coordinate is exactly as valid an input as an integer one.
+    let lattice = 1.0 / spec.lightmap_step as f32;
+    // `forced_road` lets a caller that already knows a point sits inside a
+    // stamped corridor (a subdivided cell's own interior points - see
+    // `subdivide_corridor_cell`) skip this closure's own `overlay.get`
+    // lookup and supply the `(surface, weight)` it already resolved for the
+    // whole cell, rather than re-querying the overlay at this exact
+    // sub-metre position. That distinction matters here specifically
+    // because it does *not* for the ordinary grid loop below (`None`
+    // throughout): the fine overlay is itself a sparse ~0.5 m grid (see
+    // `world::overlay::Overlay::key`'s rounding), stamped along the road's
+    // own local direction rather than aligned to world axes, so its
+    // footprint in world space is a slightly irregular tiling rather than a
+    // perfectly filled band. A query 1.6 m from its neighbour (the ordinary
+    // grid's own spacing) is in little danger of straddling one of that
+    // tiling's rare gaps, but several independent queries packed into the
+    // same sub-2 m cell (subdivision's own point) can - and did: an earlier
+    // version queried every subdivided vertex independently and produced
+    // exactly this, a handful of vertices per corridor cell silently missing
+    // the stamp and falling back to natural ground colour *and* the natural
+    // ground's own un-smoothed normal, scattered among their neighbours that
+    // did not miss - confirmed by screenshot (`--road-shot`) as the same
+    // field of glinting facets `road_smoothed_normal` alone did not fix,
+    // because the normal was never actually the only thing disagreeing
+    // between adjacent vertices. Every point strictly inside a cell already
+    // classified as a corridor cell is unambiguously part of that road
+    // regardless of exactly where the 0.5 m overlay grid happens to have a
+    // stamp, so it should never re-litigate that classification vertex by
+    // vertex.
+    let mut vertex_at = |column: f32, row: f32, forced_road: Option<(u8, f32)>| -> Vertex {
+        let x = origin_x + column * cell;
+        let z = origin_z + row * cell;
+        let height = terrain.height(x, z);
+        let normal = terrain.normal(x, z);
+        let sky_term = sky.sample(column * lattice, row * lattice);
+        let sun_term = sun_lattice.sample(column * lattice, row * lattice);
+
+        // Albedo only - the shader lights it. A faint chequer on an 8 m
+        // grid gives the eye something to track at speed without reading as
+        // a pattern when you are standing still.
+        let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
+        let tint = if grid == 0 { 1.0 } else { 0.96 };
+        let patch = terrain.patchiness(x, z);
+        let mut albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
+        let mut material = road_geometry::NOT_ROAD_MATERIAL;
+        // A road corridor's stamp overrides the ground's own colour the
+        // same way it already overrides height - see
+        // `world::road_geometry::albedo_tint`. Checked directly against
+        // the overlay rather than through `Terrain::surface_class`
+        // (which doesn't exist): a second `overlay.get` here duplicates
+        // the one `terrain.height` above already did internally, but
+        // it's an O(log n) BTreeMap lookup against, at most, a few
+        // hundred thousand stamped cells - not the per-vertex cost this
+        // loop actually has to watch (see `Lattice`'s own budget notes
+        // for what *does* matter here).
+        let road = forced_road.or_else(|| {
+            terrain
+                .field()
+                .overlay()
+                .get(x, z)
+                .filter(|cell| cell.weight > 0.0)
+                .map(|cell| (cell.surface, cell.weight))
+        });
+        let mut shading_normal = normal;
+        if let Some((surface, weight)) = road {
+            if let Some(road_tint) = road_geometry::albedo_tint(surface) {
+                albedo = road_tint;
+            }
+            // Packed into the vertex's own alpha channel for
+            // `world_fragment` to unpack - see
+            // `road_geometry::material_code`'s doc comment for why that
+            // channel is free on a lit vertex like this one.
+            material = road_geometry::material_code(surface, weight);
+            // A real graded road is levelled and compacted, so it should
+            // not carry the natural ground's own fine-scale roughness
+            // into its shading normal - see `road_smoothed_normal`'s own
+            // doc comment for what happens (a field of glinting facets,
+            // confirmed by screenshot) when every corridor vertex,
+            // subdivided or not, keeps sampling the analytic heightfield
+            // at `Terrain::normal`'s small, chatter-sensitive epsilon.
+            shading_normal = road_smoothed_normal(terrain, x, z);
+        }
+
+        // The texture coordinate carries the baked lighting: sky openness
+        // in u, sun visibility in v. Colour, normal and lighting all
+        // still come from the true height - only the position actually
+        // dips by `height_bias` (more, on steep ground - see
+        // `height_bias_steepness_scale`), so the tile keeps its correct
+        // shading and only ever wins or loses a depth tie against
+        // whatever it might be overlapping, never reads as shaded wrong.
+        let steepness = 1.0 - normal.y.clamp(0.0, 1.0);
+        let bias = spec.height_bias + spec.height_bias_steepness_scale * steepness;
+        let mut vertex = Vertex::new(
+            x,
+            height - bias,
+            z,
+            sky_term,
+            sun_term,
+            Color::new(albedo.x, albedo.y, albedo.z, material),
+        );
+        vertex.normal = shading_normal.extend(0.0);
+        vertex
+    };
+
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
         for column in 0..stride {
-            let x = origin_x + column as f32 * cell;
-            let z = origin_z + row as f32 * cell;
-            let height = terrain.height(x, z);
-            let normal = terrain.normal(x, z);
-            let lattice = 1.0 / spec.lightmap_step as f32;
-            let sky_term = sky.sample(column as f32 * lattice, row as f32 * lattice);
-            let sun_term = sun_lattice.sample(column as f32 * lattice, row as f32 * lattice);
-
-            // Albedo only - the shader lights it. A faint chequer on an 8 m
-            // grid gives the eye something to track at speed without reading as
-            // a pattern when you are standing still.
-            let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
-            let tint = if grid == 0 { 1.0 } else { 0.96 };
-            let patch = terrain.patchiness(x, z);
-            let mut albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
-            // A road corridor's stamp overrides the ground's own colour the
-            // same way it already overrides height - see
-            // `world::road_geometry::albedo_tint`. Checked directly against
-            // the overlay rather than through `Terrain::surface_class`
-            // (which doesn't exist): a second `overlay.get` here duplicates
-            // the one `terrain.height` above already did internally, but
-            // it's an O(log n) BTreeMap lookup against, at most, a few
-            // hundred thousand stamped cells - not the per-vertex cost this
-            // loop actually has to watch (see `Lattice`'s own budget notes
-            // for what *does* matter here).
-            if let Some(cell) = terrain.field().overlay().get(x, z) {
-                if cell.weight > 0.0 {
-                    if let Some(road_tint) = road_geometry::albedo_tint(cell.surface) {
-                        albedo = road_tint;
-                    }
-                }
-            }
-
-            // The texture coordinate carries the baked lighting: sky openness
-            // in u, sun visibility in v. Colour, normal and lighting all
-            // still come from the true height - only the position actually
-            // dips by `height_bias` (more, on steep ground - see
-            // `height_bias_steepness_scale`), so the tile keeps its correct
-            // shading and only ever wins or loses a depth tie against
-            // whatever it might be overlapping, never reads as shaded wrong.
-            let steepness = 1.0 - normal.y.clamp(0.0, 1.0);
-            let bias = spec.height_bias + spec.height_bias_steepness_scale * steepness;
-            let mut vertex = Vertex::new(
-                x,
-                height - bias,
-                z,
-                sky_term,
-                sun_term,
-                Color::new(albedo.x, albedo.y, albedo.z, 1.0),
-            );
-            vertex.normal = normal.extend(0.0);
-            vertices.push(vertex);
+            vertices.push(vertex_at(column as f32, row as f32, None));
         }
     }
 
@@ -793,8 +924,46 @@ fn build_chunk(
             let top_right = top_left + 1;
             let bottom_left = top_left + stride as u16;
             let bottom_right = bottom_left + 1;
-            indices.extend_from_slice(&[top_left, bottom_left, top_right]);
-            indices.extend_from_slice(&[top_right, bottom_left, bottom_right]);
+
+            // A road corridor's stamp asks for finer geometry than this
+            // grid's ordinary ~1.6 m cell (`CHUNK_SIZE / CHUNK_CELLS`) gives
+            // it - see `subdivide_corridor_cell`'s own doc comment for why
+            // this check and the subdivision it triggers can never crack
+            // against a neighbouring, un-subdivided cell. The overlay is
+            // read at the cell's own centre: cheap (one more BTreeMap probe,
+            // once per cell rather than once per vertex), and close enough
+            // to the corridor's own smoothstepped-margin fade that the odd
+            // cell right at the fringe being classified either way costs
+            // nothing visible.
+            // Gated on `spec.corridor_tessellation` - see that field's own
+            // doc comment for why the far ring opts out.
+            let centre_x = origin_x + (column as f32 + 0.5) * cell;
+            let centre_z = origin_z + (row as f32 + 0.5) * cell;
+            let cell_road = spec
+                .corridor_tessellation
+                .then(|| terrain.field().overlay().get(centre_x, centre_z))
+                .flatten()
+                .filter(|overlay_cell| overlay_cell.weight > 0.0)
+                .map(|overlay_cell| (overlay_cell.surface, overlay_cell.weight));
+
+            if let Some(forced_road) = cell_road {
+                subdivide_corridor_cell(
+                    &mut vertices,
+                    &mut indices,
+                    &mut vertex_at,
+                    forced_road,
+                    [
+                        (top_left, column as f32, row as f32),
+                        (top_right, column as f32 + 1.0, row as f32),
+                        (bottom_left, column as f32, row as f32 + 1.0),
+                        (bottom_right, column as f32 + 1.0, row as f32 + 1.0),
+                    ],
+                    CORRIDOR_SUBDIVISION_DEPTH,
+                );
+            } else {
+                indices.extend_from_slice(&[top_left, bottom_left, top_right]);
+                indices.extend_from_slice(&[top_right, bottom_left, bottom_right]);
+            }
         }
     }
 
@@ -812,6 +981,196 @@ fn build_chunk(
         indices,
         texture: None,
     }
+}
+
+/// How many extra rounds of interior fanning [`subdivide_corridor_cell`]
+/// applies inside a road-corridor cell, beyond the first quad-into-4-triangle
+/// split every corridor cell already gets. `0` leaves that first split as the
+/// whole of it (4 triangles instead of the ordinary 2, one new vertex at the
+/// cell's own centre - a real, if modest, sharpening); `1` fans each of those
+/// 4 again about its own centroid (12 triangles, 5 new vertices per cell) -
+/// see that function's own doc comment for why any depth here is exactly as
+/// crack-safe as depth `0`. Picked by hand against `--geom-stats`: depth `1`
+/// roughly triples a corridor tile's vertex count over depth `0` while
+/// staying a small fraction of the near ring's total budget (see this
+/// module's own `corridor_subdivision_stays_within_the_per_mesh_vertex_and_index_budget`
+/// test), and reads as meaningfully rounder in a screenshot where depth `0`
+/// still shows a facet on the tightest curves.
+const CORRIDOR_SUBDIVISION_DEPTH: u32 = 1;
+
+/// One grid vertex, carried alongside its own fractional `(column, row)`
+/// position so [`subdivide_corridor_cell`] can compute a new interior
+/// point's position as a plain average of its parents' - the same
+/// `vertex_at` closure `build_chunk` already threads through this function
+/// then re-derives the world position from.
+type CellVertex = (u16, f32, f32);
+
+/// Replaces one grid cell's ordinary 2-triangle diagonal split with a finer
+/// fan, for cells the road corridor overlay stamps - see
+/// `CORRIDOR_SUBDIVISION_DEPTH`'s own doc comment for the resulting triangle
+/// and vertex counts.
+///
+/// # Why this can never crack against an un-subdivided neighbour
+///
+/// Every new vertex this function adds is a *strict interior* point: the
+/// cell's own four corners (`top_left`/`top_right`/`bottom_left`/
+/// `bottom_right`, already pushed into `vertices` by `build_chunk`'s main
+/// grid loop) are the only vertices ever shared with a neighbouring cell,
+/// and this function never moves or duplicates them. The first split adds
+/// one centre point and forms four triangles, each keeping exactly one of
+/// the cell's own four boundary edges (`top_left`-`bottom_left` etc.)
+/// unbroken - not one of those edges gains a vertex in the middle, so a
+/// neighbouring cell that still draws its own ordinary, unsplit diagonal
+/// across that same edge sees the identical straight line this cell does.
+/// Recursing further (see `fan_triangle`) preserves that guarantee at every
+/// depth for the same reason: each recursive step only ever adds a new
+/// vertex at the average of a triangle's *current* three corners and keeps
+/// each of the original boundary edges as a single edge of one of the three
+/// new triangles - the boundary edge is never one of the two edges that meet
+/// at the new interior point, so it is never the one split. This is what
+/// lets a road corridor's tessellation vary cell-by-cell with no bookkeeping
+/// about which neighbouring cells are also subdivided, unlike the LOD0/LOD1
+/// seam (`ChunkSpec::skirt`'s own doc comment), which needs exactly that
+/// bookkeeping and does not have it yet.
+///
+/// # Why every point here is forced onto the same road classification
+///
+/// Every vertex this function (and `fan_triangle`, recursively) creates is
+/// passed `Some(forced_road)` rather than being left to make its own
+/// `overlay.get` query at its own position - see `vertex_at`'s own doc
+/// comment on `forced_road` for why an independent per-vertex query, at the
+/// sub-metre spacing subdivision packs into one cell, could inconsistently
+/// miss the overlay's own sparse ~0.5 m stamp and silently fall back to
+/// natural ground colour and normal for a scattered few vertices - the bug
+/// (confirmed by screenshot, `--road-shot`) this was written to fix.
+fn subdivide_corridor_cell(
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u16>,
+    vertex_at: &mut impl FnMut(f32, f32, Option<(u8, f32)>) -> Vertex,
+    // The `(surface, weight)` this whole cell was already classified under -
+    // see `build_chunk`'s own `cell_road` and the `vertex_at` doc comment on
+    // why every point this function creates is forced to it rather than
+    // re-querying the overlay at its own slightly-offset position.
+    forced_road: (u8, f32),
+    // `[top_left, top_right, bottom_left, bottom_right]` - grouped into one
+    // array (rather than four separate parameters) purely to stay under
+    // clippy's `too_many_arguments` lint; the corners are still addressed by
+    // name below for clarity.
+    corners: [CellVertex; 4],
+    depth: u32,
+) {
+    let [top_left, top_right, bottom_left, bottom_right] = corners;
+    let centre_column = (top_left.1 + top_right.1 + bottom_left.1 + bottom_right.1) * 0.25;
+    let centre_row = (top_left.2 + top_right.2 + bottom_left.2 + bottom_right.2) * 0.25;
+    let centre_index = vertices.len() as u16;
+    vertices.push(vertex_at(centre_column, centre_row, Some(forced_road)));
+    let centre: CellVertex = (centre_index, centre_column, centre_row);
+
+    // Four triangles, each carrying exactly one of the cell's own boundary
+    // edges - see this function's own doc comment for why that is what makes
+    // every recursion depth crack-safe. Wound the same way the ordinary
+    // 2-triangle split above is (`top_left, bottom_left, top_right` /
+    // `top_right, bottom_left, bottom_right`), so a subdivided cell's
+    // silhouette still faces the same way as an unsubdivided one.
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        top_left,
+        bottom_left,
+        centre,
+        depth,
+    );
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        bottom_left,
+        bottom_right,
+        centre,
+        depth,
+    );
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        bottom_right,
+        top_right,
+        centre,
+        depth,
+    );
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        top_right,
+        top_left,
+        centre,
+        depth,
+    );
+}
+
+/// Recursively fans one triangle about its own centroid `depth` times,
+/// emitting `3^depth` leaf triangles - see `subdivide_corridor_cell`'s doc
+/// comment for why this never touches (and so never cracks) whichever one of
+/// `a`/`b`/`c` is a shared cell-boundary vertex pair. `forced_road` is
+/// threaded straight through to every `vertex_at` call this makes, the same
+/// way `subdivide_corridor_cell` itself uses it.
+#[allow(clippy::too_many_arguments)]
+fn fan_triangle(
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u16>,
+    vertex_at: &mut impl FnMut(f32, f32, Option<(u8, f32)>) -> Vertex,
+    forced_road: (u8, f32),
+    a: CellVertex,
+    b: CellVertex,
+    c: CellVertex,
+    depth: u32,
+) {
+    if depth == 0 {
+        indices.extend_from_slice(&[a.0, b.0, c.0]);
+        return;
+    }
+    let centroid_column = (a.1 + b.1 + c.1) / 3.0;
+    let centroid_row = (a.2 + b.2 + c.2) / 3.0;
+    let index = vertices.len() as u16;
+    vertices.push(vertex_at(centroid_column, centroid_row, Some(forced_road)));
+    let centroid = (index, centroid_column, centroid_row);
+
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        a,
+        b,
+        centroid,
+        depth - 1,
+    );
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        b,
+        c,
+        centroid,
+        depth - 1,
+    );
+    fan_triangle(
+        vertices,
+        indices,
+        vertex_at,
+        forced_road,
+        c,
+        a,
+        centroid,
+        depth - 1,
+    );
 }
 
 /// Drops a vertical skirt from every edge vertex of a tile's terrain grid,
@@ -1796,6 +2155,30 @@ mod tests {
         panic!("no scenery found within 8 chunks of the origin");
     }
 
+    /// A tile's vertex count with scenery switched off entirely, at whatever
+    /// spec and id are given - not necessarily `(cells + 1)^2`, since a road
+    /// corridor crossing the tile (see `subdivide_corridor_cell`) adds a few
+    /// more of its own regardless of scenery. The scenery tests below need
+    /// this rather than the bare grid formula precisely because their own
+    /// fixed test seed happens to route a road through the tile
+    /// [`a_chunk_id_with_scenery`] finds - this isolates "how many vertices
+    /// scenery itself added" from that incidental overlap instead of
+    /// assuming a corridor never touches the tile under test.
+    fn terrain_only_vertex_count(
+        terrain: &Terrain,
+        spec: ChunkSpec,
+        id: ChunkId,
+        sun: Vec3,
+    ) -> usize {
+        let no_scenery = ChunkSpec {
+            scenery: false,
+            ..spec
+        };
+        build_chunk(terrain, no_scenery, id, sun, Vec3::ZERO)
+            .vertices
+            .len()
+    }
+
     /// `scenery_here` gates purely on `spec.scenery` before it ever looks at
     /// distance - a far ring spec handed an unrestricted (or even zero)
     /// `scenery_radius` must still never scatter anything, since it never
@@ -1818,8 +2201,8 @@ mod tests {
     fn a_tile_beyond_scenery_radius_builds_with_no_scenery() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(20.0, 55.0);
-        let stride = CHUNK_CELLS + 1;
         let id = a_chunk_id_with_scenery(&terrain);
+        let terrain_only = terrain_only_vertex_count(&terrain, ChunkSpec::LOD0, id, sun);
 
         let restricted = ChunkSpec {
             scenery_radius: 0.0,
@@ -1828,7 +2211,7 @@ mod tests {
         let mesh = build_chunk(&terrain, restricted, id, sun, Vec3::ZERO);
         assert_eq!(
             mesh.vertices.len(),
-            stride * stride,
+            terrain_only,
             "tile {id:?} still carried scenery past a scenery_radius of zero"
         );
     }
@@ -1844,7 +2227,6 @@ mod tests {
     fn a_chunk_gains_scenery_once_the_centre_moves_close_enough() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(20.0, 55.0);
-        let stride = CHUNK_CELLS + 1;
         let id = a_chunk_id_with_scenery(&terrain);
         let (tx, tz) = id;
         let tile_centre = Vec3::new(
@@ -1858,6 +2240,7 @@ mod tests {
             scenery_radius: 10.0,
             ..ChunkSpec::LOD0
         };
+        let terrain_only = terrain_only_vertex_count(&terrain, spec, id, sun);
         let mut cache = ChunkCache::with_spec(terrain.seed, sun, spec);
         // Comfortably within the near ring's own 10-tile radius of `id`, but
         // hundreds of metres outside the 10 m scenery_radius.
@@ -1870,8 +2253,7 @@ mod tests {
             .vertices
             .len();
         assert_eq!(
-            before,
-            stride * stride,
+            before, terrain_only,
             "tile {id:?} already carried scenery before the centre ever approached it"
         );
 
@@ -1886,7 +2268,7 @@ mod tests {
             .vertices
             .len();
         assert!(
-            after > stride * stride,
+            after > terrain_only,
             "tile {id:?} still carried no scenery after the centre moved inside \
              scenery_radius of it"
         );
@@ -1901,7 +2283,6 @@ mod tests {
     fn a_chunk_loses_scenery_once_the_centre_moves_away_again() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(20.0, 55.0);
-        let stride = CHUNK_CELLS + 1;
         let id = a_chunk_id_with_scenery(&terrain);
         let (tx, tz) = id;
         let tile_centre = Vec3::new(
@@ -1915,6 +2296,7 @@ mod tests {
             scenery_radius: 10.0,
             ..ChunkSpec::LOD0
         };
+        let terrain_only = terrain_only_vertex_count(&terrain, spec, id, sun);
         let mut cache = ChunkCache::with_spec(terrain.seed, sun, spec);
         cache.prime(&terrain, tile_centre, sun);
         let with_scenery = cache
@@ -1924,7 +2306,7 @@ mod tests {
             .vertices
             .len();
         assert!(
-            with_scenery > stride * stride,
+            with_scenery > terrain_only,
             "test setup: tile {id:?} should already carry scenery this close to it"
         );
 
@@ -1937,8 +2319,7 @@ mod tests {
             .vertices
             .len();
         assert_eq!(
-            after,
-            stride * stride,
+            after, terrain_only,
             "tile {id:?} kept its scenery after the centre retreated past scenery_radius"
         );
     }
@@ -1952,14 +2333,25 @@ mod tests {
         // reviewer skimming build_chunk's terrain-grid loop.
         let terrain = Terrain::new(7);
         let sun = sun_direction(20.0, 55.0);
-        let stride = CHUNK_CELLS + 1;
 
         let mut found_prop = false;
         for radius in 0..8 {
             for dz in -radius..=radius {
                 for dx in -radius..=radius {
-                    let mesh = build_chunk(&terrain, ChunkSpec::LOD0, (dx, dz), sun, Vec3::ZERO);
-                    for vertex in mesh.vertices.iter().skip(stride * stride) {
+                    let id = (dx, dz);
+                    // Not the bare `(cells + 1)^2` grid formula: a road
+                    // corridor crossing this tile (see
+                    // `subdivide_corridor_cell`) can add its own extra
+                    // terrain vertices before scenery is ever appended, and
+                    // those are lit the ordinary lattice-sampled way, not
+                    // the direct per-vertex way this test checks scenery
+                    // against - skipping only past the true terrain/scenery
+                    // boundary is what keeps this test about scenery lighting
+                    // specifically.
+                    let terrain_only =
+                        terrain_only_vertex_count(&terrain, ChunkSpec::LOD0, id, sun);
+                    let mesh = build_chunk(&terrain, ChunkSpec::LOD0, id, sun, Vec3::ZERO);
+                    for vertex in mesh.vertices.iter().skip(terrain_only) {
                         found_prop = true;
                         let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
                         let expected_sun = terrain.sun_visibility_at(x, z, y, sun);
@@ -2166,6 +2558,142 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Finds a chunk id, within `radius` tiles of the origin, whose terrain
+    /// overlay actually stamps a road corridor through it - the fixture the
+    /// corridor-tessellation and material-code tests below both need,
+    /// mirroring how [`a_chunk_id_with_scenery`] finds one with scenery.
+    fn a_chunk_id_with_a_road(terrain: &Terrain, radius: i32) -> ChunkId {
+        for r in 0..=radius {
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let min_x = dx as f32 * CHUNK_SIZE;
+                    let min_z = dz as f32 * CHUNK_SIZE;
+                    let step = CHUNK_SIZE / 8.0;
+                    for i in 0..8 {
+                        for j in 0..8 {
+                            let x = min_x + i as f32 * step;
+                            let z = min_z + j as f32 * step;
+                            if terrain
+                                .field()
+                                .overlay()
+                                .get(x, z)
+                                .is_some_and(|cell| cell.weight > 0.0)
+                            {
+                                return (dx, dz);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        panic!("no road corridor found within {radius} chunks of the origin");
+    }
+
+    /// #33's own tessellation ask, checked directly: a road-corridor cell
+    /// must come out of `build_chunk` with more geometry than the plain
+    /// `2`-triangle diagonal split every ordinary cell gets, and the extra
+    /// vertices must stay strictly interior (never renumbering, moving or
+    /// duplicating one of the grid's own shared corners) - see
+    /// `subdivide_corridor_cell`'s own doc comment for why that is what
+    /// keeps this crack-free against an un-subdivided neighbour.
+    #[test]
+    fn a_road_corridor_gets_finer_tessellation_than_open_ground() {
+        let terrain = Terrain::new(11);
+        let sun = sun_direction(30.0, 60.0);
+        let stride = CHUNK_CELLS + 1;
+        let base_vertices = stride * stride;
+        let base_triangles = CHUNK_CELLS * CHUNK_CELLS * 2;
+
+        let road_id = a_chunk_id_with_a_road(&terrain, 6);
+        let spec = ChunkSpec {
+            scenery: false,
+            ..ChunkSpec::LOD0
+        };
+        let mesh = build_chunk(&terrain, spec, road_id, sun, Vec3::ZERO);
+
+        assert!(
+            mesh.vertices.len() > base_vertices,
+            "chunk {road_id:?} carries a road but built exactly the bare grid's \
+             {base_vertices} vertices - corridor cells were not subdivided"
+        );
+        assert_eq!(
+            mesh.indices.len() % 3,
+            0,
+            "indices are not a whole number of triangles"
+        );
+        assert!(
+            mesh.indices.len() / 3 > base_triangles,
+            "chunk {road_id:?} carries a road but built exactly the bare grid's \
+             {base_triangles} triangles"
+        );
+
+        // Every one of the base grid's own (cells+1)^2 corner vertices must
+        // still be present, at its own exact grid position - subdivision
+        // adds vertices, it never renumbers or displaces the ones a
+        // neighbouring cell might share.
+        let cell = CHUNK_SIZE / CHUNK_CELLS as f32;
+        let (tx, tz) = road_id;
+        let origin_x = tx as f32 * CHUNK_SIZE;
+        let origin_z = tz as f32 * CHUNK_SIZE;
+        for row in 0..stride {
+            for column in 0..stride {
+                let index = row * stride + column;
+                let expected_x = origin_x + column as f32 * cell;
+                let expected_z = origin_z + row as f32 * cell;
+                let position = mesh.vertices[index].position;
+                assert!(
+                    (position.x - expected_x).abs() < 1e-3
+                        && (position.z - expected_z).abs() < 1e-3,
+                    "grid corner ({column}, {row}) moved from its expected position"
+                );
+            }
+        }
+    }
+
+    /// A vertex the mesher actually stamped as a road (per its own overlay
+    /// query) must carry a material code [`road_geometry::material_code`]
+    /// recognises as "on road" - i.e. distinctly below
+    /// [`road_geometry::NOT_ROAD_MATERIAL`], the value every other lit
+    /// vertex in the game keeps writing to that same channel by default.
+    /// This is the mesher-side half of #33's shader-switch ask: the
+    /// fragment shader can only switch its grain on the code if the mesher
+    /// actually writes something other than "no override" here.
+    #[test]
+    fn road_vertices_carry_a_material_code_distinct_from_ordinary_ground() {
+        let terrain = Terrain::new(11);
+        let sun = sun_direction(30.0, 60.0);
+        let road_id = a_chunk_id_with_a_road(&terrain, 6);
+        let spec = ChunkSpec {
+            scenery: false,
+            ..ChunkSpec::LOD0
+        };
+        let mesh = build_chunk(&terrain, spec, road_id, sun, Vec3::ZERO);
+
+        let mut found_road_material = false;
+        for vertex in &mesh.vertices {
+            let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
+            let on_overlay = terrain
+                .field()
+                .overlay()
+                .get(x, z)
+                .is_some_and(|cell| cell.weight > 0.0);
+            let alpha = vertex.color[3] as f32 / 255.0;
+            if on_overlay {
+                found_road_material = true;
+                assert!(
+                    alpha < 0.9,
+                    "vertex at ({x}, {y}, {z}) sits on a stamped road cell but its \
+                     material code ({alpha}) reads as ordinary ground"
+                );
+            }
+        }
+        assert!(
+            found_road_material,
+            "no vertex in road chunk {road_id:?} landed on a stamped overlay cell - \
+             test fixture did not actually exercise a road"
+        );
     }
 
     /// LOD1's own vertex format and index safety are already covered by the
