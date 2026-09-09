@@ -66,6 +66,74 @@ impl Overlay {
         self.cells.get(&Self::key(x, z)).copied()
     }
 
+    /// A bilinearly interpolated read at continuous `(x, z)`, rather than
+    /// [`Self::get`]'s snap-to-nearest-cell lookup - what
+    /// [`crate::terrain::Terrain::height`] actually samples through.
+    ///
+    /// The rest of the terrain reads height through a Catmull-Rom bicubic
+    /// sample of the coarse grid (see [`super::Grid::sample_height_metres`]),
+    /// smooth everywhere; this overlay's own [`Self::get`] instead snapped
+    /// straight to whichever `0.5 m` cell was nearest, a plain step
+    /// function. That was invisible as long as nothing sampled it more
+    /// than once per cell, but the terrain mesher's own tessellation is
+    /// coarser than `0.5 m` - so a road climbing real grade read back as a
+    /// visible staircase, each `0.5 m` stamped step surviving straight
+    /// into the rendered surface instead of blending smoothly the way
+    /// every other height source in the game already does.
+    ///
+    /// Weight blends by the ordinary four-corner bilinear basis. Height is
+    /// a *weight-weighted* average of the same four corners, not a plain
+    /// average of `height` alone - an absent corner (nothing stamped
+    /// there) carries weight `0` and an arbitrary placeholder height, and
+    /// folding that placeholder into a plain average would pull the
+    /// blended height toward nonsense right where the corridor's own edge
+    /// legitimately fades toward natural ground; weighting by each
+    /// corner's own contribution correctly drops it out instead. The
+    /// surface class is not interpolated - a fractional class number is
+    /// meaningless - so it takes whichever corner contributes the most
+    /// weight to the blend, the closest thing to "nearest" that still
+    /// respects the same weighting the height and weight blend use.
+    pub fn sample(&self, x: f32, z: f32) -> OverlayCell {
+        let fx = x / OVERLAY_SPACING;
+        let fz = z / OVERLAY_SPACING;
+        let ix0 = fx.floor() as i32;
+        let iz0 = fz.floor() as i32;
+        let tx = fx - ix0 as f32;
+        let tz = fz - iz0 as f32;
+
+        let corners = [
+            ((1.0 - tx) * (1.0 - tz), self.cells.get(&(ix0, iz0))),
+            (tx * (1.0 - tz), self.cells.get(&(ix0 + 1, iz0))),
+            ((1.0 - tx) * tz, self.cells.get(&(ix0, iz0 + 1))),
+            (tx * tz, self.cells.get(&(ix0 + 1, iz0 + 1))),
+        ];
+
+        let mut weight_sum = 0.0f32;
+        let mut height_sum = 0.0f32;
+        let mut dominant: Option<(f32, u8)> = None;
+        for (basis, cell) in corners {
+            let Some(cell) = cell else { continue };
+            let contribution = basis * cell.weight;
+            weight_sum += contribution;
+            height_sum += contribution * cell.height;
+            if dominant.is_none_or(|(best, _)| contribution > best) {
+                dominant = Some((contribution, cell.surface));
+            }
+        }
+
+        let weight = weight_sum.clamp(0.0, 1.0);
+        let height = if weight_sum > 1e-6 {
+            height_sum / weight_sum
+        } else {
+            0.0
+        };
+        OverlayCell {
+            height,
+            weight,
+            surface: dominant.map_or(0, |(_, surface)| surface),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
     }
@@ -129,6 +197,85 @@ mod tests {
         // Within half a cell either way should round to the same key.
         assert_eq!(overlay.get(100.4, -40.1), Some(cell));
         assert_eq!(overlay.get(50.0, -40.0), None);
+    }
+
+    /// [`Overlay::sample`]'s whole reason to exist: unlike [`Overlay::get`],
+    /// reading between two stamped cells of different height should land
+    /// somewhere in between, not snap to whichever is nearest - the fix for
+    /// a road's real grade reading back as a staircase.
+    #[test]
+    fn sample_interpolates_smoothly_between_two_stamped_cells() {
+        let mut overlay = Overlay::new();
+        let cell_at = |height: f32| OverlayCell {
+            height,
+            weight: 1.0,
+            surface: 5,
+        };
+        // Two adjacent cells (one `OVERLAY_SPACING` apart) at z=0 and their
+        // z=1-cell neighbours, so every bilinear corner around the gap
+        // between the first two is actually stamped.
+        overlay.set(0.0, 0.0, cell_at(10.0));
+        overlay.set(OVERLAY_SPACING, 0.0, cell_at(12.0));
+        overlay.set(0.0, OVERLAY_SPACING, cell_at(10.0));
+        overlay.set(OVERLAY_SPACING, OVERLAY_SPACING, cell_at(12.0));
+
+        // Exactly on a stamped cell, sample should match it.
+        assert!((overlay.sample(0.0, 0.0).height - 10.0).abs() < 1e-4);
+        assert!((overlay.sample(OVERLAY_SPACING, 0.0).height - 12.0).abs() < 1e-4);
+
+        // A quarter and three-quarters of the way across the gap (a
+        // fractional cell coordinate no `set` ever wrote directly) should
+        // land at the matching blend, not snap to whichever of the two
+        // stamped cells happens to be nearer.
+        let mid = overlay.sample(OVERLAY_SPACING * 0.25, 0.0).height;
+        assert!(
+            (mid - 10.5).abs() < 1e-3,
+            "expected a smooth blend around 10.5 a quarter of the way across, got {mid}"
+        );
+        let further = overlay.sample(OVERLAY_SPACING * 0.75, 0.0).height;
+        assert!(
+            (further - 11.5).abs() < 1e-3,
+            "expected a smooth blend around 11.5 three quarters of the way across, got {further}"
+        );
+        assert!(
+            mid < further,
+            "height should increase monotonically across the stamped span, not step"
+        );
+    }
+
+    /// A point past every stamped cell should read as fully unstamped
+    /// (weight 0), and a point with only some of its four bilinear corners
+    /// stamped should blend towards that rather than being pulled towards
+    /// an arbitrary placeholder height from the unstamped ones.
+    #[test]
+    fn sample_fades_towards_zero_weight_off_the_edge_of_a_stamp() {
+        let mut overlay = Overlay::new();
+        overlay.set(
+            0.0,
+            0.0,
+            OverlayCell {
+                height: 50.0,
+                weight: 1.0,
+                surface: 7,
+            },
+        );
+
+        assert_eq!(overlay.sample(100.0, 100.0).weight, 0.0);
+
+        // Only the (0,0) corner of this sample's four is stamped - a
+        // quarter of full weight, and a height still exactly 50 (the
+        // unstamped corners contribute nothing, not a diluted average).
+        let near = overlay.sample(OVERLAY_SPACING * 0.5, OVERLAY_SPACING * 0.5);
+        assert!(
+            (near.weight - 0.25).abs() < 1e-3,
+            "expected roughly a quarter weight with only one of four corners stamped, got {}",
+            near.weight
+        );
+        assert!(
+            (near.height - 50.0).abs() < 1e-3,
+            "the one stamped corner's height should not be diluted by unstamped placeholders, got {}",
+            near.height
+        );
     }
 
     #[test]

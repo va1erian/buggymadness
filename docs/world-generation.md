@@ -42,7 +42,12 @@ coloured by whichever layer `Tab` selects.
 
 A sparse 0.5 m overlay sits alongside the coarse grid, holding road corridor
 stamps - the fine layer erosion and biomes never touch, but the road network
-described below writes into on every `Terrain::new`.
+described below writes into on every `Terrain::new`. Reading it back
+(`Overlay::sample`) bilinearly interpolates between its own stamped cells,
+the same smoothness the coarse grid's Catmull-Rom sampling already gives
+everywhere else - without it, a road with real grade to climb read back as
+a visible staircase, each 0.5 m stamped step surviving into the rendered
+surface once the terrain mesher's own coarser tessellation sampled it.
 
 ## Road network
 

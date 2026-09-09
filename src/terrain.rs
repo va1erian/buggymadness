@@ -250,12 +250,18 @@ impl Terrain {
     /// The overlay check is a full override rather than another additive term,
     /// blended by its own weight - a road wants to *replace* the ground under
     /// it with a graded surface, not add a corridor-shaped bump on top of
-    /// whatever hill happened to be there.
+    /// whatever hill happened to be there. Reads through
+    /// [`Overlay::sample`]'s bilinear interpolation rather than
+    /// [`Overlay::get`]'s snap-to-nearest-cell lookup - see that method's
+    /// own doc comment for why a road with real grade needs this to avoid
+    /// reading back as a staircase.
     pub fn height(&self, x: f32, z: f32) -> f32 {
         let base = pregen_height(&self.field, &self.params, self.seed, x, z);
-        match self.field.overlay().get(x, z) {
-            Some(cell) if cell.weight > 0.0 => base + (cell.height - base) * cell.weight,
-            _ => base,
+        let cell = self.field.overlay().sample(x, z);
+        if cell.weight > 0.0 {
+            base + (cell.height - base) * cell.weight
+        } else {
+            base
         }
     }
 
