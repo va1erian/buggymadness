@@ -102,12 +102,20 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   surface class recording whether that station cuts into the original
   ground, fills over it, runs level, or crosses water (a bridge-flagged
   causeway with no deck geometry or collision of its own - that needs #37,
-  which doesn't exist yet). Where one segment's own stamp would otherwise
-  overwrite a higher-weight cell a neighbouring segment already wrote
-  (routine on a curve, since consecutive segments rotate relative to each
-  other), the higher weight wins rather than whichever was stamped
-  last - without that, a curving corridor could locally pinch narrower
-  than its own drivable width, felt as a bump underfoot.
+  which doesn't exist yet). Where a cell past a segment's own end could
+  belong to more than one segment - routine at every joint, and especially
+  once a wide profile's own half-width can exceed the gap between
+  stations - each segment defers to whichever neighbour's own straight
+  extent gives the shorter, better-supported claim on it, falling back to
+  a small rounded join around the shared station only in the genuine gap
+  a tight curve's outer edge leaves neither one covering; a small distance
+  margin keeps that resolution consistent even where large world
+  coordinates leave the two sides' otherwise-equal candidate distances a
+  few millimetres apart. Without this, a curving corridor could silently
+  let one segment's own rounded end overwrite ground that rightly
+  belonged to a different, differently-angled station several segments
+  away, which read as a field of small sharp, unrelated plateaus - a
+  "waffle" of tent-shaped spikes rather than a smooth road.
 
   The chunk mesher (`chunks::build_chunk`) reads a stamped cell's surface
   class into the vertex albedo it would otherwise compute from
