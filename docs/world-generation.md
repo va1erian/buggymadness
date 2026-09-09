@@ -81,24 +81,37 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   turns each edge's Douglas-Peucker-simplified path into an actual drivable
   shape: a Catmull-Rom spline fit and arc-length resample, iterative
   curvature relaxation holding turns to a bound derived from the tyre
-  model's real grip limit at an assumed cruising speed (not picked by eye),
-  and grade relaxation holding the longitudinal profile to the same
-  max_grade the A* search already enforced - now using each segment's real
-  spacing, since curvature relaxation leaves stations unevenly spaced. The
-  relaxed centreline is marched at the overlay's own 0.5 m resolution and
-  stamped as a cross-section per station: full height override within the
-  profile's half-width, smoothstepping to zero over an embankment margin,
-  tagged with a surface class recording whether that station cuts into the
-  original ground, fills over it, runs level, or crosses water (a
-  bridge-flagged causeway with no deck geometry or collision of its own -
-  that needs #37, which doesn't exist yet).
+  model's real grip limit at an assumed cruising speed (not picked by eye,
+  and since capped a second way - a *geometric* ceiling of roughly
+  `1 / (half_width * 4)`, so a too-tight turn can't fold a wide corridor's
+  own embankment stamp over itself), and grade relaxation holding the
+  longitudinal profile to the same max_grade the A* search already
+  enforced - now using each segment's real spacing, since curvature
+  relaxation leaves stations unevenly spaced. Each relaxed segment is
+  stamped as a capsule directly onto the overlay's own world-aligned grid
+  (not by marching sample points along the segment's own rotated axes,
+  which could round to a world cell inconsistently and skip some
+  outright - a literal hole in the road): full height override within the
+  profile's half-width (9 m drivable for a graded road, 4.5 m for a
+  track), smoothstepping to zero over an embankment margin, tagged with a
+  surface class recording whether that station cuts into the original
+  ground, fills over it, runs level, or crosses water (a bridge-flagged
+  causeway with no deck geometry or collision of its own - that needs #37,
+  which doesn't exist yet). Where one segment's own stamp would otherwise
+  overwrite a higher-weight cell a neighbouring segment already wrote
+  (routine on a curve, since consecutive segments rotate relative to each
+  other), the higher weight wins rather than whichever was stamped
+  last - without that, a curving corridor could locally pinch narrower
+  than its own drivable width, felt as a bump underfoot.
 
   The chunk mesher (`chunks::build_chunk`) reads a stamped cell's surface
   class into the vertex albedo it would otherwise compute from
-  `Terrain::surface_color`, and `vehicle.rs` scales tyre grip by
-  `Terrain::surface_class` at each wheel's contact point (roads grip better
-  than open ground, wetland grips worse) - the same per-wheel hook
-  `in_water` already used.
+  `Terrain::surface_color`, and `vehicle.rs` scales both tyre grip and
+  rolling resistance by `Terrain::surface_class` at each wheel's contact
+  point (roads grip better and drag less than open ground, wetland grips
+  worse and drags more) - the same per-wheel hook `in_water` already used,
+  so a lap along the network is both easier to hold a line on and
+  genuinely faster than the same route cross-country.
 
 ## Settlements
 

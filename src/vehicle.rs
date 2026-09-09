@@ -48,23 +48,44 @@ const WETLAND_SURFACE_CLASS: u8 = biomes::ARCHETYPES[biomes::WETLAND].surface_cl
 ///
 /// A road corridor (any of `road_geometry`'s `ROAD_*` classes - flat, cut,
 /// fill or a bridge deck all drive the same once you're on them) grips
-/// better than open ground: it's the whole reason a road gets built rather
-/// than just driving cross-country, and is what makes a lap along the
-/// network measurably faster than the same route off it, per the issue's
-/// own acceptance test. Wetland is the one archetype that should feel
-/// noticeably worse - soft, waterlogged ground - so the drop at a road's
-/// own verge (gravel to marsh) reads as sudden rather than merely
-/// gradual. Every other biome archetype (and bare, unclaimed ground) stays
-/// at the tuning panel's own baseline grip, `1.0` - this hook is for
-/// surfaces that are distinctly better or worse than "ordinary," not a
-/// full per-biome grip table nothing has asked for yet.
+/// noticeably better than open ground: it's the whole reason a road gets
+/// built rather than just driving cross-country, and this is what makes a
+/// lap along the network measurably faster and easier to hold a line on
+/// than the same route off it, per the issue's own acceptance test.
+/// Wetland is the one archetype that should feel noticeably worse - soft,
+/// waterlogged ground - so the drop at a road's own verge (gravel to
+/// marsh) reads as sudden rather than merely gradual. Every other biome
+/// archetype (and bare, unclaimed ground) stays at the tuning panel's own
+/// baseline grip, `1.0` - this hook is for surfaces that are distinctly
+/// better or worse than "ordinary," not a full per-biome grip table
+/// nothing has asked for yet.
 fn grip_scale_for_surface(surface: u8) -> f32 {
     match surface {
         road_geometry::ROAD_FLAT
         | road_geometry::ROAD_CUT
         | road_geometry::ROAD_FILL
-        | road_geometry::ROAD_BRIDGE => 1.15,
+        | road_geometry::ROAD_BRIDGE => 1.35,
         WETLAND_SURFACE_CLASS => 0.75,
+        _ => 1.0,
+    }
+}
+
+/// Multiplier on [`Tuning::rolling_resistance`] for the surface under a
+/// wheel - a packed road corridor drags less than open ground the same way
+/// a real sealed or graded surface does, which is the other half (grip
+/// alone only makes a road easier to *hold*, not faster to *cross*) of "a
+/// lap driven along the network is measurably faster than the same route
+/// cross-country." Wetland drags more, for the same reason it grips less:
+/// soft, waterlogged ground actually resists rolling through it. Applied
+/// alongside [`grip_scale_for_surface`] at the same call site, the same
+/// per-wheel surface lookup feeding both rather than a second one.
+fn rolling_resistance_scale_for_surface(surface: u8) -> f32 {
+    match surface {
+        road_geometry::ROAD_FLAT
+        | road_geometry::ROAD_CUT
+        | road_geometry::ROAD_FILL
+        | road_geometry::ROAD_BRIDGE => 0.6,
+        WETLAND_SURFACE_CLASS => 1.6,
         _ => 1.0,
     }
 }
@@ -590,7 +611,9 @@ impl Vehicle {
             let brake_capacity = if handbrake_here {
                 tuning.brake_force
             } else {
-                brake * tuning.brake_force + tuning.rolling_resistance
+                brake * tuning.brake_force
+                    + tuning.rolling_resistance
+                        * rolling_resistance_scale_for_surface(wheel.surface)
             };
             let stopping = (-v_forward * share / dt).clamp(-brake_capacity, brake_capacity);
             let f_long = drive + stopping;
@@ -1413,6 +1436,33 @@ mod tests {
         assert!(
             grip_scale_for_surface(WETLAND_SURFACE_CLASS) < baseline,
             "wetland should grip worse than baseline"
+        );
+    }
+
+    /// The other half of "a lap along the network is measurably faster":
+    /// a road corridor should also drag less than open ground, not just
+    /// grip better - wetland the reverse, for the same reason it grips
+    /// worse.
+    #[test]
+    fn road_surfaces_drag_less_than_baseline_and_wetland_drags_more() {
+        let baseline = rolling_resistance_scale_for_surface(0);
+        assert_eq!(baseline, 1.0);
+
+        for road_class in [
+            road_geometry::ROAD_FLAT,
+            road_geometry::ROAD_CUT,
+            road_geometry::ROAD_FILL,
+            road_geometry::ROAD_BRIDGE,
+        ] {
+            assert!(
+                rolling_resistance_scale_for_surface(road_class) < baseline,
+                "surface class {road_class} (a road) should drag less than baseline"
+            );
+        }
+
+        assert!(
+            rolling_resistance_scale_for_surface(WETLAND_SURFACE_CLASS) > baseline,
+            "wetland should drag more than baseline"
         );
     }
 

@@ -447,8 +447,7 @@ fn drop_near_duplicate_stations(points: &mut Vec<Vec2>) {
     *points = kept;
 }
 
-/// Marches the relaxed centreline at [`OVERLAY_SPACING`] and stamps a
-/// cross-section at every station into `overlay`.
+/// Stamps every segment of the relaxed centreline into `overlay`.
 ///
 /// Takes `terrain` and `overlay` as two separate objects rather than
 /// reading `terrain.field().overlay()` - deliberately, so [`stamp_network`]
@@ -467,67 +466,134 @@ fn stamp_edge(terrain: &Terrain, edge: &RoadEdge, profile: &RoadProfile, overlay
     if stations.len() < 2 {
         return;
     }
-
-    let mut carry = 0.0f32;
     for pair in stations.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        let seg = b.pos - a.pos;
-        let seg_len = seg.length();
-        if seg_len < 1e-6 {
-            continue;
-        }
-        let dir = seg / seg_len;
-        let perp = Vec2::new(-dir.y, dir.x);
-
-        let mut t = carry;
-        while t < seg_len {
-            let f = t / seg_len;
-            let pos = a.pos + seg * f;
-            let height = a.height + (b.height - a.height) * f;
-            stamp_cross_section(overlay, terrain, pos, perp, height, profile.half_width);
-            t += OVERLAY_SPACING;
-        }
-        carry = t - seg_len;
+        stamp_segment(overlay, terrain, &pair[0], &pair[1], profile.half_width);
     }
 }
 
-fn stamp_cross_section(
+/// Stamps one centreline segment as a capsule (a rectangle with rounded
+/// ends) directly onto the overlay's own world-aligned grid, rather than
+/// marching sample points along the segment's own local (rotated) axes the
+/// way an earlier version of this function did.
+///
+/// That earlier version walked `OVERLAY_SPACING`-spaced points along the
+/// segment's direction and, at each one, `OVERLAY_SPACING`-spaced points
+/// across it - a sample lattice with the *segment's own* spacing and
+/// rotation, not the overlay grid's. Rounding each sample to its nearest
+/// overlay cell (`Overlay::set`'s own key) does not guarantee every cell
+/// the corridor geometrically covers receives a sample: a lattice rotated
+/// away from the world axes can slide between two of the world grid's own
+/// cells, leaving one with no sample landing in it at all - a literal hole
+/// in the road, reverting to whatever the natural (un-stamped) terrain
+/// happened to be right there. This version instead iterates the overlay
+/// grid's own cells directly (`ix * OVERLAY_SPACING`, so every write's
+/// key is exact, no rounding ambiguity) across the segment's bounding box,
+/// and computes each cell's real perpendicular distance to the segment
+/// analytically - the corridor's coverage no longer depends on how the
+/// segment happens to be rotated relative to the world grid at all.
+fn stamp_segment(
     overlay: &mut Overlay,
     terrain: &Terrain,
-    centre: Vec2,
-    perp: Vec2,
-    height: f32,
+    a: &Station,
+    b: &Station,
     half_width: f32,
 ) {
-    let original = terrain.height(centre.x, centre.y);
-    let class = if terrain.is_underwater(centre.x, centre.y) {
-        ROAD_BRIDGE
-    } else if height - original > CUT_FILL_THRESHOLD {
-        ROAD_FILL
-    } else if original - height > CUT_FILL_THRESHOLD {
-        ROAD_CUT
-    } else {
-        ROAD_FLAT
-    };
-
+    let seg = b.pos - a.pos;
+    let seg_len = seg.length();
+    if seg_len < 1e-6 {
+        return;
+    }
+    let dir = seg / seg_len;
     let reach = half_width + EMBANKMENT_MARGIN;
-    let steps = (reach / OVERLAY_SPACING).ceil() as i32;
-    for i in -steps..=steps {
-        let offset = i as f32 * OVERLAY_SPACING;
-        let weight = corridor_weight(offset.abs(), half_width);
-        if weight <= 0.0 {
-            continue;
+
+    // Classification against the *original* ground only needs to track
+    // how the segment travels along its own length, not vary again across
+    // its width - so it's sampled once per `OVERLAY_SPACING` step along
+    // the centreline here (the same density the old per-station version
+    // sampled at) and looked up by nearest `along` bucket below, rather
+    // than every grid cell in the swept bounding box calling
+    // `Terrain::height`/`is_underwater` (each a real multi-octave noise
+    // evaluation) for itself - measured at over 20x slower for no visible
+    // difference when tried the other way.
+    let class_samples = ((seg_len / OVERLAY_SPACING).ceil() as usize).max(1);
+    let classes: Vec<u8> = (0..=class_samples)
+        .map(|i| {
+            let along = (i as f32 / class_samples as f32) * seg_len;
+            let pos = a.pos + dir * along;
+            let height = a.height + (b.height - a.height) * (along / seg_len);
+            let original = terrain.height(pos.x, pos.y);
+            if terrain.is_underwater(pos.x, pos.y) {
+                ROAD_BRIDGE
+            } else if height - original > CUT_FILL_THRESHOLD {
+                ROAD_FILL
+            } else if original - height > CUT_FILL_THRESHOLD {
+                ROAD_CUT
+            } else {
+                ROAD_FLAT
+            }
+        })
+        .collect();
+
+    let min_x = a.pos.x.min(b.pos.x) - reach;
+    let max_x = a.pos.x.max(b.pos.x) + reach;
+    let min_z = a.pos.y.min(b.pos.y) - reach;
+    let max_z = a.pos.y.max(b.pos.y) + reach;
+    let ix0 = (min_x / OVERLAY_SPACING).floor() as i32;
+    let ix1 = (max_x / OVERLAY_SPACING).ceil() as i32;
+    let iz0 = (min_z / OVERLAY_SPACING).floor() as i32;
+    let iz1 = (max_z / OVERLAY_SPACING).ceil() as i32;
+
+    for iz in iz0..=iz1 {
+        for ix in ix0..=ix1 {
+            let pos = Vec2::new(ix as f32 * OVERLAY_SPACING, iz as f32 * OVERLAY_SPACING);
+            // Clamping `along` to the segment's own extent (rather than
+            // the infinite line through it) is what gives the stamp its
+            // rounded caps at `a`/`b` - a station is a point, and a small
+            // rounded apron there reads more like a real road terminus
+            // than a sharp perpendicular cut would.
+            let along = (pos - a.pos).dot(dir).clamp(0.0, seg_len);
+            let closest = a.pos + dir * along;
+            let distance = pos.distance(closest);
+            let weight = corridor_weight(distance, half_width);
+            if weight <= 0.0 {
+                continue;
+            }
+
+            let height = a.height + (b.height - a.height) * (along / seg_len);
+            let sample_index = ((along / seg_len) * class_samples as f32).round() as usize;
+            let class = classes[sample_index.min(class_samples)];
+            // A curving edge's own consecutive segments rotate station to
+            // station, so a cell squarely inside one segment's drivable
+            // width can fall in the *next* segment's embankment blend
+            // instead - `stamp_segment` runs once per segment, each
+            // independently unaware of what its neighbour already wrote.
+            // Taking whichever weight is higher (ties keep the newer
+            // write, an arbitrary but still deterministic tie-break) is
+            // what stops that from pinching the corridor's effective
+            // width down to a fraction well inside where it should still
+            // read as full road - a real, measured cause of exactly the
+            // "narrow spot mid-corridor" a drive would feel as a bump.
+            // `Overlay::set` itself stays an unconditional overwrite (see
+            // its own tests) since other callers rely on a plain write
+            // being able to *lower* a cell's weight - this discipline is
+            // specific to one road's own self-consistency, not a general
+            // overlay rule.
+            let already_stronger = overlay
+                .get(pos.x, pos.y)
+                .is_some_and(|existing| existing.weight > weight);
+            if already_stronger {
+                continue;
+            }
+            overlay.set(
+                pos.x,
+                pos.y,
+                OverlayCell {
+                    height,
+                    weight,
+                    surface: class,
+                },
+            );
         }
-        let pos = centre + perp * offset;
-        overlay.set(
-            pos.x,
-            pos.y,
-            OverlayCell {
-                height,
-                weight,
-                surface: class,
-            },
-        );
     }
 }
 
@@ -594,6 +660,72 @@ mod tests {
         );
     }
 
+    /// Regression test for the bug [`stamp_segment`]'s own doc comment
+    /// describes: an earlier version marched sample points along each
+    /// segment's own (rotated) local axes, which could round to a world
+    /// overlay cell inconsistently and skip some of them outright - a
+    /// literal hole in the road, driven-over ground reverting to whatever
+    /// the natural terrain happened to be right there instead of the
+    /// corridor's own flat stamp. Checked directly against real, arbitrarily
+    /// rotated network edges: every overlay grid cell strictly inside the
+    /// drivable half-width of any station along the relaxed centreline must
+    /// have a full-weight stamp, full stop, not "almost every one."
+    #[test]
+    fn stamping_leaves_no_hole_inside_the_drivable_corridor() {
+        let mut cells_checked = 0usize;
+        for seed in 0..4u64 {
+            let terrain = Terrain::new(seed * 191 + 5);
+            for profile in [&GRADED, &TRACK] {
+                let network = roads::generate(&terrain, profile);
+                let overlay = stamp_network(&terrain, &network, profile);
+                for edge in &network.edges {
+                    let stations = relaxed_centreline(&terrain, edge, profile);
+                    for pair in stations.windows(2) {
+                        let (a, b) = (&pair[0], &pair[1]);
+                        let seg = b.pos - a.pos;
+                        let seg_len = seg.length();
+                        if seg_len < 1e-3 {
+                            continue;
+                        }
+                        let dir = seg / seg_len;
+                        let perp = Vec2::new(-dir.y, dir.x);
+                        // A handful of stations along this one segment,
+                        // each swept across most of the drivable width,
+                        // checked against the one overlay already stamped
+                        // for this whole network above.
+                        for t in [0.0, 0.5, 1.0] {
+                            let centre = a.pos + seg * t;
+                            let margin = OVERLAY_SPACING; // stay off the very edge, where weight legitimately ramps below 1.0
+                            let mut across = -(profile.half_width - margin);
+                            while across <= profile.half_width - margin {
+                                let pos = centre + perp * across;
+                                let cell = overlay.get(pos.x, pos.y).unwrap_or_else(|| {
+                                    panic!(
+                                        "{} profile, seed {seed}: no overlay cell at ({:.2}, {:.2}), \
+                                         {across:.2} m across a station well inside the drivable width",
+                                        profile.name, pos.x, pos.y
+                                    )
+                                });
+                                assert_eq!(
+                                    cell.weight, 1.0,
+                                    "{} profile, seed {seed}: cell {across:.2} m across a station \
+                                     inside the drivable half-width was not full weight",
+                                    profile.name
+                                );
+                                cells_checked += 1;
+                                across += OVERLAY_SPACING;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            cells_checked > 200,
+            "too few cells checked ({cells_checked}) to judge this on"
+        );
+    }
+
     /// #32's grade acceptance criterion, checked as a statistical property
     /// across real seeds rather than a per-segment guarantee - the same
     /// shape as [`most_curvature_segments_comply_with_the_bound`] and for
@@ -607,11 +739,15 @@ mod tests {
     /// pathology (near-duplicate stations left by curvature relaxation)
     /// that produced the worst outliers found while landing these
     /// thresholds - a seed with a violation rate over ~8% and a single
-    /// segment as far as 5.4x the bound, before that fix; consistently
-    /// under 8% and under 2x after it. The 15%/3x margins here have real
-    /// headroom over that measurement, not room to silently regress
-    /// further. A handful of seeds, not the issue's full 50 - see
-    /// `crate::world::roads::tests` for the same tradeoff and its
+    /// segment as far as 5.4x the bound, before that fix. Re-measured
+    /// after widening both profiles and rewriting the corridor stamp to
+    /// rasterise onto the overlay's own grid (see [`stamp_segment`]'s doc
+    /// comment) - neither change touches grade relaxation itself, and
+    /// measured behaviour held: 6.2% violation rate, worst 1.54x, on the
+    /// same seed spread this test runs. 10%/2x leaves real headroom over
+    /// that without being the loose 15%/3x margin a driveable road
+    /// shouldn't actually need. A handful of seeds, not the issue's full
+    /// 50 - see `crate::world::roads::tests` for the same tradeoff and its
     /// reasoning.
     #[test]
     fn most_grade_segments_comply_with_the_bound() {
@@ -645,13 +781,13 @@ mod tests {
         );
         let violation_rate = violations as f64 / total as f64;
         assert!(
-            violation_rate < 0.15,
-            "{violations}/{total} ({:.1}%) segments exceeded max_grade - expected well under 15%",
+            violation_rate < 0.10,
+            "{violations}/{total} ({:.1}%) segments exceeded max_grade - expected well under 10%",
             violation_rate * 100.0
         );
         assert!(
-            worst < 3.0,
-            "worst grade violation was {worst:.2}x max_grade - expected under 3x \
+            worst < 2.0,
+            "worst grade violation was {worst:.2}x max_grade - expected under 2x \
              (a runaway case, not ordinary discretisation noise)"
         );
     }
@@ -676,6 +812,16 @@ mod tests {
     /// beyond this module's own scope. Until then, this checks that
     /// violations are rare and the mechanism works, not that every seed's
     /// every segment is perfect.
+    ///
+    /// `max_curvature` itself picked up a second, geometric ceiling
+    /// (`crate::world::roads::max_curvature_for_design_speed`'s own doc
+    /// comment) alongside widening both profiles - a tighter bound for
+    /// `TRACK` in particular, which could plausibly have made this worse.
+    /// Measured instead: 0.2% violation rate on this test's own seed
+    /// spread, well inside even a much tighter tolerance than the 10% this
+    /// asserted before that change - kept at a still-generous 2% rather
+    /// than shaved down to the exact observation, real headroom for normal
+    /// seed-to-seed variance.
     #[test]
     fn most_curvature_segments_comply_with_the_bound() {
         let mut total = 0usize;
@@ -709,8 +855,8 @@ mod tests {
         );
         let violation_rate = violations as f64 / total as f64;
         assert!(
-            violation_rate < 0.1,
-            "{violations}/{total} ({:.1}%) segments exceeded max_curvature - expected well under 10%",
+            violation_rate < 0.02,
+            "{violations}/{total} ({:.1}%) segments exceeded max_curvature - expected well under 2%",
             violation_rate * 100.0
         );
     }

@@ -295,15 +295,37 @@ fn select_sites(terrain: &Terrain) -> Vec<Site> {
 const ASSUMED_TYRE_GRIP: f32 = 1.45;
 const GRAVITY: f32 = 9.81;
 
+/// How many half-widths a turn's radius must clear before the road's own
+/// embankment can start folding over itself on the inside of the curve -
+/// see [`max_curvature_for_design_speed`]'s own doc comment for why this
+/// exists as a second, independent ceiling on top of the tyre-grip one.
+/// `4.0` keeps real margin even for [`TRACK`] (the narrower, more tightly
+/// curved of the two profiles) rather than binding exactly at the fold
+/// threshold, where ordinary relaxation noise could still tip a station
+/// over it.
+const GEOMETRIC_TURN_MARGIN: f32 = 4.0;
+
 /// The tightest turn (1/turn-radius, per metre) the tyre model can hold at
-/// `design_speed` m/s - `mu * g / v^2`. A `const fn` rather than
-/// hand-computed decimal literals in [`GRADED`]/[`TRACK`] so the two
-/// profiles' `max_curvature` can never quietly drift from the derivation
-/// their own doc comments claim - the compiler recomputes it from
-/// [`ASSUMED_TYRE_GRIP`], [`GRAVITY`] and the design speed every time,
-/// rather than trusting a literal someone typed once and never re-checked.
-pub(crate) const fn max_curvature_for_design_speed(design_speed: f32) -> f32 {
-    ASSUMED_TYRE_GRIP * GRAVITY / (design_speed * design_speed)
+/// `design_speed` m/s - `mu * g / v^2` - intersected with a *geometric*
+/// ceiling of `1 / (half_width * GEOMETRIC_TURN_MARGIN)`: a road curving
+/// tighter than roughly its own half-width can fold its embankment stamp
+/// over itself, the inside edge crossing the centreline and stamping the
+/// same ground twice at two different heights a few centimetres apart -
+/// exactly the "weird geometry" a too-tight turn produces underfoot,
+/// distinct from (and not prevented by) the tyre-grip bound alone, which
+/// only cares whether the *car* can hold the turn, not whether the *road's
+/// own drawn width* still makes geometric sense at that radius. A `const
+/// fn` rather than hand-computed decimal literals in [`GRADED`]/[`TRACK`]
+/// so neither profile's `max_curvature` can quietly drift from the
+/// derivation its own doc comment claims.
+pub(crate) const fn max_curvature_for_design_speed(design_speed: f32, half_width: f32) -> f32 {
+    let grip_bound = ASSUMED_TYRE_GRIP * GRAVITY / (design_speed * design_speed);
+    let geometry_bound = 1.0 / (half_width * GEOMETRIC_TURN_MARGIN);
+    if grip_bound < geometry_bound {
+        grip_bound
+    } else {
+        geometry_bound
+    }
 }
 
 /// Assumed cruising speed, in m/s, [`GRADED`]'s `max_curvature` is derived
@@ -317,6 +339,17 @@ const GRADED_DESIGN_SPEED: f32 = 18.0;
 /// As [`GRADED_DESIGN_SPEED`], for [`TRACK`] - roughly 32 km/h, a track
 /// nobody engineered for speed.
 const TRACK_DESIGN_SPEED: f32 = 9.0;
+
+/// [`GRADED`]'s half-width, in metres - a real two-lane-plus carriageway
+/// (9 m drivable) rather than a single-file track, wide enough that the
+/// buggy has genuine room to correct a line at speed without putting a
+/// wheel over the embankment edge.
+const GRADED_HALF_WIDTH: f32 = 4.5;
+/// [`TRACK`]'s half-width - narrower than [`GRADED_HALF_WIDTH`] (a track is
+/// still meant to read as worn-in rather than engineered) but wide enough
+/// (4.5 m drivable) for confident off-road driving rather than a
+/// single-tyre rut.
+const TRACK_HALF_WIDTH: f32 = 2.25;
 
 /// Weights turning terrain into a cost the A* solver minimises. Two
 /// profiles ([`GRADED`], [`TRACK`]) share this shape and the same
@@ -373,8 +406,8 @@ pub(crate) const GRADED: RoadProfile = RoadProfile {
     cutfill_weight: 3.0,
     water_penalty: 140.0,
     biome_weight: 6.0,
-    half_width: 3.0,
-    max_curvature: max_curvature_for_design_speed(GRADED_DESIGN_SPEED),
+    half_width: GRADED_HALF_WIDTH,
+    max_curvature: max_curvature_for_design_speed(GRADED_DESIGN_SPEED, GRADED_HALF_WIDTH),
 };
 
 pub(crate) const TRACK: RoadProfile = RoadProfile {
@@ -384,8 +417,8 @@ pub(crate) const TRACK: RoadProfile = RoadProfile {
     cutfill_weight: 0.6,
     water_penalty: 260.0,
     biome_weight: 2.0,
-    half_width: 1.5,
-    max_curvature: max_curvature_for_design_speed(TRACK_DESIGN_SPEED),
+    half_width: TRACK_HALF_WIDTH,
+    max_curvature: max_curvature_for_design_speed(TRACK_DESIGN_SPEED, TRACK_HALF_WIDTH),
 };
 
 /// Cost of one routing-grid step from `a` to `b` under `profile`, or `None`
