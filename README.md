@@ -85,12 +85,17 @@ why.
   global plane, with nowhere for water at varying altitude to live, so they
   read as gravel washes rather than flowing streams.
 - Roads are a height-field stamp read by the same general-purpose terrain
-  mesher that tessellates open ground, not dedicated geometry of their own -
-  correct and driveable, but with no independent tessellation density, UV
-  layout or edge treatment.
-- On some seeds, a corridor running across genuinely steep terrain can show
-  faceted spikes rather than a smooth slope - confirmed to be a mesh/shading
-  artifact, not bad height data, but not yet root-caused.
+  mesher that tessellates open ground, not a standalone mesh of their own
+  (#74) - correct, driveable and flat, and the corridor's own interior
+  tessellation now runs with the road's local direction rather than the
+  grid's arbitrary diagonal (see [World generation](docs/world-generation.md)'s
+  "Road network" section), but there is still no independent UV layout or
+  edge treatment. A full standalone ribbon mesh is blocked on two things
+  found while investigating: this game has no texture/UV pipeline at all to
+  attach directional UVs to (surface detail is procedural noise sampled by
+  world position, not a texture), and decoupling the corridor from the
+  shared terrain grid without reopening the seam/crack bugs below needs
+  boundary-exact polygon clipping against that grid, not yet built.
 - miniquad ties the depth test to depth writes, so there is no "test but do not
   write" pass. Transparent surfaces write depth and are simply drawn last.
 - Shaders are GLSL ES 1.00 for the OpenGL backend. On Metal the materials fail

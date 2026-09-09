@@ -593,10 +593,15 @@ fn drop_near_duplicate_stations(points: &mut Vec<Vec2>) {
 /// edge's own stamp instead of the natural terrain - a road crossing near
 /// an already-stamped bridge would misclassify itself against the bridge's
 /// height rather than the water beneath it.
-fn stamp_edge(terrain: &Terrain, edge: &RoadEdge, profile: &RoadProfile, overlay: &mut Overlay) {
+fn stamp_edge(
+    terrain: &Terrain,
+    edge: &RoadEdge,
+    profile: &RoadProfile,
+    overlay: &mut Overlay,
+) -> Vec<Vec2> {
     let stations = relaxed_centreline(terrain, edge, profile);
     if stations.len() < 2 {
-        return;
+        return stations.into_iter().map(|s| s.pos).collect();
     }
     let last = stations.len() - 2;
     for (i, pair) in stations.windows(2).enumerate() {
@@ -612,6 +617,7 @@ fn stamp_edge(terrain: &Terrain, edge: &RoadEdge, profile: &RoadProfile, overlay
             next,
         );
     }
+    stations.into_iter().map(|s| s.pos).collect()
 }
 
 /// Stamps one centreline segment - a rectangle, rounded off at either end
@@ -860,11 +866,29 @@ pub(crate) fn stamp_network(
     network: &RoadNetwork,
     profile: &RoadProfile,
 ) -> Overlay {
+    stamp_network_with_centrelines(terrain, network, profile).0
+}
+
+/// [`stamp_network`], but also returns each edge's own relaxed centreline
+/// (the same stations [`stamp_edge`] just stamped, positions only) - the
+/// chunk mesher's own use for these (see `chunks::nearest_road_tangent`)
+/// needs to know *which way* a corridor cell's road runs, not just that one
+/// covers it, and computing that separately from a second `roads::generate`
+/// plus relaxation pass would risk it silently disagreeing with whatever
+/// this pass actually stamped (a different site set, a differently-relaxed
+/// curve) - returning the exact stations this call already relaxed is the
+/// only way to guarantee the two agree.
+pub(crate) fn stamp_network_with_centrelines(
+    terrain: &Terrain,
+    network: &RoadNetwork,
+    profile: &RoadProfile,
+) -> (Overlay, Vec<Vec<Vec2>>) {
     let mut overlay = Overlay::new();
+    let mut centrelines = Vec::with_capacity(network.edges.len());
     for edge in &network.edges {
-        stamp_edge(terrain, edge, profile, &mut overlay);
+        centrelines.push(stamp_edge(terrain, edge, profile, &mut overlay));
     }
-    overlay
+    (overlay, centrelines)
 }
 
 #[cfg(test)]

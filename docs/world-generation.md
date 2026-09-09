@@ -155,19 +155,48 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     the mesher's ordinary ~1.6 m cell reads as a blobby staircase, not a
     curve. `chunks::build_chunk` subdivides any grid cell the overlay
     stamps (`subdivide_corridor_cell`) into a fan of triangles around one
-    or more interior centroids, each a fresh sample of the true height
+    or more interior split points, each a fresh sample of the true height
     field - rounder curves, for free, with no bookkeeping about
     neighbouring cells, because every new vertex is strictly interior to
     its own cell (the shared boundary edges neighbouring cells rely on are
     never touched, so an unsubdivided neighbour can never crack against
-    one that is). A road vertex's *shading* normal is deliberately not the
-    same fine finite-difference sample its position is: subdivision packs
+    one that is). Each interior split point is placed by
+    `chunks::tangent_biased_split`, not a plain corner-average centroid -
+    biased towards the corridor's own local direction (`Terrain::road_centrelines`,
+    the exact relaxed stations `road_geometry` already stamped, so the two
+    can never disagree; `chunks::nearest_road_tangent` finds whichever
+    segment is nearest a given corridor cell) so a curving road's own
+    interior edges tend to run along or across it rather than at whatever
+    angle the grid's own diagonal happens to fall - #74's "diagonal roads
+    waste triangles" complaint, addressed at the one place this mesher can
+    safely vary a cell's own tessellation shape without moving its shared
+    boundary. The bias is a barycentric weight, not a clamp-after-the-fact:
+    every weight stays bounded above zero for any tangent angle whatsoever,
+    which is what keeps the split point strictly interior (and so
+    crack-safe) at every recursion depth exactly like the centroid it
+    replaced. A road vertex's *shading* normal is deliberately not the same
+    fine finite-difference sample its position is: subdivision packs
     several independent normal probes into the same small area, and at the
     terrain's own small, chatter-sensitive epsilon that reads as a field of
     glinting facets rather than gravel, confirmed by screenshot before
     `chunks::road_smoothed_normal` (a wider, road-appropriate epsilon - a
     real graded road is levelled, so it should shade smoother than the
     rough ground either side of it) replaced it for every corridor vertex.
+    That smoothed normal is blended against the natural, un-smoothed one by
+    the overlay's own continuous weight (`chunks::blend_road_normal`), the
+    same quantity height already blends by, rather than switched on
+    outright the moment any stamp at all covers a point: a hard switch
+    right at the embankment's outer edge - continuous height, discontinuous
+    shading normal - is what a dark, jagged facet on steep ground next to a
+    road cut turned out to be (anxietism/buggymadness#75), not a height bug.
+    A full standalone ribbon mesh - the corridor as dedicated geometry
+    decoupled from this shared grid entirely, with its own UV layout - is
+    the fuller ask of anxietism/buggymadness#74; this game has no
+    texture/UV pipeline yet for directional UVs to serve (surface detail is
+    procedural noise sampled by world position, not a texture), and
+    decoupling the corridor without reopening the seam/crack bugs above
+    needs boundary-exact polygon clipping against this grid, neither built
+    yet.
 
 ## Settlements
 

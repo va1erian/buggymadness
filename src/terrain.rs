@@ -175,6 +175,15 @@ pub struct Terrain {
     /// The baked residual - erosion, roads, building pads - sampled and added
     /// to the analytic height. See [`crate::world`].
     field: WorldField,
+    /// Every road edge's own relaxed centreline (world-space station
+    /// positions, one `Vec` per edge) - the exact curve
+    /// [`crate::world::road_geometry::stamp_network_with_centrelines`]
+    /// already stamped into the overlay above, kept around so the chunk
+    /// mesher can ask "which way does the road run here" for a corridor
+    /// cell (see `chunks::nearest_road_tangent`) without re-deriving the
+    /// network or risking a second, differently-relaxed curve disagreeing
+    /// with what was actually stamped.
+    road_centrelines: Vec<Vec<Vec2>>,
 }
 
 impl Terrain {
@@ -193,6 +202,7 @@ impl Terrain {
             seed,
             params: AnalyticParams::derive(seed),
             field,
+            road_centrelines: Vec::new(),
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -207,12 +217,14 @@ impl Terrain {
         // against the *pristine* terrain (no overlay yet) rather than
         // reading and writing the same field at once.
         let network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
-        let road_overlay = crate::world::road_geometry::stamp_network(
-            &terrain,
-            &network,
-            &crate::world::roads::GRADED,
-        );
+        let (road_overlay, road_centrelines) =
+            crate::world::road_geometry::stamp_network_with_centrelines(
+                &terrain,
+                &network,
+                &crate::world::roads::GRADED,
+            );
         *terrain.field.overlay_mut() = road_overlay;
+        terrain.road_centrelines = road_centrelines;
 
         // Settlements (#34) and their pad levelling (#36) run as a fourth
         // pass, after the road overlay above is already installed: a
@@ -268,6 +280,14 @@ impl Terrain {
     /// The baked residual field, for a generation pass to read.
     pub fn field(&self) -> &WorldField {
         &self.field
+    }
+
+    /// Every road edge's own relaxed centreline, world-space station
+    /// positions - see this struct's own `road_centrelines` field doc
+    /// comment. Empty wherever no road ever generated (never `None`,
+    /// nothing has to unwrap it before checking whether a network exists).
+    pub fn road_centrelines(&self) -> &[Vec<Vec2>] {
+        &self.road_centrelines
     }
 
     /// The baked residual field, for a generation pass to write into. Meant

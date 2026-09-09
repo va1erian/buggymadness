@@ -785,6 +785,19 @@ fn road_smoothed_normal(terrain: &Terrain, x: f32, z: f32) -> Vec3 {
     Vec3::new(-dx, 2.0 * ROAD_NORMAL_EPS, -dz).normalize()
 }
 
+/// A road-corridor vertex's actual shading normal - the #75 fix:
+/// [`road_smoothed_normal`] and [`Terrain::normal`] blended by the
+/// overlay's own continuous `weight`, the same quantity
+/// [`crate::terrain::Terrain::height`] already blends the *height* by
+/// (`Overlay::sample`'s bilinear read, not `Overlay::get`'s
+/// snap-to-nearest-cell one), so this stays exactly continuous with
+/// `natural` in the limit `weight -> 0` and exactly `smoothed` at
+/// `weight = 1`, with no point along the embankment's own fade ever having
+/// to jump between the two.
+fn blend_road_normal(smoothed: Vec3, natural: Vec3, weight: f32) -> Vec3 {
+    (smoothed * weight + natural * (1.0 - weight)).normalize()
+}
+
 fn build_chunk(
     terrain: &Terrain,
     spec: ChunkSpec,
@@ -861,13 +874,13 @@ fn build_chunk(
         // hundred thousand stamped cells - not the per-vertex cost this
         // loop actually has to watch (see `Lattice`'s own budget notes
         // for what *does* matter here).
+        // Bilinearly sampled (`Overlay::sample`), not `Overlay::get`'s
+        // snap-to-nearest-cell lookup - see `road_smoothed_normal`'s own
+        // doc comment (the "dark jagged shard" investigation, #75) for why
+        // reading a continuous weight here matters, not just for height.
         let road = forced_road.or_else(|| {
-            terrain
-                .field()
-                .overlay()
-                .get(x, z)
-                .filter(|cell| cell.weight > 0.0)
-                .map(|cell| (cell.surface, cell.weight))
+            let sample = terrain.field().overlay().sample(x, z);
+            (sample.weight > 0.0).then_some((sample.surface, sample.weight))
         });
         let mut shading_normal = normal;
         if let Some((surface, weight)) = road {
@@ -886,7 +899,21 @@ fn build_chunk(
             // confirmed by screenshot) when every corridor vertex,
             // subdivided or not, keeps sampling the analytic heightfield
             // at `Terrain::normal`'s small, chatter-sensitive epsilon.
-            shading_normal = road_smoothed_normal(terrain, x, z);
+            //
+            // Blended by the same `weight` the height itself blends by
+            // (see `Terrain::height`), not switched on outright the moment
+            // any stamp at all covers this point - see this closure's own
+            // `road` binding's doc comment for why a hard switch here was
+            // the actual #75 bug: at the embankment's outer edge, where
+            // weight is fading smoothly towards zero, a hard switch to
+            // `Terrain::normal`'s own chatter-sensitive normal the instant
+            // weight touched zero disagreed sharply with this smoothed
+            // normal on the still-fully-stamped side, right where the
+            // *height* itself stayed perfectly continuous - a
+            // shading-only seam that reads as a dark, jagged facet on
+            // steep ground, not a real geometry hole.
+            let smoothed = road_smoothed_normal(terrain, x, z);
+            shading_normal = blend_road_normal(smoothed, normal, weight);
         }
 
         // The texture coordinate carries the baked lighting: sky openness
@@ -947,6 +974,8 @@ fn build_chunk(
                 .map(|overlay_cell| (overlay_cell.surface, overlay_cell.weight));
 
             if let Some(forced_road) = cell_road {
+                let tangent =
+                    nearest_road_tangent(terrain.road_centrelines(), Vec2::new(centre_x, centre_z));
                 subdivide_corridor_cell(
                     &mut vertices,
                     &mut indices,
@@ -958,6 +987,7 @@ fn build_chunk(
                         (bottom_left, column as f32, row as f32 + 1.0),
                         (bottom_right, column as f32 + 1.0, row as f32 + 1.0),
                     ],
+                    tangent,
                     CORRIDOR_SUBDIVISION_DEPTH,
                 );
             } else {
@@ -1057,6 +1087,10 @@ fn subdivide_corridor_cell(
     // clippy's `too_many_arguments` lint; the corners are still addressed by
     // name below for clarity.
     corners: [CellVertex; 4],
+    // The local road direction at this cell (world `(dx, dz)`, zero if
+    // unknown) - see [`tangent_biased_split`], which every recursive
+    // interior split below uses instead of a plain corner-average centroid.
+    tangent: Vec2,
     depth: u32,
 ) {
     let [top_left, top_right, bottom_left, bottom_right] = corners;
@@ -1080,6 +1114,7 @@ fn subdivide_corridor_cell(
         top_left,
         bottom_left,
         centre,
+        tangent,
         depth,
     );
     fan_triangle(
@@ -1090,6 +1125,7 @@ fn subdivide_corridor_cell(
         bottom_left,
         bottom_right,
         centre,
+        tangent,
         depth,
     );
     fan_triangle(
@@ -1100,6 +1136,7 @@ fn subdivide_corridor_cell(
         bottom_right,
         top_right,
         centre,
+        tangent,
         depth,
     );
     fan_triangle(
@@ -1110,16 +1147,116 @@ fn subdivide_corridor_cell(
         top_right,
         top_left,
         centre,
+        tangent,
         depth,
     );
 }
 
-/// Recursively fans one triangle about its own centroid `depth` times,
-/// emitting `3^depth` leaf triangles - see `subdivide_corridor_cell`'s doc
-/// comment for why this never touches (and so never cracks) whichever one of
-/// `a`/`b`/`c` is a shared cell-boundary vertex pair. `forced_road` is
+/// The interior split point [`fan_triangle`] uses instead of a plain
+/// corner-average centroid, when `tangent` is a real road direction - see
+/// `nearest_road_tangent`. Zero `tangent` (no road found, or the whole
+/// network is empty) falls back to the exact centroid, identical to what
+/// this replaced.
+///
+/// Barycentric, not clamped: each vertex's weight is `(1 - BIAS)/3` plus up
+/// to `BIAS` extra, redistributed by how *little* its own opposite edge
+/// already aligns with the road direction - an edge already running along
+/// the road pulls weight away from the vertex facing it, since a new edge
+/// from the split point out to that vertex would otherwise cut roughly
+/// *across* the road instead of with it. The point this produces still
+/// tends to make the interior edges leaving it run more nearly along/across
+/// the corridor than an arbitrary grid-diagonal-driven centroid would - the
+/// issue's own "diagonal roads waste triangles" complaint, addressed at the
+/// one place this mesher can safely vary tessellation shape without
+/// touching a cell's own shared boundary (see `subdivide_corridor_cell`'s
+/// doc comment on why that boundary can never move).
+///
+/// Every weight stays at or above `(1.0 - BIAS) / 3.0`, strictly positive
+/// for *any* tangent angle whatsoever (each raw alignment term is bounded
+/// in `[0, 1]`, so its normalized share can shrink towards `0` but never
+/// below it) - the split point is therefore always strictly interior to the
+/// triangle, at every recursion depth, exactly the property crack-safety
+/// actually needs from whichever point gets chosen here (see
+/// `fan_triangle`'s own doc comment).
+fn tangent_biased_split(a: (f32, f32), b: (f32, f32), c: (f32, f32), tangent: Vec2) -> (f32, f32) {
+    const BIAS: f32 = 0.6;
+    let plain = ((a.0 + b.0 + c.0) / 3.0, (a.1 + b.1 + c.1) / 3.0);
+    if tangent.length_squared() < 1e-8 {
+        return plain;
+    }
+    let t = tangent.normalize();
+    let verts = [a, b, c];
+    let mut raw = [0.0f32; 3];
+    for (i, r) in raw.iter_mut().enumerate() {
+        let p = verts[(i + 1) % 3];
+        let q = verts[(i + 2) % 3];
+        let edge = Vec2::new(q.0 - p.0, q.1 - p.1);
+        let alignment = if edge.length_squared() < 1e-8 {
+            0.0
+        } else {
+            edge.normalize().dot(t).abs()
+        };
+        *r = 1.0 - alignment;
+    }
+    let sum: f32 = raw.iter().sum();
+    if sum < 1e-6 {
+        return plain;
+    }
+    let weight = [
+        (1.0 - BIAS) / 3.0 + BIAS * raw[0] / sum,
+        (1.0 - BIAS) / 3.0 + BIAS * raw[1] / sum,
+        (1.0 - BIAS) / 3.0 + BIAS * raw[2] / sum,
+    ];
+    (
+        verts[0].0 * weight[0] + verts[1].0 * weight[1] + verts[2].0 * weight[2],
+        verts[0].1 * weight[0] + verts[1].1 * weight[1] + verts[2].1 * weight[2],
+    )
+}
+
+/// The local road direction at world position `pos` - the unit tangent of
+/// whichever segment, across every edge in `centrelines` (see
+/// [`crate::terrain::Terrain::road_centrelines`]), sits nearest to it.
+/// Zero vector if `centrelines` is empty (a seed with no road network).
+///
+/// Brute-force over every edge's every segment rather than any spatial
+/// index: called once per road-corridor *cell* (see `build_chunk`'s own
+/// call site), not per vertex, and a corridor cell is already a tiny
+/// fraction of a chunk's cells - a few thousand segment-distance checks at
+/// worst, nowhere near a per-frame or even a per-chunk-build cost worth
+/// indexing against.
+fn nearest_road_tangent(centrelines: &[Vec<Vec2>], pos: Vec2) -> Vec2 {
+    let mut best_dist = f32::INFINITY;
+    let mut best_dir = Vec2::ZERO;
+    for line in centrelines {
+        for pair in line.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let seg = b - a;
+            let len = seg.length();
+            if len < 1e-6 {
+                continue;
+            }
+            let dir = seg / len;
+            let along = (pos - a).dot(dir).clamp(0.0, len);
+            let closest = a + dir * along;
+            let dist = pos.distance(closest);
+            if dist < best_dist {
+                best_dist = dist;
+                best_dir = dir;
+            }
+        }
+    }
+    best_dir
+}
+
+/// Recursively fans one triangle about an interior split point `depth`
+/// times, emitting `3^depth` leaf triangles - see `subdivide_corridor_cell`'s
+/// doc comment for why this never touches (and so never cracks) whichever
+/// one of `a`/`b`/`c` is a shared cell-boundary vertex pair. `forced_road` is
 /// threaded straight through to every `vertex_at` call this makes, the same
-/// way `subdivide_corridor_cell` itself uses it.
+/// way `subdivide_corridor_cell` itself uses it. The split point itself is
+/// [`tangent_biased_split`], not a plain corner-average centroid - see that
+/// function's own doc comment for why biasing it towards the local road
+/// direction is still exactly as crack-safe as the centroid it replaced.
 #[allow(clippy::too_many_arguments)]
 fn fan_triangle(
     vertices: &mut Vec<Vertex>,
@@ -1129,17 +1266,18 @@ fn fan_triangle(
     a: CellVertex,
     b: CellVertex,
     c: CellVertex,
+    tangent: Vec2,
     depth: u32,
 ) {
     if depth == 0 {
         indices.extend_from_slice(&[a.0, b.0, c.0]);
         return;
     }
-    let centroid_column = (a.1 + b.1 + c.1) / 3.0;
-    let centroid_row = (a.2 + b.2 + c.2) / 3.0;
+    let (split_column, split_row) =
+        tangent_biased_split((a.1, a.2), (b.1, b.2), (c.1, c.2), tangent);
     let index = vertices.len() as u16;
-    vertices.push(vertex_at(centroid_column, centroid_row, Some(forced_road)));
-    let centroid = (index, centroid_column, centroid_row);
+    vertices.push(vertex_at(split_column, split_row, Some(forced_road)));
+    let split = (index, split_column, split_row);
 
     fan_triangle(
         vertices,
@@ -1148,7 +1286,8 @@ fn fan_triangle(
         forced_road,
         a,
         b,
-        centroid,
+        split,
+        tangent,
         depth - 1,
     );
     fan_triangle(
@@ -1158,7 +1297,8 @@ fn fan_triangle(
         forced_road,
         b,
         c,
-        centroid,
+        split,
+        tangent,
         depth - 1,
     );
     fan_triangle(
@@ -1168,7 +1308,8 @@ fn fan_triangle(
         forced_road,
         c,
         a,
-        centroid,
+        split,
+        tangent,
         depth - 1,
     );
 }
@@ -2878,6 +3019,112 @@ mod tests {
             !lod1.excludes_for_drop(centre, id),
             "tile {id:?} became buildable and immediately droppable in the same instant - \
              the hysteresis dead zone between the two thresholds has collapsed to nothing"
+        );
+    }
+
+    /// [`tangent_biased_split`]'s whole safety argument: whatever the
+    /// tangent's angle, the resulting point's barycentric weights must stay
+    /// strictly inside `(0, 1)` - see that function's own doc comment for
+    /// why anything less (a weight touching `0`) would put the split point
+    /// on the triangle's own boundary, exactly what would crack against an
+    /// unsubdivided neighbour the way `subdivide_corridor_cell`'s doc
+    /// comment warns against. Swept across a full turn rather than a
+    /// handful of hand-picked angles, since the whole point of the bias
+    /// formula is that it has no special-cased angle to get right.
+    #[test]
+    fn tangent_biased_split_always_stays_strictly_inside_the_triangle() {
+        let (a, b, c) = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0));
+        const STEPS: usize = 73; // an awkward, non-round divisor of 360 degrees
+        for i in 0..STEPS {
+            let angle = i as f32 / STEPS as f32 * std::f32::consts::TAU;
+            let tangent = Vec2::new(angle.cos(), angle.sin());
+            let (x, y) = tangent_biased_split(a, b, c, tangent);
+
+            // Barycentric weights of (x, y) against (a, b, c): solve
+            // x = w_a*a + w_b*b + w_c*c, w_a+w_b+w_c=1, for this
+            // particular right-triangle choice of a/b/c that's just
+            // w_b = x, w_c = y, w_a = 1 - x - y.
+            let (w_b, w_c) = (x, y);
+            let w_a = 1.0 - w_b - w_c;
+            for (name, w) in [("a", w_a), ("b", w_b), ("c", w_c)] {
+                assert!(
+                    w > 1e-4 && w < 1.0 - 1e-4,
+                    "angle {angle:.3}: weight {name} = {w} is not strictly \
+                     interior - the split point would sit on or outside \
+                     the triangle's own boundary"
+                );
+            }
+        }
+    }
+
+    /// A zero tangent (no road segment found at all, e.g. an empty network)
+    /// must fall back to exactly the plain corner-average centroid this
+    /// replaced - the same point every corridor cell used before this
+    /// module knew anything about road direction.
+    #[test]
+    fn tangent_biased_split_with_no_tangent_is_the_plain_centroid() {
+        let (a, b, c) = ((0.0, 0.0), (2.0, 0.0), (1.0, 3.0));
+        let (x, y) = tangent_biased_split(a, b, c, Vec2::ZERO);
+        assert!((x - 1.0).abs() < 1e-5 && (y - 1.0).abs() < 1e-5);
+    }
+
+    /// [`nearest_road_tangent`] should return the unit direction of whichever
+    /// segment is actually closest, not just the closest edge's first
+    /// segment - a network with more than one edge, and a query point close
+    /// to the second edge's own segment, is what would catch a version that
+    /// forgot to compare across edges.
+    #[test]
+    fn nearest_road_tangent_picks_the_truly_closest_segment_across_edges() {
+        let far_edge = vec![Vec2::new(-100.0, -100.0), Vec2::new(-90.0, -100.0)];
+        let near_edge = vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)];
+        let centrelines = vec![far_edge, near_edge];
+
+        let tangent = nearest_road_tangent(&centrelines, Vec2::new(5.0, 0.5));
+        assert!(
+            (tangent - Vec2::new(1.0, 0.0)).length() < 1e-4,
+            "expected the near edge's own +X tangent, got {tangent:?}"
+        );
+    }
+
+    #[test]
+    fn nearest_road_tangent_is_zero_for_an_empty_network() {
+        assert_eq!(nearest_road_tangent(&[], Vec2::new(1.0, 2.0)), Vec2::ZERO);
+    }
+
+    /// Regression test for #75, the "dark jagged shard" bug: a road-corridor
+    /// vertex's shading normal must approach the natural, un-smoothed normal
+    /// *continuously* as `weight` fades towards `0` at the embankment's
+    /// outer edge, not switch to it the instant weight actually reaches
+    /// zero. The bug was exactly that hard switch - `blend_road_normal` at
+    /// `weight` just above zero must stay close to its own value at
+    /// `weight = 0` (which is `natural` outright), even when `smoothed` and
+    /// `natural` disagree sharply (steep, chattery ground is precisely
+    /// where they do).
+    #[test]
+    fn blend_road_normal_is_continuous_as_weight_fades_to_zero() {
+        let smoothed = Vec3::new(0.6, 0.7, -0.3).normalize();
+        // A wildly different "natural" normal - the chattery, near-vertical
+        // case that made the discontinuity visible on steep ground.
+        let natural = Vec3::new(-0.8, 0.2, 0.5).normalize();
+
+        let at_zero = blend_road_normal(smoothed, natural, 0.0);
+        assert!(
+            (at_zero - natural).length() < 1e-5,
+            "weight 0 should read back as exactly the natural normal"
+        );
+
+        let just_above_zero = blend_road_normal(smoothed, natural, 0.01);
+        assert!(
+            (just_above_zero - at_zero).length() < 0.05,
+            "a tiny weight above zero produced a shading normal far from \
+             weight-zero's own value ({just_above_zero:?} vs {at_zero:?}) - \
+             exactly the hard switch #75 was caused by"
+        );
+
+        let at_one = blend_road_normal(smoothed, natural, 1.0);
+        assert!(
+            (at_one - smoothed).length() < 1e-5,
+            "weight 1 should read back as exactly the smoothed normal"
         );
     }
 }
