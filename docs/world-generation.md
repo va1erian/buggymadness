@@ -105,10 +105,6 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
 [`src/world/settlements.rs`](../src/world/settlements.rs) sites and grows
 settlements from the road network, purely as data - it never touches the
 overlay or a mesh, the same "where, not what" split the road passes settled.
-It is not wired into `Terrain::new`: nothing consumes it yet (levelled pads
-are #36, buildings are #35), so nothing should pay to build it on every boot
-until something does - call `settlements::generate` directly, or use
-`--settlement-stats`, to inspect it today.
 
 A settlement grows from a point on an existing road edge rather than being
 sited independently and connected up afterward - candidates are gathered by
@@ -129,6 +125,27 @@ no iterative relaxation to chase unlike the curvature/grade passes above.
 Each resulting parcel is inset once more by a setback to produce a
 footprint, checked again directly against the road corridor and open water
 rather than only trusted from how the block it sits in was placed.
+
+[`src/world/terrain_adapt.rs`](../src/world/terrain_adapt.rs) turns each of
+those parcel footprints into a levelled pad, the same "where does the
+ground end up" job road geometry does for a corridor: sample the
+footprint's own four corners and average them into one pad height, stamp it
+into the overlay, then blend the surrounding ground into it - gently
+(a few metres) on the side the pad merely grazes, steeply (well under a
+metre) on any side the natural ground drops away underneath it, reading as
+a retaining wall rather than a slope. A footprint whose corners disagree by
+more than a metre or so terraces instead of forcing one pad across the
+whole thing - split in half along whichever axis carries the bigger height
+gradient, recursing (closed-form, always terminating) until the pieces
+agree or a minimum size stops it. This runs as a fourth pass inside
+`Terrain::new`, right after the road overlay above is installed and reading
+the ground the way roads have already reshaped it - see the "Road network"
+section above for why route finding and road geometry read the fully-baked
+`Terrain` the passes before them left behind rather than the bare field;
+settlement siting and pad levelling read that same already-roaded `Terrain`
+for the same reason. Buildings themselves (#35) are the next thing to
+consume a pad's real shape - nothing does yet, so a pad reads today as a
+patch of unusually flat, gently blended ground with no structure on it.
 
 ## Determinism
 
@@ -153,9 +170,10 @@ touched `Terrain::new` or `WorldField` - not in the test.
 - `--inspect` prints pregeneration timing, the field's content hash, and each
   layer's resolution and extent, alongside the usual course layout, without
   opening a window.
-- `--pregen-bench` times `Terrain::new` (erosion, biomes, route finding and
-  road geometry all run inside it, so this is their combined cost) and
-  prints a total report, for profiling generation without opening a window.
+- `--pregen-bench` times `Terrain::new` (erosion, biomes, route finding,
+  road geometry, settlement siting and pad levelling all run inside it, so
+  this is their combined cost) and prints a total report, for profiling
+  generation without opening a window.
 - `--road-stats` builds the road network for both cost profiles and prints
   each one's site counts (by kind), edge count, total simplified length,
   average edge cost, and how many overlay cells the corridor stamp wrote
@@ -169,8 +187,10 @@ touched `Terrain::new` or `WorldField` - not in the test.
 - `--settlement-stats` builds every settlement the road network supports and
   prints each one's street node/segment counts, block count and total area,
   parcel count, and how much of a parcel's own lot the setback leaves as
-  footprint - plus, as with `--road-stats`, a ready-to-paste `--spawn-at`
-  command for the settlement nearest the origin.
+  footprint, plus how many pad overlay cells terrain adaptation wrote for
+  all of them and how long that took - plus, as with `--road-stats`, a
+  ready-to-paste `--spawn-at` command for the settlement nearest the
+  origin.
 - `--spawn-at x,y,z,yaw,pitch` skips the title screen and starts already in
   noclip at that eye position and look orientation - the same five fields a
   screenshot filename or `--road-stats`' own suggestion carries, so a spot

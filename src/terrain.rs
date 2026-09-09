@@ -16,15 +16,19 @@
 //! 3. A fine *chatter* octave for surface texture, small enough to feel through
 //!    the suspension without shaking the camera apart.
 //!
-//! [`Terrain::new`] runs three pregen passes before anything ever samples the
+//! [`Terrain::new`] runs four pregen passes before anything ever samples the
 //! field: erosion and hydrology (see [`crate::world::erosion`]), which carve
 //! the height residual and flow layers; biome provinces (see
 //! [`crate::world::biomes`]), which fill in the biome and surface layers from
-//! Worley cells and climate noise; and route finding plus road geometry (see
+//! Worley cells and climate noise; route finding plus road geometry (see
 //! [`crate::world::roads`] and [`crate::world::road_geometry`]), which read
 //! the fully-erosion-and-biome-baked `Terrain` the first two passes leave
-//! behind and stamp a road network's corridors into the fine overlay. Building
-//! pads (a later issue) will add more. Every other method here - `normal`,
+//! behind and stamp a road network's corridors into the fine overlay; and
+//! settlement siting plus terrain adaptation (see
+//! [`crate::world::settlements`] and [`crate::world::terrain_adapt`]),
+//! which grow building lots from that road network and level each one into
+//! its own pad, stamped into the same overlay. Buildings themselves (a
+//! later issue) will add more. Every other method here - `normal`,
 //! `steepness`, `sun_visibility`, `sky_openness`, `nearest_dry_land`, all
 //! going through `height` rather than touching the noise directly - picks up
 //! whatever every pass writes for free.
@@ -203,12 +207,28 @@ impl Terrain {
         // against the *pristine* terrain (no overlay yet) rather than
         // reading and writing the same field at once.
         let network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
-        let overlay = crate::world::road_geometry::stamp_network(
+        let road_overlay = crate::world::road_geometry::stamp_network(
             &terrain,
             &network,
             &crate::world::roads::GRADED,
         );
-        *terrain.field.overlay_mut() = overlay;
+        *terrain.field.overlay_mut() = road_overlay;
+
+        // Settlements (#34) and their pad levelling (#36) run as a fourth
+        // pass, after the road overlay above is already installed: a
+        // settlement is sited relative to the road network the way a real
+        // town grows from the highway that reaches it, so its own siting
+        // and slope checks should see the ground the way roads have
+        // already reshaped it, not the pristine pre-road terrain the roads
+        // pass itself worked from. `settlements::generate` takes the same
+        // `network` already computed above rather than re-deriving it, so
+        // "every settlement connects to the network it grew from" is
+        // exactly the network actually stamped, not a second, possibly
+        // different one from calling `roads::generate` again.
+        let settlements =
+            crate::world::settlements::generate(&terrain, &network, &crate::world::roads::GRADED);
+        let pad_overlay = crate::world::terrain_adapt::adapt(&terrain, &settlements);
+        terrain.field.overlay_mut().merge(pad_overlay);
 
         terrain
     }

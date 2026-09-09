@@ -70,6 +70,18 @@ impl Overlay {
         self.cells.is_empty()
     }
 
+    /// Folds every cell of `other` into `self`, `other`'s own cell winning
+    /// wherever both stamped the same one - the same "last writer wins"
+    /// rule a single stamping pass already applies to its own overlapping
+    /// cross-sections. Lets a later pass (settlement pad levelling, #36)
+    /// build its own overlay against a `Terrain` that already has an
+    /// earlier pass's stamps (road corridors) baked in, then combine the
+    /// two rather than one silently replacing the other via
+    /// `WorldField::overlay_mut`.
+    pub(crate) fn merge(&mut self, other: Overlay) {
+        self.cells.extend(other.cells);
+    }
+
     pub fn len(&self) -> usize {
         self.cells.len()
     }

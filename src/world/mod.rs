@@ -28,6 +28,7 @@ mod overlay;
 pub(crate) mod road_geometry;
 pub(crate) mod roads;
 pub(crate) mod settlements;
+pub(crate) mod terrain_adapt;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

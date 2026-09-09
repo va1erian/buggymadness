@@ -1,15 +1,17 @@
 //! `--pregen-bench`: timing for whatever runs before the world is playable.
 //!
-//! [`Terrain::new`] runs erosion, biome provinces, route finding and road
-//! geometry internally (see [`crate::world::erosion`],
-//! [`crate::world::biomes`], [`crate::world::roads`] and
-//! [`crate::world::road_geometry`]) - four pre-generation passes over the
-//! same seed, each a candidate for turning "the world takes a moment to
-//! load" into an actual regression nobody notices until a course feels
-//! laggy to start, which is exactly why this exists even though it can only
-//! report their *combined* cost: all four run inside `Terrain::new` rather
-//! than as separate steps this module calls, so there is nothing to time
-//! individually without one of them exposing its own entry point.
+//! [`Terrain::new`] runs erosion, biome provinces, route finding, road
+//! geometry, settlement siting and terrain adaptation internally (see
+//! [`crate::world::erosion`], [`crate::world::biomes`],
+//! [`crate::world::roads`], [`crate::world::road_geometry`],
+//! [`crate::world::settlements`] and [`crate::world::terrain_adapt`]) - six
+//! pre-generation passes over the same seed, each a candidate for turning
+//! "the world takes a moment to load" into an actual regression nobody
+//! notices until a course feels laggy to start, which is exactly why this
+//! exists even though it can only report their *combined* cost: all six run
+//! inside `Terrain::new` rather than as separate steps this module calls,
+//! so there is nothing to time individually without one of them exposing
+//! its own entry point.
 
 use std::time::Instant;
 
@@ -41,7 +43,7 @@ pub fn run(seed: u64) {
 
     let terrain = phase(
         &mut phases,
-        "Terrain::new (erosion + biomes + roads)",
+        "Terrain::new (erosion + biomes + roads + settlements)",
         || Terrain::new(seed),
     );
 
@@ -73,7 +75,8 @@ pub fn run(seed: u64) {
     }
 
     println!(
-        "  ({} road overlay cells stamped - --road-stats breaks the network itself down further)",
+        "  ({} overlay cells stamped (roads and settlement pads combined) - \
+         --road-stats and --settlement-stats break each down further)",
         terrain.field().overlay().len()
     );
 }

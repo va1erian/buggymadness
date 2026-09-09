@@ -1693,6 +1693,15 @@ fn settlement_stats(seed: u64) {
         );
     }
 
+    let adapt_start = std::time::Instant::now();
+    let pad_overlay = world::terrain_adapt::adapt(&terrain, &settlements);
+    let adapt_seconds = adapt_start.elapsed().as_secs_f64();
+    println!(
+        "  {} pad overlay cells stamped in {:.3} ms across every settlement's parcels",
+        pad_overlay.len(),
+        adapt_seconds * 1000.0
+    );
+
     if let Some(nearest) = settlements
         .iter()
         .min_by(|a, b| a.anchor.length().partial_cmp(&b.anchor.length()).unwrap())
