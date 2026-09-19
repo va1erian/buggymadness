@@ -191,12 +191,24 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     road cut turned out to be (anxietism/buggymadness#75), not a height bug.
     A full standalone ribbon mesh - the corridor as dedicated geometry
     decoupled from this shared grid entirely, with its own UV layout - is
-    the fuller ask of anxietism/buggymadness#74; this game has no
-    texture/UV pipeline yet for directional UVs to serve (surface detail is
-    procedural noise sampled by world position, not a texture), and
-    decoupling the corridor without reopening the seam/crack bugs above
-    needs boundary-exact polygon clipping against this grid, neither built
-    yet.
+    the fuller ask of anxietism/buggymadness#74, broken down in #78. This
+    game has no texture/UV pipeline yet for directional UVs to serve
+    (surface detail is procedural noise sampled by world position, not a
+    texture), and every vertex attribute slot is already spoken for. The
+    prerequisite for decoupling the corridor without reopening the
+    seam/crack bugs above - boundary-exact polygon clipping - now exists as
+    [`src/clip.rs`](../src/clip.rs): `clip::partition` cuts a terrain cell
+    against a set of convex regions (`clip::ribbon_regions` builds them from
+    a centreline), and `clip::clip_to_rect` does the same against a chunk's
+    bounds. Two polygons sharing an edge get bit-identical vertices along it
+    (tested against a ribbon crossing a grid of cells, and against adjacent
+    chunk rectangles), provided both compute the shared corners identically
+    (`index * step`, not `origin + step`). It only produces positions, never
+    interpolated attributes: a mesher using it must still call
+    `Terrain::height` at each new vertex, which keeps physics and rendering
+    reading the same surface. Nothing in the render path uses it yet -
+    wiring it in, and the texture/vertex-format work, are the remaining
+    parts of #78.
 
 ## Settlements
 

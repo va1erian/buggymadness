@@ -14,6 +14,7 @@
 mod bench;
 mod camera;
 mod chunks;
+mod clip;
 mod config;
 mod course;
 mod debugview;

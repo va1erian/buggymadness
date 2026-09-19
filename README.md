@@ -95,7 +95,9 @@ why.
   attach directional UVs to (surface detail is procedural noise sampled by
   world position, not a texture), and decoupling the corridor from the
   shared terrain grid without reopening the seam/crack bugs below needs
-  boundary-exact polygon clipping against that grid, not yet built.
+  boundary-exact polygon clipping against that grid. That primitive now
+  exists (`src/clip.rs`, tested but not yet used by the mesher); the
+  texture pipeline and mesher integration remain (#78).
 - miniquad ties the depth test to depth writes, so there is no "test but do not
   write" pass. Transparent surfaces write depth and are simply drawn last.
 - Shaders are GLSL ES 1.00 for the OpenGL backend. On Metal the materials fail
