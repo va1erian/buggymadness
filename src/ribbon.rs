@@ -55,10 +55,10 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// How far past the road's own edge the ribbon's flat shoulder runs before
-/// the embankment proper begins - `road_geometry::SHOULDER`, kept in step by
-/// [`Ribbon::from_rows`]'s caller passing extents that already include it.
-const SHOULDER_BAND: f32 = 0.75;
+/// The flat shoulder past the road's own edge - the stamp's own
+/// `road_geometry::SHOULDER`, so the band boundary always sits exactly where
+/// the stamp's full-weight plateau ends.
+const SHOULDER_BAND: f32 = crate::world::road_geometry::SHOULDER;
 
 /// Where the embankment's lateral band boundaries fall, as fractions of the
 /// span from the shoulder's edge to the outer extent: closer together near
@@ -754,9 +754,11 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
     // height error on steep ground far larger than the millimetres that
     // caused it. Rebuilt-only cells are not cut, just repaired.
     let mut pending: Vec<(usize, usize)> = Vec::new();
+    let mut is_touched = vec![false; grid.cells * grid.cells];
     for row in 0..cells {
         for column in 0..cells {
             if touched(column, row) {
+                is_touched[(row * cells + column) as usize] = true;
                 pending.push((column as usize, row as usize));
             }
         }
@@ -783,7 +785,7 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
             continue;
         }
         replaced[row * grid.cells + column] = true;
-        let cut = touched(column as i64, row as i64);
+        let cut = is_touched[row * grid.cells + column];
         let mut visit = |c: usize, r: usize| pending.push((c, r));
         for piece in pieces_of(column as i64, row as i64, cut, &mut visit) {
             soup.add(Kind::Terrain, piece);
@@ -985,20 +987,6 @@ mod tests {
             };
             if length(a, b) < 0.5 {
                 continue;
-            }
-            if count > 2 {
-                let pos = |id: u32| built.vertices.iter().find(|v| v.pos_id == id).unwrap().pos;
-                eprintln!("edge {:?} - {:?}", pos(a), pos(b));
-                for t in &built.triangles {
-                    let ids = t.map(|i| built.vertices[i as usize].pos_id);
-                    if ids.contains(&a) && ids.contains(&b) {
-                        eprintln!(
-                            "  {:?} {:?}",
-                            built.vertices[t[0] as usize].kind,
-                            t.map(|i| built.vertices[i as usize].pos)
-                        );
-                    }
-                }
             }
             assert!(count <= 2, "edge {a}-{b} used by {count} triangles");
             if count == 1 {

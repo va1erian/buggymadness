@@ -607,7 +607,7 @@ fn smooth_along(values: &[f32], radius: usize, passes: usize) -> Vec<f32> {
 
 /// How far past the drivable half-width the stamp stays at full weight - see
 /// [`stamp_edge`].
-const SHOULDER: f32 = 0.75;
+pub(crate) const SHOULDER: f32 = 0.75;
 
 /// One cross-section of a road: where its centre is, the height of the
 /// carriageway across the whole of it, and the unit vector it runs along

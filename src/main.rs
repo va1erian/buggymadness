@@ -2298,6 +2298,10 @@ async fn main() {
     }
 
     ribbon::set_enabled(!options.no_ribbon);
+    if options.shot && options.spawn_at.is_none() {
+        eprintln!("--shot needs --spawn-at x,y,z,yaw,pitch");
+        return;
+    }
 
     if options.geom_stats {
         geom_stats(seed);

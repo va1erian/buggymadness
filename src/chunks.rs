@@ -2715,6 +2715,7 @@ mod tests {
         assert!(checked > 1000, "only {checked} seam vertices checked");
     }
 
+    /// Timing tool (see `docs/performance.md`); run alone with `--ignored`.
     #[test]
     #[ignore]
     fn time_build_phases() {
@@ -2749,6 +2750,9 @@ mod tests {
         );
     }
 
+    /// Timing tool (see `docs/performance.md`). Flips the process-global
+    /// `ribbon::set_enabled`, so run it alone: `cargo test --release --
+    /// --ignored time_road_chunks --nocapture`, never with other tests.
     #[test]
     #[ignore]
     fn time_road_chunks() {
@@ -2828,17 +2832,7 @@ mod tests {
         let key =
             |v: Vec3| -> Cell { ((v.x * 500.0).round() as i64, (v.z * 500.0).round() as i64) };
         let mut corridor_cells = 0;
-        let ids: Vec<ChunkId> = match std::env::var("CRACK_IDS") {
-            Ok(list) => list
-                .split(';')
-                .map(|p| {
-                    let (a, b) = p.split_once(',').unwrap();
-                    (a.parse().unwrap(), b.parse().unwrap())
-                })
-                .collect(),
-            Err(_) => vec![(10, 10), (10, 9), (9, 10)],
-        };
-        for id in ids {
+        for id in [(10, 10), (10, 9), (9, 10)] {
             let mesh = build_chunk(&terrain, spec, id, sun, Vec3::ZERO);
             let (origin_x, origin_z) = (id.0 as f32 * spec.tile_size, id.1 as f32 * spec.tile_size);
             let mut edges: HashMap<(Cell, Cell), (u32, Vec3, Vec3)> = HashMap::new();
