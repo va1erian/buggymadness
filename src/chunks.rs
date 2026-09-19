@@ -31,6 +31,7 @@ use crate::config::{
 };
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
+use crate::ribbon::{self, Kind};
 use crate::terrain::Terrain;
 use crate::world::{biomes, road_geometry};
 
@@ -944,9 +945,39 @@ fn build_chunk(
         }
     }
 
+    // The road ribbon and the terrain cells it cuts - see `ribbon::corridor`.
+    // Skipped for a tile whose corridor geometry would not fit `u16`
+    // indices alongside the grid (none in practice; see `MAX_VERTICES`).
+    let corridor = spec
+        .corridor_tessellation
+        .then(|| {
+            let margin = Vec2::splat(cell);
+            let ribbons = terrain.road_ribbons_in(
+                Vec2::new(origin_x, origin_z) - margin,
+                Vec2::new(origin_x + spec.tile_size, origin_z + spec.tile_size) + margin,
+            );
+            ribbon::corridor(
+                &ribbons,
+                &ribbon::Grid {
+                    origin: Vec2::new(origin_x, origin_z),
+                    cell,
+                    cells: spec.cells,
+                },
+            )
+        })
+        .flatten()
+        .filter(|corridor| vertices.len() + corridor.built.vertices.len() < MAX_VERTICES);
+
     let mut indices = Vec::with_capacity(spec.cells * spec.cells * 6);
     for row in 0..spec.cells {
         for column in 0..spec.cells {
+            // The ribbon draws this cell (cut around the road) instead.
+            if corridor
+                .as_ref()
+                .is_some_and(|corridor| corridor.replaced[row * spec.cells + column])
+            {
+                continue;
+            }
             let top_left = (row * stride + column) as u16;
             let top_right = top_left + 1;
             let bottom_left = top_left + stride as u16;
@@ -997,6 +1028,18 @@ fn build_chunk(
         }
     }
 
+    if let Some(corridor) = &corridor {
+        emit_corridor(
+            &mut vertices,
+            &mut indices,
+            &mut vertex_at,
+            terrain,
+            corridor,
+            (origin_x, origin_z),
+            (cell, spec.cells),
+        );
+    }
+
     if spec.skirt {
         add_skirt(&mut vertices, &mut indices, stride);
     }
@@ -1010,6 +1053,73 @@ fn build_chunk(
         vertices,
         indices,
         texture: None,
+    }
+}
+
+/// Vertices a mesh may hold before its `u16` indices run out, less headroom
+/// for scenery appended afterwards.
+const MAX_VERTICES: usize = 60_000;
+
+/// Emits a chunk's [`ribbon::Corridor`] into its mesh: one vertex per welded
+/// position (grid corners reuse the vertex the main grid already made, so
+/// untouched neighbouring cells share it), each sampled from the same
+/// terrain functions as any other vertex.
+///
+/// A road vertex is always the drivable surface - packed gravel, or a deck
+/// where the ground beneath was water - never the cut/fill classes the
+/// stamp records: those describe the *embankment*, and drawn along the road
+/// itself they read as bands of rock and earth striping the carriageway.
+fn emit_corridor(
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u16>,
+    vertex_at: &mut impl FnMut(f32, f32, Option<(u8, f32)>) -> Vertex,
+    terrain: &Terrain,
+    corridor: &ribbon::Corridor,
+    (origin_x, origin_z): (f32, f32),
+    (cell, cells): (f32, usize),
+) {
+    let stride = cells + 1;
+    let index_of: Vec<u16> = corridor
+        .built
+        .vertices
+        .iter()
+        .map(|v| {
+            let (column, row) = (v.pos.x / cell, v.pos.y / cell);
+            if v.kind == Kind::Terrain {
+                let (nearest_column, nearest_row) = (column.round(), row.round());
+                let on_corner = (column - nearest_column).abs() < 1e-3
+                    && (row - nearest_row).abs() < 1e-3
+                    && (0.0..=cells as f32).contains(&nearest_column)
+                    && (0.0..=cells as f32).contains(&nearest_row);
+                if on_corner {
+                    return (nearest_row as usize * stride + nearest_column as usize) as u16;
+                }
+            }
+            let forced = (v.kind == Kind::Road).then(|| {
+                let under = terrain
+                    .field()
+                    .overlay()
+                    .sample(origin_x + v.pos.x, origin_z + v.pos.y);
+                let surface = if under.surface == road_geometry::ROAD_BRIDGE {
+                    road_geometry::ROAD_BRIDGE
+                } else {
+                    road_geometry::ROAD_FLAT
+                };
+                (surface, 1.0)
+            });
+            vertices.push(vertex_at(column, row, forced));
+            (vertices.len() - 1) as u16
+        })
+        .collect();
+
+    // The ribbon module winds counter-clockwise in `(x, z)`; the terrain
+    // grid's front faces are clockwise there.
+    for [a, b, c] in &corridor.built.triangles {
+        indices.extend_from_slice(&[
+            index_of[*a as usize],
+            index_of[*c as usize],
+            index_of[*b as usize],
+        ]);
     }
 }
 
@@ -2462,6 +2572,63 @@ mod tests {
         assert_eq!(
             after, terrain_only,
             "tile {id:?} kept its scenery after the centre retreated past scenery_radius"
+        );
+    }
+
+    /// The road ribbon cuts the terrain grid along its outline; wherever a
+    /// cut cell meets an uncut one, every triangle edge must still be shared
+    /// by two triangles *by position*. A cell edge with one triangle is a
+    /// T-junction, and on a steep cut face its height error is decimetres -
+    /// a visible hairline crack. Matched at 2 mm; edges under 25 cm are
+    /// slivers where the outline crosses a grid line at a shallow angle (a
+    /// millimetre or so of position, ~1 mm of height) and are not cracks.
+    #[test]
+    fn a_road_corridor_leaves_no_t_junctions_in_the_real_mesh() {
+        use std::collections::HashMap;
+        type Cell = (i64, i64);
+        let terrain = Terrain::new(1000);
+        let sun = sun_direction(20.0, 55.0);
+        let spec = ChunkSpec {
+            scenery: false,
+            ..ChunkSpec::LOD0
+        };
+        let key =
+            |v: Vec3| -> Cell { ((v.x * 500.0).round() as i64, (v.z * 500.0).round() as i64) };
+        let mut corridor_cells = 0;
+        for id in [(10, 10), (10, 9), (9, 10)] {
+            let mesh = build_chunk(&terrain, spec, id, sun, Vec3::ZERO);
+            let (origin_x, origin_z) = (id.0 as f32 * spec.tile_size, id.1 as f32 * spec.tile_size);
+            let mut edges: HashMap<(Cell, Cell), (u32, Vec3, Vec3)> = HashMap::new();
+            for tri in mesh.indices.chunks(3) {
+                for k in 0..3 {
+                    let a = mesh.vertices[tri[k] as usize].position;
+                    let b = mesh.vertices[tri[(k + 1) % 3] as usize].position;
+                    let (ka, kb) = (key(a), key(b));
+                    if ka != kb {
+                        edges.entry((ka.min(kb), ka.max(kb))).or_insert((0, a, b)).0 += 1;
+                    }
+                }
+            }
+            let on_border = |v: Vec3| {
+                let (dx, dz) = (v.x - origin_x, v.z - origin_z);
+                let edge = spec.tile_size;
+                dx.abs() < 0.01
+                    || dz.abs() < 0.01
+                    || (dx - edge).abs() < 0.01
+                    || (dz - edge).abs() < 0.01
+            };
+            for (count, a, b) in edges.values() {
+                let long = (*a - *b).length() > 0.25;
+                assert!(
+                    *count == 2 || !long || (on_border(*a) && on_border(*b)),
+                    "chunk {id:?}: edge {a:?} -> {b:?} is used by {count} triangle(s)"
+                );
+            }
+            corridor_cells += mesh.vertices.iter().filter(|v| v.color[3] < 230).count();
+        }
+        assert!(
+            corridor_cells > 100,
+            "the chosen chunks should contain a road"
         );
     }
 

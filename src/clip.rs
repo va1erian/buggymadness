@@ -39,9 +39,6 @@
 //! #78's suggested order, built and tested on its own so the ribbon mesh
 //! itself can be layered on without also having to debug a clipper.
 
-// Not yet called from the game proper - see above.
-#![allow(dead_code)]
-
 use macroquad::math::Vec2;
 
 /// A simple polygon as a vertex loop, counter-clockwise in a y-up frame
@@ -69,6 +66,21 @@ impl HalfPlane {
         Self {
             point: a,
             normal: Vec2::new(-d.y, d.x),
+        }
+    }
+
+    /// [`Self::left_of`], but built from the edge's endpoints in a canonical
+    /// order, so the region on one side of an edge and the region on the
+    /// other (which traverse it in opposite directions) get planes that are
+    /// exact negatives of each other. Signed distances of any point against
+    /// the two are then exactly opposite, and [`crossing`]'s results
+    /// identical - which is what makes a boundary shared by two adjacent
+    /// convex regions (consecutive ribbon rows) agree to the bit.
+    pub fn canonical_left_of(a: Vec2, b: Vec2) -> Self {
+        if (a.x, a.y) <= (b.x, b.y) {
+            Self::left_of(a, b)
+        } else {
+            Self::left_of(b, a).flipped()
         }
     }
 
@@ -184,14 +196,28 @@ impl Convex {
         let planes = (0..n)
             .map(|i| {
                 let (a, b) = (poly[i], poly[(i + 1) % n]);
-                if ccw {
-                    HalfPlane::left_of(a, b)
-                } else {
-                    HalfPlane::left_of(b, a)
-                }
+                let (from, to) = if ccw { (a, b) } else { (b, a) };
+                HalfPlane::canonical_left_of(from, to)
             })
             .collect();
         Self { planes }
+    }
+
+    /// The same region with its boundary planes applied in `order` (indices
+    /// into the polygon's edges, edge `i` running vertex `i` -> `i + 1`).
+    ///
+    /// Order changes nothing about *which* area is inside, but it decides
+    /// where the cut-away pieces' seams run: every plane except the last
+    /// leaves behind an "outside" piece bounded by that plane's *infinite*
+    /// line. Applying a quad's two transverse edges first confines the
+    /// long-edge planes' seams to the quad's own slab, instead of letting
+    /// them run on past its ends - where, beside a gently kinked ribbon
+    /// outline, they would sit millimetres from the true outline and leave
+    /// slivers no tolerance can weld.
+    pub fn with_plane_order(mut self, order: &[usize]) -> Self {
+        assert_eq!(order.len(), self.planes.len());
+        self.planes = order.iter().map(|&i| self.planes[i]).collect();
+        self
     }
 
     /// An axis-aligned rectangle - a chunk's, or a terrain cell's, bounds.
@@ -259,53 +285,6 @@ pub fn partition(poly: &[Vec2], regions: &[Convex]) -> Partition {
 /// the halves meet on identical vertices).
 pub fn clip_to_rect(poly: &[Vec2], min: Vec2, max: Vec2) -> Polygon {
     Convex::rect(min, max).split(poly).0
-}
-
-/// The convex pieces that together cover a road of the given `half_width`
-/// around `centreline`: one quad per segment, plus a bevel wedge on the
-/// outer side of every interior bend so consecutive quads leave no gap. The
-/// pieces overlap on the inner side of a bend, which [`partition`] handles.
-pub fn ribbon_regions(centreline: &[Vec2], half_width: f32) -> Vec<Convex> {
-    let mut regions = Vec::new();
-    let normal_of = |a: Vec2, b: Vec2| (b - a).normalize_or_zero().perp() * half_width;
-    for pair in centreline.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let n = normal_of(a, b);
-        if n == Vec2::ZERO {
-            continue;
-        }
-        regions.push(Convex::from_polygon(&[a - n, b - n, b + n, a + n]));
-    }
-    for triple in centreline.windows(3) {
-        let (prev, vertex, next) = (triple[0], triple[1], triple[2]);
-        let n_in = normal_of(prev, vertex);
-        let n_out = normal_of(vertex, next);
-        if n_in == Vec2::ZERO || n_out == Vec2::ZERO {
-            continue;
-        }
-        // The outer side of the bend is the one the direction turns *away*
-        // from: left turn (positive cross) opens a gap on the right.
-        let turn = (vertex - prev).perp_dot(next - vertex);
-        if turn.abs() < 1e-9 {
-            continue;
-        }
-        let side = if turn > 0.0 { -1.0 } else { 1.0 };
-        regions.push(Convex::from_polygon(&[
-            vertex,
-            vertex + n_in * side,
-            vertex + n_out * side,
-        ]));
-    }
-    regions
-}
-
-/// Fan-triangulates a convex polygon into index triples over its vertices,
-/// preserving winding. Adds no vertices, so a piece's boundary vertices -
-/// the ones a neighbour also has - are exactly the triangles' corners.
-pub fn fan(poly: &[Vec2]) -> Vec<[usize; 3]> {
-    (1..poly.len().saturating_sub(1))
-        .map(|i| [0, i, i + 1])
-        .collect()
 }
 
 #[cfg(test)]
@@ -522,39 +501,6 @@ mod tests {
         assert!((total(&part.inside) - 100.0).abs() < 1e-3);
     }
 
-    #[test]
-    fn ribbon_covers_a_straight_road_exactly() {
-        let line = [Vec2::new(0.0, 5.0), Vec2::new(20.0, 5.0)];
-        let regions = ribbon_regions(&line, 2.0);
-        let field = vec![
-            Vec2::new(0.0, 0.0),
-            Vec2::new(20.0, 0.0),
-            Vec2::new(20.0, 10.0),
-            Vec2::new(0.0, 10.0),
-        ];
-        let part = partition(&field, &regions);
-        assert!((total(&part.inside) - 20.0 * 4.0).abs() < 1e-3);
-        assert!((total(&part.outside) - 20.0 * 6.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn ribbon_has_no_gap_on_the_outside_of_a_bend() {
-        // A right-angle bend: without the wedge the outer corner is missing.
-        let line = [
-            Vec2::new(0.0, 0.0),
-            Vec2::new(10.0, 0.0),
-            Vec2::new(10.0, 10.0),
-        ];
-        let regions = ribbon_regions(&line, 1.0);
-        // Inside the outer wedge only: the end of neither segment's quad.
-        let probe_at = |p: Vec2| vec![p, p + Vec2::new(0.02, 0.0), p + Vec2::new(0.0, 0.02)];
-        let covered = partition(&probe_at(Vec2::new(10.3, -0.3)), &regions);
-        assert!(covered.outside.is_empty(), "outer bend left uncovered");
-        // The joint is a bevel, not a mitre: the sharp corner stays open.
-        let mitre = partition(&probe_at(Vec2::new(10.9, -0.95)), &regions);
-        assert!(mitre.inside.is_empty());
-    }
-
     /// The property #78 is about: a road ribbon cutting across a grid of
     /// terrain cells, each cell partitioned independently, must leave every
     /// shared cell edge with identical vertices on both sides - no
@@ -569,7 +515,15 @@ mod tests {
             Vec2::new(26.5, 22.0),
             Vec2::new(37.0, 21.3),
         ];
-        let regions = ribbon_regions(&line, 3.3);
+        // One overlapping quad per segment: regions may overlap, and
+        // consecutive ones share only part of a boundary.
+        let regions: Vec<Convex> = line
+            .windows(2)
+            .map(|pair| {
+                let n = (pair[1] - pair[0]).normalize().perp() * 3.3;
+                Convex::from_polygon(&[pair[0] - n, pair[1] - n, pair[1] + n, pair[0] + n])
+            })
+            .collect();
         let quad_at = |c: usize, r: usize| -> Polygon {
             // Corners are always `index * cell`, never `x0 + cell`: the two
             // differ in the last `f32` bit, and a shared edge must be
@@ -648,27 +602,5 @@ mod tests {
             assert!((sum - double_area(&tri) / 2.0).abs() < 1e-2);
             assert_eq!(on_vertical(&pieces_l, seam), on_vertical(&pieces_r, seam));
         }
-    }
-
-    #[test]
-    fn fan_preserves_winding_and_area() {
-        let hex = vec![
-            Vec2::new(2.0, 0.0),
-            Vec2::new(1.0, 1.7),
-            Vec2::new(-1.0, 1.7),
-            Vec2::new(-2.0, 0.0),
-            Vec2::new(-1.0, -1.7),
-            Vec2::new(1.0, -1.7),
-        ];
-        let tris = fan(&hex);
-        assert_eq!(tris.len(), 4);
-        let mut sum = 0.0;
-        for t in tris {
-            let piece = [hex[t[0]], hex[t[1]], hex[t[2]]];
-            assert!(double_area(&piece) > 0.0);
-            sum += double_area(&piece);
-        }
-        assert!((sum - double_area(&hex)).abs() < 1e-4);
-        assert!(fan(&hex[..2]).is_empty());
     }
 }

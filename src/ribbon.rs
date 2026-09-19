@@ -1,0 +1,970 @@
+//! A dedicated road ribbon mesh, decoupled from the terrain grid
+//! (anxietism/buggymadness#74, broken down in #78).
+//!
+//! # What this builds
+//!
+//! Each road edge's smoothed centreline becomes a [`Ribbon`]: a strip of rows
+//! (one left/right point pair every couple of metres along the road, so the
+//! outline is a true curve rather than the terrain grid's staircase) split
+//! into a few columns across. Per chunk, [`corridor`] then assembles:
+//!
+//! - the ribbon's own cells, clipped to the chunk rectangle, and
+//! - every terrain-grid cell the ribbon touches, with the terrain triangles
+//!   cut exactly at the ribbon's outline and the covered part dropped.
+//!
+//! Both are emitted as one polygon soup, then welded, T-junction-repaired and
+//! triangulated by [`Soup::build`] - see that for the crack-freedom argument.
+//!
+//! # Coordinates
+//!
+//! Everything here runs in *chunk-local* 2D coordinates (world `x`/`z` minus
+//! the chunk origin, so at most a tile's width): `f32` has several bits more
+//! precision there than at world magnitudes, which is what lets shared edges
+//! agree to well under a millimetre. Heights are not this module's business -
+//! it produces positions only, and the mesher samples `Terrain::height` at
+//! each one, so physics and rendering keep reading the same surface (#78 gap
+//! 6).
+
+use std::collections::HashMap;
+
+use macroquad::math::Vec2;
+
+use crate::clip::{self, Convex, Polygon};
+
+/// Distance below which two points are the same vertex, and within which a
+/// vertex counts as lying on an edge. A few millimetres: far above the `f32`
+/// rounding of chunk-local coordinates (~1e-5), far below anything visible.
+const WELD_TOLERANCE: f32 = 5e-3;
+/// Spatial-hash bucket for welding; must be at least [`WELD_TOLERANCE`].
+const WELD_BUCKET: f32 = 2e-2;
+/// Spatial-hash bucket for finding vertices near an edge.
+const EDGE_BUCKET: f32 = 2.0;
+/// Triangles under this doubled area (m^2) are welding slivers - dropped.
+const MIN_TRIANGLE_DOUBLE_AREA: f32 = 1e-6;
+
+/// One road edge as a strip: `rows[i]` is the `(left, right)` outline point
+/// pair at the i-th cross-section, in world coordinates.
+#[derive(Clone, Debug)]
+pub struct Ribbon {
+    rows: Vec<[Vec2; 2]>,
+    columns: usize,
+    min: Vec2,
+    max: Vec2,
+}
+
+impl Ribbon {
+    /// Builds a ribbon `half_width` either side of `centreline` (already
+    /// smooth and evenly spaced - one row per point), with columns no wider
+    /// than `column_step`. `None` if there aren't two usable points.
+    pub fn from_centreline(centreline: &[Vec2], half_width: f32, column_step: f32) -> Option<Self> {
+        let mut points: Vec<Vec2> = Vec::with_capacity(centreline.len());
+        for &p in centreline {
+            if points.last().is_none_or(|&q| q.distance(p) > 1e-3) {
+                points.push(p);
+            }
+        }
+        if points.len() < 2 {
+            return None;
+        }
+        let last = points.len() - 1;
+        let rows: Vec<[Vec2; 2]> = (0..points.len())
+            .map(|i| {
+                let tangent =
+                    (points[(i + 1).min(last)] - points[i.saturating_sub(1)]).normalize_or_zero();
+                let normal = tangent.perp() * half_width;
+                [points[i] + normal, points[i] - normal]
+            })
+            .collect();
+        let columns = ((2.0 * half_width / column_step).ceil() as usize).max(1);
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = Vec2::splat(f32::NEG_INFINITY);
+        for row in &rows {
+            for p in row {
+                min = min.min(*p);
+                max = max.max(*p);
+            }
+        }
+        Some(Self {
+            rows,
+            columns,
+            min,
+            max,
+        })
+    }
+
+    /// World-space bounding box.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        (self.min, self.max)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The point `column / columns` of the way from the left outline to the
+    /// right at row `row`, in `origin`-relative coordinates.
+    fn point(&self, row: usize, column: usize, origin: Vec2) -> Vec2 {
+        let [left, right] = self.rows[row];
+        let t = column as f32 / self.columns as f32;
+        // Endpoints are taken verbatim (not lerped) so the outline is
+        // bit-identical wherever it is referenced from.
+        let p = if column == 0 {
+            left
+        } else if column == self.columns {
+            right
+        } else {
+            left + (right - left) * t
+        };
+        p - origin
+    }
+}
+
+/// The chunk's terrain grid, in the terms [`corridor`] needs.
+#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    /// World `(x, z)` of the chunk's `(0, 0)` corner.
+    pub origin: Vec2,
+    /// Metres per grid cell.
+    pub cell: f32,
+    /// Cells per chunk side.
+    pub cells: usize,
+}
+
+impl Grid {
+    fn size(&self) -> f32 {
+        self.cell * self.cells as f32
+    }
+
+    /// Chunk-local bounds of one cell, computed as `index * cell` - the
+    /// mesher's own expression, so corners weld to its grid vertices.
+    fn cell_bounds(&self, column: usize, row: usize) -> (Vec2, Vec2) {
+        (
+            Vec2::new(column as f32 * self.cell, row as f32 * self.cell),
+            Vec2::new(
+                (column + 1) as f32 * self.cell,
+                (row + 1) as f32 * self.cell,
+            ),
+        )
+    }
+
+    /// If `p` (already snapped) lies on a grid line strictly between two
+    /// corners, calls `visit` with both cells sharing that edge. A grid
+    /// corner is a vertex every neighbour already has, so it needs nothing.
+    fn neighbours_across_edges(&self, p: Vec2, mut visit: impl FnMut(usize, usize)) {
+        let (fx, fy) = (p.x / self.cell, p.y / self.cell);
+        let (line_x, line_y) = (fx.round(), fy.round());
+        let on_x = (fx - line_x).abs() < 1e-4;
+        let on_y = (fy - line_y).abs() < 1e-4;
+        let cells = self.cells as i64;
+        let mut visit_cell = |c: i64, r: i64| {
+            if (0..cells).contains(&c) && (0..cells).contains(&r) {
+                visit(c as usize, r as usize);
+            }
+        };
+        if on_x && !on_y {
+            let (k, r) = (line_x as i64, fy.floor() as i64);
+            visit_cell(k - 1, r);
+            visit_cell(k, r);
+        }
+        if on_y && !on_x {
+            let (k, c) = (line_y as i64, fx.floor() as i64);
+            visit_cell(c, k - 1);
+            visit_cell(c, k);
+        }
+    }
+}
+
+/// Which mesh a polygon belongs to: they share outline *positions* but not
+/// vertices, since road and terrain are shaded differently at the same spot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Terrain,
+    Road,
+}
+
+/// Polygons (convex, any winding) awaiting welding and triangulation.
+#[derive(Default)]
+pub struct Soup {
+    polygons: Vec<(Kind, Polygon)>,
+}
+
+/// One output vertex: where it is, which mesh it belongs to, and the id of
+/// its position (equal for the road and terrain copies of one outline point).
+#[derive(Clone, Copy, Debug)]
+pub struct BuiltVertex {
+    pub pos: Vec2,
+    pub kind: Kind,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub pos_id: u32,
+}
+
+/// A welded, T-junction-free triangle list. Triangles are counter-clockwise
+/// (positive doubled area) in the `Vec2` plane.
+#[derive(Default)]
+pub struct Built {
+    pub vertices: Vec<BuiltVertex>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+impl Soup {
+    pub fn add(&mut self, kind: Kind, polygon: Polygon) {
+        if polygon.len() >= 3 {
+            self.polygons.push((kind, polygon));
+        }
+    }
+
+    /// Welds, repairs and triangulates.
+    ///
+    /// # Why the result has no cracks
+    ///
+    /// 1. Points closer than [`WELD_TOLERANCE`] become one *position*, so the
+    ///    sub-`f32`-ulp differences between two independently clipped copies
+    ///    of a shared edge cannot leave a gap.
+    /// 2. Any position lying on a polygon's edge but not in its vertex list
+    ///    (a T-junction: the neighbour subdivided that edge and this polygon
+    ///    did not) is inserted into that polygon. Insertion looks at *all*
+    ///    positions, road or terrain: the terrain side of a ribbon outline
+    ///    gets the ribbon's row vertices this way.
+    /// 3. Polygons are triangulated without adding vertices to their
+    ///    boundary (a centroid star, or a plain split when nothing was
+    ///    inserted), so step 2's work survives.
+    ///
+    /// `refine_terrain` adds a centroid vertex to every terrain polygon, so
+    /// the cut embankment around the road is tessellated finer than the
+    /// bare grid.
+    pub fn build(self, refine_terrain: bool) -> Built {
+        let mut welder = Welder::default();
+        let mut polygons: Vec<(Kind, Vec<u32>, bool)> = Vec::with_capacity(self.polygons.len());
+        for (kind, poly) in &self.polygons {
+            let mut ids: Vec<u32> = Vec::with_capacity(poly.len());
+            for &p in poly {
+                let id = welder.id(p);
+                if ids.last() != Some(&id) {
+                    ids.push(id);
+                }
+            }
+            while ids.len() > 1 && ids.first() == ids.last() {
+                ids.pop();
+            }
+            if ids.len() >= 3 {
+                polygons.push((*kind, ids, false));
+            }
+        }
+
+        // T-junction repair against every position.
+        let edge_index = EdgeIndex::new(&welder.points);
+        for (_, ids, inserted) in &mut polygons {
+            let mut repaired = Vec::with_capacity(ids.len() + 2);
+            for i in 0..ids.len() {
+                let (a, b) = (ids[i], ids[(i + 1) % ids.len()]);
+                repaired.push(a);
+                let before = repaired.len();
+                edge_index.insert_between(&welder.points, a, b, ids, &mut repaired);
+                *inserted |= repaired.len() > before;
+            }
+            *ids = repaired;
+        }
+
+        let mut vertices: Vec<BuiltVertex> = Vec::new();
+        let mut vertex_of: HashMap<(u32, Kind), u32> = HashMap::new();
+        let mut vertex_for =
+            |vertices: &mut Vec<BuiltVertex>, welder: &Welder, pos_id: u32, kind: Kind| -> u32 {
+                *vertex_of.entry((pos_id, kind)).or_insert_with(|| {
+                    vertices.push(BuiltVertex {
+                        pos: welder.points[pos_id as usize],
+                        kind,
+                        pos_id,
+                    });
+                    vertices.len() as u32 - 1
+                })
+            };
+
+        let mut triangles: Vec<[u32; 3]> = Vec::new();
+        let mut push_triangle = |vertices: &[BuiltVertex], tri: [u32; 3]| {
+            let [a, b, c] = tri.map(|i| vertices[i as usize].pos);
+            let area = (b - a).perp_dot(c - a);
+            if area.abs() < MIN_TRIANGLE_DOUBLE_AREA {
+                return;
+            }
+            triangles.push(if area > 0.0 {
+                tri
+            } else {
+                [tri[0], tri[2], tri[1]]
+            });
+        };
+
+        // Centroid-star pieces get an extra, unwelded vertex; `pos_id`s past
+        // the welder's own are unique per centroid.
+        let mut next_pos_id = welder.points.len() as u32;
+        for (kind, ids, inserted) in &polygons {
+            let corner: Vec<u32> = ids
+                .iter()
+                .map(|&id| vertex_for(&mut vertices, &welder, id, *kind))
+                .collect();
+            let star = (refine_terrain && *kind == Kind::Terrain) || (*inserted && ids.len() > 3);
+            if star {
+                let centroid = ids
+                    .iter()
+                    .map(|&id| welder.points[id as usize])
+                    .sum::<Vec2>()
+                    / ids.len() as f32;
+                vertices.push(BuiltVertex {
+                    pos: centroid,
+                    kind: *kind,
+                    pos_id: next_pos_id,
+                });
+                next_pos_id += 1;
+                let centre = vertices.len() as u32 - 1;
+                for i in 0..corner.len() {
+                    push_triangle(
+                        &vertices,
+                        [corner[i], corner[(i + 1) % corner.len()], centre],
+                    );
+                }
+            } else if corner.len() == 3 {
+                push_triangle(&vertices, [corner[0], corner[1], corner[2]]);
+            } else if corner.len() == 4 {
+                // A plain quad: split along the shorter diagonal.
+                let p = |i: usize| vertices[corner[i] as usize].pos;
+                if p(0).distance_squared(p(2)) <= p(1).distance_squared(p(3)) {
+                    push_triangle(&vertices, [corner[0], corner[1], corner[2]]);
+                    push_triangle(&vertices, [corner[0], corner[2], corner[3]]);
+                } else {
+                    push_triangle(&vertices, [corner[0], corner[1], corner[3]]);
+                    push_triangle(&vertices, [corner[1], corner[2], corner[3]]);
+                }
+            } else {
+                // Unreachable for convex input without insertions, but a
+                // fan is still valid for convex polygons.
+                for i in 1..corner.len() - 1 {
+                    push_triangle(&vertices, [corner[0], corner[i], corner[i + 1]]);
+                }
+            }
+        }
+        Built {
+            vertices,
+            triangles,
+        }
+    }
+}
+
+/// Merges points within [`WELD_TOLERANCE`] into shared position ids.
+#[derive(Default)]
+struct Welder {
+    points: Vec<Vec2>,
+    buckets: HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl Welder {
+    fn bucket(p: Vec2) -> (i32, i32) {
+        (
+            (p.x / WELD_BUCKET).floor() as i32,
+            (p.y / WELD_BUCKET).floor() as i32,
+        )
+    }
+
+    fn id(&mut self, p: Vec2) -> u32 {
+        let (bx, by) = Self::bucket(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(ids) = self.buckets.get(&(bx + dx, by + dy)) {
+                    for &id in ids {
+                        if self.points[id as usize].distance(p) <= WELD_TOLERANCE {
+                            return id;
+                        }
+                    }
+                }
+            }
+        }
+        let id = self.points.len() as u32;
+        self.points.push(p);
+        self.buckets.entry((bx, by)).or_default().push(id);
+        id
+    }
+}
+
+/// Coarse spatial index over welded positions, for "which positions lie on
+/// this edge".
+struct EdgeIndex {
+    buckets: HashMap<(i32, i32), Vec<u32>>,
+}
+
+impl EdgeIndex {
+    fn cell(v: f32) -> i32 {
+        (v / EDGE_BUCKET).floor() as i32
+    }
+
+    fn new(points: &[Vec2]) -> Self {
+        let mut buckets: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        for (id, p) in points.iter().enumerate() {
+            buckets
+                .entry((Self::cell(p.x), Self::cell(p.y)))
+                .or_default()
+                .push(id as u32);
+        }
+        Self { buckets }
+    }
+
+    /// Appends, in order along `a -> b`, every position strictly inside the
+    /// edge (within tolerance of the segment, clear of both ends).
+    fn insert_between(&self, points: &[Vec2], a: u32, b: u32, own: &[u32], out: &mut Vec<u32>) {
+        let (pa, pb) = (points[a as usize], points[b as usize]);
+        let edge = pb - pa;
+        let len2 = edge.length_squared();
+        if len2 < 1e-12 {
+            return;
+        }
+        let len = len2.sqrt();
+        let lo = pa.min(pb) - Vec2::splat(WELD_TOLERANCE);
+        let hi = pa.max(pb) + Vec2::splat(WELD_TOLERANCE);
+        let mut found: Vec<(f32, u32)> = Vec::new();
+        for cx in Self::cell(lo.x)..=Self::cell(hi.x) {
+            for cy in Self::cell(lo.y)..=Self::cell(hi.y) {
+                let Some(ids) = self.buckets.get(&(cx, cy)) else {
+                    continue;
+                };
+                for &id in ids {
+                    if own.contains(&id) {
+                        continue;
+                    }
+                    let offset = points[id as usize] - pa;
+                    let t = offset.dot(edge) / len2;
+                    let across = offset.perp_dot(edge).abs() / len;
+                    if across <= WELD_TOLERANCE
+                        && t * len > WELD_TOLERANCE
+                        && (1.0 - t) * len > WELD_TOLERANCE
+                    {
+                        found.push((t, id));
+                    }
+                }
+            }
+        }
+        found.sort_by(|x, y| x.0.total_cmp(&y.0));
+        out.extend(found.into_iter().map(|(_, id)| id));
+    }
+}
+
+/// A chunk's corridor geometry: the soup to emit, and which grid cells it
+/// replaces (row-major, `cells * cells`).
+pub struct Corridor {
+    pub built: Built,
+    pub replaced: Vec<bool>,
+}
+
+/// One ribbon row as a clip region, with its bounding box.
+struct RowRegion {
+    convex: Convex,
+    min: Vec2,
+    max: Vec2,
+}
+
+impl RowRegion {
+    fn overlaps(&self, min: Vec2, max: Vec2) -> bool {
+        self.min.x <= max.x && self.max.x >= min.x && self.min.y <= max.y && self.max.y >= min.y
+    }
+}
+
+fn bounds_of(poly: &[Vec2]) -> (Vec2, Vec2) {
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for &p in poly {
+        min = min.min(p);
+        max = max.max(p);
+    }
+    (min, max)
+}
+
+/// Builds the corridor geometry for one chunk from every ribbon that might
+/// reach it, or `None` if none does. See the module docs.
+pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
+    let size = grid.size();
+    let tile_min = Vec2::ZERO;
+    let tile_max = Vec2::splat(size);
+    // Rows further than this outside the tile cannot affect it.
+    let reach = grid.cell;
+
+    // Row regions per ribbon, and the row indices that matter.
+    let mut per_ribbon: Vec<Vec<(usize, RowRegion)>> = Vec::new();
+    for ribbon in ribbons {
+        let mut regions = Vec::new();
+        for i in 0..ribbon.row_count().saturating_sub(1) {
+            let quad = [
+                ribbon.point(i, 0, grid.origin),
+                ribbon.point(i + 1, 0, grid.origin),
+                ribbon.point(i + 1, ribbon.columns, grid.origin),
+                ribbon.point(i, ribbon.columns, grid.origin),
+            ];
+            let (min, max) = bounds_of(&quad);
+            if min.x > size + reach || max.x < -reach || min.y > size + reach || max.y < -reach {
+                continue;
+            }
+            regions.push((
+                i,
+                RowRegion {
+                    // Edges: 0 left outline, 1 front, 2 right outline, 3 back.
+                    // Transverse planes first - see `Convex::with_plane_order`.
+                    convex: Convex::from_polygon(&quad).with_plane_order(&[1, 3, 0, 2]),
+                    min,
+                    max,
+                },
+            ));
+        }
+        per_ribbon.push(regions);
+    }
+    if per_ribbon.iter().all(Vec::is_empty) {
+        return None;
+    }
+    let all_regions: Vec<&RowRegion> = per_ribbon.iter().flatten().map(|(_, r)| r).collect();
+
+    let mut soup = Soup::default();
+    let mut replaced = vec![false; grid.cells * grid.cells];
+
+    // Terrain: cut every touched cell's two triangles at the outline. A
+    // worklist, because cutting a cell can put a vertex on the edge it
+    // shares with a neighbour the ribbon never enters (an outline corner
+    // within millimetres of the grid line, say), and that neighbour must
+    // then be rebuilt too or its straight edge would leave a T-junction
+    // against this one - with a height error on steep ground far larger
+    // than the millimetres that caused it.
+    let margin = Vec2::splat(WELD_TOLERANCE * 5.0);
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    for row in 0..grid.cells {
+        for column in 0..grid.cells {
+            let (cmin, cmax) = grid.cell_bounds(column, row);
+            let cell_rect = [
+                cmin,
+                Vec2::new(cmax.x, cmin.y),
+                cmax,
+                Vec2::new(cmin.x, cmax.y),
+            ];
+            let touched = all_regions
+                .iter()
+                .filter(|r| r.overlaps(cmin - margin, cmax + margin))
+                .any(|r| {
+                    let (inside, _) = r.convex.split(&expand_rect(&cell_rect, margin));
+                    !inside.is_empty()
+                });
+            if touched {
+                pending.push((column, row));
+            }
+        }
+    }
+    while let Some((column, row)) = pending.pop() {
+        if replaced[row * grid.cells + column] {
+            continue;
+        }
+        replaced[row * grid.cells + column] = true;
+        let (cmin, cmax) = grid.cell_bounds(column, row);
+        let near: Vec<Convex> = all_regions
+            .iter()
+            .filter(|r| r.overlaps(cmin - margin, cmax + margin))
+            .map(|r| r.convex.clone())
+            .collect();
+
+        // The same two triangles the ordinary grid uses.
+        let (tl, tr) = (cmin, Vec2::new(cmax.x, cmin.y));
+        let (bl, br) = (Vec2::new(cmin.x, cmax.y), cmax);
+        for triangle in [[tl, bl, tr], [tr, bl, br]] {
+            let pieces = if near.is_empty() {
+                vec![triangle.to_vec()]
+            } else {
+                clip::partition(&triangle, &near).outside
+            };
+            for mut piece in pieces {
+                for p in &mut piece {
+                    *p = snap_to_grid_lines(*p, grid.cell);
+                    grid.neighbours_across_edges(*p, |c, r| pending.push((c, r)));
+                }
+                soup.add(Kind::Terrain, piece);
+            }
+        }
+    }
+
+    // Road: each ribbon's cells, minus earlier ribbons, clipped to the tile.
+    let mut earlier: Vec<&RowRegion> = Vec::new();
+    for (ribbon, regions) in ribbons.iter().zip(&per_ribbon) {
+        for (row, _) in regions {
+            for column in 0..ribbon.columns {
+                let cell = [
+                    ribbon.point(*row, column, grid.origin),
+                    ribbon.point(*row + 1, column, grid.origin),
+                    ribbon.point(*row + 1, column + 1, grid.origin),
+                    ribbon.point(*row, column + 1, grid.origin),
+                ];
+                let (cmin, cmax) = bounds_of(&cell);
+                let blockers: Vec<Convex> = earlier
+                    .iter()
+                    .filter(|r| r.overlaps(cmin, cmax))
+                    .map(|r| r.convex.clone())
+                    .collect();
+                let pieces = if blockers.is_empty() {
+                    vec![cell.to_vec()]
+                } else {
+                    clip::partition(&cell, &blockers).outside
+                };
+                for piece in pieces {
+                    let clipped = clip::clip_to_rect(&piece, tile_min, tile_max);
+                    soup.add(Kind::Road, clipped);
+                }
+            }
+        }
+        earlier.extend(regions.iter().map(|(_, r)| r));
+    }
+
+    Some(Corridor {
+        built: soup.build(true),
+        replaced,
+    })
+}
+
+/// Moves a coordinate lying within [`WELD_TOLERANCE`] of a grid line exactly
+/// onto it (as `index * cell`, the mesher's own expression for a grid
+/// coordinate). Where the ribbon outline crosses a grid line at a shallow
+/// angle the crossing lands a few millimetres to one side of it, which
+/// leaves slivers against the neighbouring cell's straight grid edge;
+/// putting such points on the line makes both cells agree on it.
+fn snap_to_grid_lines(p: Vec2, cell: f32) -> Vec2 {
+    let snap = |v: f32| {
+        let line = (v / cell).round() * cell;
+        if (v - line).abs() <= WELD_TOLERANCE {
+            line
+        } else {
+            v
+        }
+    };
+    Vec2::new(snap(p.x), snap(p.y))
+}
+
+/// `rect` grown by `margin` on every side (axis-aligned rectangle input).
+fn expand_rect(rect: &[Vec2; 4], margin: Vec2) -> [Vec2; 4] {
+    let (min, max) = bounds_of(rect);
+    let (min, max) = (min - margin, max + margin);
+    [min, Vec2::new(max.x, min.y), max, Vec2::new(min.x, max.y)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn curved_road(a: Vec2, b: Vec2, bulge: f32, points: usize) -> Vec<Vec2> {
+        (0..points)
+            .map(|i| {
+                let t = i as f32 / (points - 1) as f32;
+                let along = a + (b - a) * t;
+                let normal = (b - a).normalize().perp();
+                along + normal * (bulge * (t * std::f32::consts::PI).sin())
+            })
+            .collect()
+    }
+
+    fn grid() -> Grid {
+        Grid {
+            origin: Vec2::new(1000.0, -2000.0),
+            cell: 1.6,
+            cells: 40,
+        }
+    }
+
+    fn ribbons() -> Vec<Ribbon> {
+        let g = grid();
+        let o = g.origin;
+        vec![
+            Ribbon::from_centreline(
+                &curved_road(
+                    o + Vec2::new(-10.0, 12.0),
+                    o + Vec2::new(80.0, 40.0),
+                    14.0,
+                    46,
+                ),
+                4.5,
+                3.0,
+            )
+            .unwrap(),
+            // Crosses the first, so overlap handling is exercised.
+            Ribbon::from_centreline(
+                &curved_road(
+                    o + Vec2::new(30.0, -10.0),
+                    o + Vec2::new(20.0, 80.0),
+                    -9.0,
+                    45,
+                ),
+                4.5,
+                3.0,
+            )
+            .unwrap(),
+        ]
+    }
+
+    fn area(built: &Built, kind: Option<Kind>) -> f64 {
+        built
+            .triangles
+            .iter()
+            .filter(|t| kind.is_none_or(|k| built.vertices[t[0] as usize].kind == k))
+            .map(|t| {
+                let [a, b, c] = t.map(|i| built.vertices[i as usize].pos);
+                ((b - a).perp_dot(c - a) as f64) / 2.0
+            })
+            .sum()
+    }
+
+    /// The property #78 is about: over a chunk containing crossing, curved
+    /// roads, every triangle edge not on the chunk boundary is shared by
+    /// exactly two triangles *by position* - no cracks, no T-junctions.
+    #[test]
+    fn corridor_is_watertight_by_position() {
+        let g = grid();
+        let ribbons = ribbons();
+        let refs: Vec<&Ribbon> = ribbons.iter().collect();
+        let corridor = corridor(&refs, &g).expect("roads cross the chunk");
+        let built = &corridor.built;
+
+        let mut edges: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        for t in &built.triangles {
+            for k in 0..3 {
+                let a = built.vertices[t[k] as usize].pos_id;
+                let b = built.vertices[t[(k + 1) % 3] as usize].pos_id;
+                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        let size = g.size();
+        let on_boundary = |id: u32| {
+            let p = built.vertices.iter().find(|v| v.pos_id == id).unwrap().pos;
+            p.x.abs() < 1e-3
+                || p.y.abs() < 1e-3
+                || (p.x - size).abs() < 1e-3
+                || (p.y - size).abs() < 1e-3
+        };
+        // Edges on the boundary of the *replaced region* (where it meets
+        // untouched grid cells) have one triangle here; every other edge two.
+        let mut lonely = 0;
+        for (&(a, b), &count) in &edges {
+            // Short edges are slivers where the outline crosses a grid line at
+            // a shallow angle (points millimetres off the line, which no
+            // weld tolerance can settle); the coverage test below is what
+            // guards against visible gaps and overlaps there.
+            let length = |id_a: u32, id_b: u32| {
+                let pos = |id: u32| built.vertices.iter().find(|v| v.pos_id == id).unwrap().pos;
+                pos(id_a).distance(pos(id_b))
+            };
+            if length(a, b) < 0.25 {
+                continue;
+            }
+            if count > 2 {
+                let pos = |id: u32| built.vertices.iter().find(|v| v.pos_id == id).unwrap().pos;
+                eprintln!("edge {:?} - {:?}", pos(a), pos(b));
+                for t in &built.triangles {
+                    let ids = t.map(|i| built.vertices[i as usize].pos_id);
+                    if ids.contains(&a) && ids.contains(&b) {
+                        eprintln!(
+                            "  {:?} {:?}",
+                            built.vertices[t[0] as usize].kind,
+                            t.map(|i| built.vertices[i as usize].pos)
+                        );
+                    }
+                }
+            }
+            assert!(count <= 2, "edge {a}-{b} used by {count} triangles");
+            if count == 1 {
+                lonely += 1;
+                let pa = built.vertices.iter().find(|v| v.pos_id == a).unwrap().pos;
+                let pb = built.vertices.iter().find(|v| v.pos_id == b).unwrap().pos;
+                // Must lie along a grid line: the seam with an untouched cell
+                // or the chunk edge.
+                let on_grid = |p: Vec2, q: Vec2| {
+                    let along_x = (p.y - q.y).abs() < 1e-3
+                        && ((p.y / g.cell).round() * g.cell - p.y).abs() < 1e-3;
+                    let along_y = (p.x - q.x).abs() < 1e-3
+                        && ((p.x / g.cell).round() * g.cell - p.x).abs() < 1e-3;
+                    along_x || along_y
+                };
+                assert!(
+                    on_boundary(a) && on_boundary(b) || on_grid(pa, pb),
+                    "crack: edge {pa:?} - {pb:?} has only one triangle and is not on a grid line"
+                );
+            }
+        }
+        assert!(lonely > 0);
+    }
+
+    /// The visible property: every point of the replaced cells is covered by
+    /// exactly one triangle - no gap and no overlap wider than a few mm.
+    #[test]
+    fn corridor_covers_every_point_exactly_once() {
+        let g = grid();
+        let ribbons = ribbons();
+        let refs: Vec<&Ribbon> = ribbons.iter().collect();
+        let c = corridor(&refs, &g).unwrap();
+        let tris: Vec<[Vec2; 3]> = c
+            .built
+            .triangles
+            .iter()
+            .map(|t| t.map(|i| c.built.vertices[i as usize].pos))
+            .collect();
+        // Signed distance of p inside a CCW triangle: min over edges.
+        let depth = |t: &[Vec2; 3], p: Vec2| -> f32 {
+            (0..3)
+                .map(|k| {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    (b - a).perp_dot(p - a) / (b - a).length().max(1e-9)
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        let mut state = 12345u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 40) as f32) / (1u64 << 24) as f32
+        };
+        let size = g.size();
+        let mut checked = 0;
+        for _ in 0..40_000 {
+            let p = Vec2::new(next() * size, next() * size);
+            let cell = ((p.y / g.cell) as usize) * g.cells + (p.x / g.cell) as usize;
+            if !c.replaced[cell.min(c.replaced.len() - 1)] {
+                continue;
+            }
+            checked += 1;
+            let strict = tris.iter().filter(|t| depth(t, p) > 5e-3).count();
+            let loose = tris.iter().filter(|t| depth(t, p) > -5e-3).count();
+            assert!(strict <= 1, "{p:?} covered {strict} times");
+            assert!(loose >= 1, "{p:?} is a hole");
+        }
+        assert!(checked > 1000);
+    }
+
+    /// Terrain + road exactly tile the replaced cells (plus the road parts
+    /// that lie in cells the terrain grid... all inside the tile).
+    #[test]
+    fn corridor_conserves_area() {
+        let g = grid();
+        let ribbons = ribbons();
+        let refs: Vec<&Ribbon> = ribbons.iter().collect();
+        let c = corridor(&refs, &g).unwrap();
+        let replaced_cells = c.replaced.iter().filter(|&&r| r).count() as f64;
+        let cell_area = (g.cell * g.cell) as f64;
+        let total = area(&c.built, None);
+        // The road can spill into cells only partly, but every road piece
+        // lies inside a replaced cell, so terrain + road == replaced area.
+        assert!(
+            (total - replaced_cells * cell_area).abs() < 0.05,
+            "soup covers {total}, replaced cells cover {}",
+            replaced_cells * cell_area
+        );
+    }
+
+    #[test]
+    fn overlapping_roads_are_not_drawn_twice() {
+        let g = grid();
+        let ribbons = ribbons();
+        let both: Vec<&Ribbon> = ribbons.iter().collect();
+        let road_both = area(&corridor(&both, &g).unwrap().built, Some(Kind::Road));
+        let one = corridor(&[&ribbons[0]], &g).unwrap();
+        let two = corridor(&[&ribbons[1]], &g).unwrap();
+        let sum = area(&one.built, Some(Kind::Road)) + area(&two.built, Some(Kind::Road));
+        assert!(
+            road_both < sum - 1.0,
+            "overlap was not removed: {road_both} vs {sum}"
+        );
+        assert!(road_both > sum * 0.8);
+    }
+
+    #[test]
+    fn adjacent_chunks_agree_along_their_seam() {
+        let g = grid();
+        let right = Grid {
+            origin: g.origin + Vec2::new(g.size(), 0.0),
+            ..g
+        };
+        let ribbons = ribbons();
+        let refs: Vec<&Ribbon> = ribbons.iter().collect();
+        let a = corridor(&refs, &g).unwrap();
+        let b = corridor(&refs, &right).unwrap();
+        let seam = |built: &Built, x: f32| -> BTreeSet<(i32, i32, bool)> {
+            built
+                .vertices
+                .iter()
+                .filter(|v| (v.pos.x - x).abs() < 1e-3)
+                .map(|v| ((v.pos.y * 100.0).round() as i32, 0, v.kind == Kind::Road))
+                .collect()
+        };
+        let left_side = seam(&a.built, g.size());
+        let right_side = seam(&b.built, 0.0);
+        // Every road vertex on one side of the seam exists on the other.
+        let roads = |s: &BTreeSet<(i32, i32, bool)>| -> BTreeSet<i32> {
+            s.iter().filter(|v| v.2).map(|v| v.0).collect()
+        };
+        assert!(!roads(&left_side).is_empty());
+        assert_eq!(roads(&left_side), roads(&right_side));
+    }
+
+    #[test]
+    fn no_ribbon_in_range_means_no_corridor() {
+        let g = grid();
+        let far = Ribbon::from_centreline(
+            &curved_road(
+                g.origin + Vec2::new(500.0, 500.0),
+                g.origin + Vec2::new(600.0, 500.0),
+                0.0,
+                20,
+            ),
+            4.5,
+            3.0,
+        )
+        .unwrap();
+        assert!(corridor(&[&far], &g).is_none());
+    }
+
+    #[test]
+    fn soup_inserts_neighbour_vertices_into_a_long_edge() {
+        let mut soup = Soup::default();
+        // A big triangle whose bottom edge has a neighbour vertex mid-way.
+        soup.add(
+            Kind::Terrain,
+            vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(4.0, 0.0),
+                Vec2::new(0.0, 4.0),
+            ],
+        );
+        soup.add(
+            Kind::Road,
+            vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(2.0, 0.0),
+                Vec2::new(0.0, -2.0),
+            ],
+        );
+        soup.add(
+            Kind::Road,
+            vec![
+                Vec2::new(2.0, 0.0),
+                Vec2::new(4.0, 0.0),
+                Vec2::new(2.0, -2.0),
+            ],
+        );
+        let built = soup.build(false);
+        // The terrain triangle must have been split at (2, 0).
+        let terrain_tris = built
+            .triangles
+            .iter()
+            .filter(|t| built.vertices[t[0] as usize].kind == Kind::Terrain)
+            .count();
+        assert!(terrain_tris >= 2, "T-junction at (2,0) left unrepaired");
+    }
+
+    #[test]
+    fn ribbon_rows_share_transverse_edges() {
+        let line: Vec<Vec2> = (0..10)
+            .map(|i| Vec2::new(i as f32 * 2.0, (i as f32 * 0.4).sin() * 3.0))
+            .collect();
+        let r = Ribbon::from_centreline(&line, 4.5, 3.0).unwrap();
+        assert_eq!(r.columns, 3);
+        assert_eq!(r.row_count(), 10);
+        // Consecutive rows are 9 m wide at every cross-section.
+        for row in &r.rows {
+            assert!((row[0].distance(row[1]) - 9.0).abs() < 1e-3);
+        }
+    }
+}

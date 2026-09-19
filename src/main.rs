@@ -26,6 +26,7 @@ mod noise;
 mod pregen;
 mod records;
 mod render;
+mod ribbon;
 mod shaders;
 mod terrain;
 mod tuning;
@@ -1206,6 +1207,10 @@ struct Options {
     /// Fly to each biome archetype's most representative point and save a
     /// screenshot of each, then exit.
     biome_tour: bool,
+    /// Fly to a handful of representative road spots (a tight curve, the
+    /// steepest grade, the road nearest the origin) and save an oblique and
+    /// a driver-height screenshot of each, then exit.
+    road_tour: bool,
     /// Print the routed road network's site and edge stats for both cost
     /// profiles and exit, instead of opening a window.
     road_stats: bool,
@@ -1230,6 +1235,7 @@ fn parse_args() -> Options {
         geom_stats: false,
         render_bench: false,
         biome_tour: false,
+        road_tour: false,
         road_stats: false,
         settlement_stats: false,
         spawn_at: None,
@@ -1247,6 +1253,7 @@ fn parse_args() -> Options {
             "--geom-stats" => options.geom_stats = true,
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
+            "--road-tour" => options.road_tour = true,
             "--road-stats" => options.road_stats = true,
             "--settlement-stats" => options.settlement_stats = true,
             "--spawn-at" => {
@@ -1942,6 +1949,89 @@ async fn biome_tour(seed: u64) {
     }
 }
 
+/// Road spots worth looking at, each as an oblique "from above" view and a
+/// low "from the driver's seat" view along the road: the tightest bend, the
+/// steepest grade, and the stretch nearest the origin. Picked from
+/// `Terrain::road_centrelines`, so they follow whatever the stamper produced.
+fn road_tour_waypoints(terrain: &Terrain) -> Vec<Waypoint> {
+    let mut tightest: Option<(f32, Vec2, Vec2)> = None;
+    let mut steepest: Option<(f32, Vec2, Vec2)> = None;
+    let mut nearest: Option<(f32, Vec2, Vec2)> = None;
+    for line in terrain.road_centrelines() {
+        for window in line.windows(3) {
+            let (a, b, c) = (window[0], window[1], window[2]);
+            let (d0, d1) = ((b - a).normalize_or_zero(), (c - b).normalize_or_zero());
+            if d0 == Vec2::ZERO || d1 == Vec2::ZERO {
+                continue;
+            }
+            let turn = d0.dot(d1).clamp(-1.0, 1.0).acos();
+            if tightest.is_none_or(|(best, _, _)| turn > best) {
+                tightest = Some((turn, b, d0));
+            }
+            let grade = (terrain.height(c.x, c.y) - terrain.height(a.x, a.y)).abs()
+                / (c - a).length().max(1e-3);
+            if steepest.is_none_or(|(best, _, _)| grade > best) {
+                steepest = Some((grade, b, d0));
+            }
+            let dist = b.length();
+            if nearest.is_none_or(|(best, _, _)| dist < best) {
+                nearest = Some((dist, b, d0));
+            }
+        }
+    }
+
+    let mut waypoints = Vec::new();
+    for (name, spot) in [("bend", tightest), ("grade", steepest), ("near", nearest)] {
+        let Some((_, pos, dir)) = spot else { continue };
+        let ground = |p: Vec2| terrain.height(p.x, p.y);
+        // High and oblique: behind and above, looking down the road.
+        let high = pos - dir * 40.0;
+        waypoints.push(Waypoint {
+            label: format!("road_{name}_high"),
+            eye: Vec3::new(high.x, ground(high) + 30.0, high.y),
+            look_at: Vec3::new(pos.x, ground(pos), pos.y),
+        });
+        // Low: a driver's-eye view along the road.
+        let low = pos - dir * 12.0;
+        let ahead = pos + dir * 30.0;
+        waypoints.push(Waypoint {
+            label: format!("road_{name}_low"),
+            eye: Vec3::new(low.x, ground(low) + 2.5, low.y),
+            look_at: Vec3::new(ahead.x, ground(ahead) + 0.5, ahead.y),
+        });
+    }
+    waypoints
+}
+
+/// Saves the [`road_tour_waypoints`] screenshots, then exits - the road
+/// counterpart to [`biome_tour`], for looking at corridor geometry by eye.
+async fn road_tour(seed: u64) {
+    gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
+    let font = load_display_font().await;
+    let mut game = Game::new(seed, font);
+    game.start_race(seed);
+    game.noclip = true;
+
+    let waypoints = road_tour_waypoints(&game.terrain);
+    println!("road-tour: seed {seed}, {} waypoints", waypoints.len());
+
+    const SETTLE_FRAMES: usize = 30;
+    for waypoint in &waypoints {
+        game.free_cam.position = waypoint.eye;
+        game.free_cam.look_towards(waypoint.look_at);
+        game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
+        for frame in 0..SETTLE_FRAMES {
+            let dt = get_frame_time().min(MAX_FRAME_TIME);
+            game.update(dt);
+            game.draw();
+            if frame == SETTLE_FRAMES - 1 {
+                save_screenshot(&waypoint.label, waypoint.eye, game.free_cam.forward());
+            }
+            next_frame().await;
+        }
+    }
+}
+
 /// Flies a scripted camera path over the course at a fixed seed, timing
 /// steady-state frame time at each stop and saving a screenshot, then exits.
 ///
@@ -2098,6 +2188,11 @@ async fn main() {
 
     if options.biome_tour {
         biome_tour(seed).await;
+        return;
+    }
+
+    if options.road_tour {
+        road_tour(seed).await;
         return;
     }
 

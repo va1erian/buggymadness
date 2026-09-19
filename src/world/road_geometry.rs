@@ -293,7 +293,7 @@ fn catmull_rom_point(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t: f32) -> Vec2 {
 ///
 /// Returns `points` unchanged if there are fewer than two of them - nothing
 /// to fit a curve through.
-fn fit_and_resample(points: &[Vec2], step: f32) -> Vec<Vec2> {
+pub(crate) fn fit_and_resample(points: &[Vec2], step: f32) -> Vec<Vec2> {
     if points.len() < 2 {
         return points.to_vec();
     }

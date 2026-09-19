@@ -37,6 +37,7 @@ use macroquad::math::{Vec2, Vec3};
 
 use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_DEEP_DEPTH, WATER_LEVEL};
 use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
+use crate::ribbon::Ribbon;
 use crate::world::{biomes, edge_fade, WorldField};
 
 /// Central difference step used for analytic-ish normals, in metres.
@@ -184,7 +185,19 @@ pub struct Terrain {
     /// network or risking a second, differently-relaxed curve disagreeing
     /// with what was actually stamped.
     road_centrelines: Vec<Vec<Vec2>>,
+    /// One drivable-surface ribbon per road edge, built from the same
+    /// centrelines - what the chunk mesher draws the road with, cutting the
+    /// terrain grid around it (see [`crate::ribbon`]). Geometry only: the
+    /// height at every ribbon vertex is still [`Terrain::height`], so
+    /// physics and rendering read one surface.
+    road_ribbons: Vec<Ribbon>,
 }
+
+/// Metres between a road ribbon's cross-sections. Fine enough that a road at
+/// its tightest permitted bend still reads as a curve, not a polygon.
+const RIBBON_ROW_STEP: f32 = 2.0;
+/// Widest a ribbon column may be, in metres.
+const RIBBON_COLUMN_STEP: f32 = 3.0;
 
 impl Terrain {
     /// Derives a terrain flavour from the seed, so different seeds give visibly
@@ -203,6 +216,7 @@ impl Terrain {
             params: AnalyticParams::derive(seed),
             field,
             road_centrelines: Vec::new(),
+            road_ribbons: Vec::new(),
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -224,6 +238,17 @@ impl Terrain {
                 &crate::world::roads::GRADED,
             );
         *terrain.field.overlay_mut() = road_overlay;
+        terrain.road_ribbons = road_centrelines
+            .iter()
+            .filter_map(|line| {
+                let smooth = crate::world::road_geometry::fit_and_resample(line, RIBBON_ROW_STEP);
+                Ribbon::from_centreline(
+                    &smooth,
+                    crate::world::roads::GRADED.half_width,
+                    RIBBON_COLUMN_STEP,
+                )
+            })
+            .collect();
         terrain.road_centrelines = road_centrelines;
 
         // Settlements (#34) and their pad levelling (#36) run as a fourth
@@ -288,6 +313,19 @@ impl Terrain {
     /// nothing has to unwrap it before checking whether a network exists).
     pub fn road_centrelines(&self) -> &[Vec<Vec2>] {
         &self.road_centrelines
+    }
+
+    /// The road ribbons whose bounding box overlaps the world-space
+    /// rectangle `min..=max`, in a fixed order (earlier ribbons win where
+    /// two overlap - see [`crate::ribbon::corridor`]).
+    pub fn road_ribbons_in(&self, min: Vec2, max: Vec2) -> Vec<&Ribbon> {
+        self.road_ribbons
+            .iter()
+            .filter(|ribbon| {
+                let (lo, hi) = ribbon.bounds();
+                lo.x <= max.x && hi.x >= min.x && lo.y <= max.y && hi.y >= min.y
+            })
+            .collect()
     }
 
     /// The baked residual field, for a generation pass to write into. Meant
