@@ -62,6 +62,8 @@
 //! rarely doubles back on itself at this site density) but worth knowing if
 //! a future seed's road ever visibly "cuts off" another one crossing it.
 
+use std::collections::BTreeMap;
+
 use macroquad::math::{Vec2, Vec3};
 
 use super::roads::{RoadEdge, RoadNetwork, RoadProfile};
@@ -117,32 +119,6 @@ fn embankment_margin_for(cutfill: f32) -> f32 {
 /// station counts as running level with the ground rather than cutting into
 /// it or filling over it.
 const CUT_FILL_THRESHOLD: f32 = 0.4;
-
-/// How far apart two candidate join distances have to be, in metres,
-/// before [`stamp_segment`]'s own defer logic treats one as genuinely
-/// better rather than a tie - see that function's own doc comment for why
-/// a bare `<`/`<=` split is not reliable at the coordinate magnitudes a
-/// real seed reaches. Comfortably past ordinary `f32` rounding at those
-/// magnitudes, nowhere close to a real geometric difference between two
-/// actually-distinct candidate segments.
-const TIE_MARGIN: f32 = 0.05;
-
-/// Distance from `pos` to the straight segment `from`-`to`, `along`
-/// clamped to `[0, len]` - the ordinary point-segment distance, `pos`
-/// itself if the segment is degenerate. Used to compare a candidate
-/// neighbour segment's own best claim on a cell against this segment's own
-/// radial cap distance - see [`stamp_segment`]'s own doc comment for why a
-/// cell past a segment's own end needs that comparison rather than a bare
-/// "is it covered at all" check.
-fn clamped_distance(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
-    let seg = to - from;
-    let len = seg.length();
-    if len < 1e-6 {
-        return pos.distance(from);
-    }
-    let along = ((pos - from).dot(seg / len)).clamp(0.0, len);
-    pos.distance(from + seg / len * along)
-}
 
 /// Surface class written for a station running level with the original
 /// ground - see [`super::WorldField::surface`]'s own convention of starting
@@ -514,9 +490,27 @@ fn corridor_weight(distance: f32, half_width: f32, margin: f32) -> f32 {
 
 /// One relaxed centreline station: a position and the height the corridor
 /// stamp should blend towards there.
-struct Station {
-    pos: Vec2,
-    height: f32,
+#[derive(Clone)]
+pub(crate) struct Station {
+    pub(crate) pos: Vec2,
+    pub(crate) height: f32,
+}
+
+/// Drops any interior point that doubles the path back on itself.
+///
+/// The edge's fixed end point can land behind the last station the spacing
+/// filter kept ([`drop_near_duplicate_stations`]), leaving a hook a few
+/// metres long. That is harmless to a capsule stamp, but a road surface built
+/// from cross-sections (see [`cross_sections`]) folds over itself there and
+/// leaves a hole where the two halves disagree. No real road turns that
+/// sharply at a station - curvature is bounded well under it - so such a tip
+/// is removed, the two end points always kept.
+fn drop_cusps(points: &mut Vec<Vec2>) {
+    while let Some(i) = (1..points.len().saturating_sub(1))
+        .find(|&i| (points[i] - points[i - 1]).dot(points[i + 1] - points[i]) < 0.0)
+    {
+        points.remove(i);
+    }
 }
 
 /// Fits, relaxes and returns the final centreline for one edge - the
@@ -527,6 +521,7 @@ fn relaxed_centreline(terrain: &Terrain, edge: &RoadEdge, profile: &RoadProfile)
     let mut xz = fit_and_resample(&edge.polyline, RESAMPLE_STEP);
     relax_curvature(&mut xz, profile.max_curvature);
     drop_near_duplicate_stations(&mut xz);
+    drop_cusps(&mut xz);
 
     let mut heights: Vec<f32> = xz.iter().map(|p| terrain.height(p.x, p.y)).collect();
     relax_grade(&mut heights, &xz, profile.max_grade);
@@ -579,159 +574,223 @@ fn drop_near_duplicate_stations(points: &mut Vec<Vec2>) {
     *points = kept;
 }
 
-/// Stamps every segment of the relaxed centreline into `overlay`.
+/// Spacing, in metres, of the cross-sections the road surface is built from:
+/// the stamp and the chunk mesher's ribbon (`crate::ribbon`) both work from
+/// the same rows, so what is drawn is what is driven on.
+pub(crate) const CROSS_SECTION_STEP: f32 = 2.0;
+
+/// One cross-section of a road: where its centre is, the height of the
+/// carriageway across the whole of it, and the unit vector it runs along
+/// (perpendicular to the road).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CrossSection {
+    pub(crate) pos: Vec2,
+    pub(crate) height: f32,
+    pub(crate) normal: Vec2,
+}
+
+/// The smooth road surface for one edge: a Catmull-Rom curve through the
+/// relaxed stations - height included, so the longitudinal profile is as
+/// smooth as the plan - resampled every [`CROSS_SECTION_STEP`] metres of arc
+/// length, with a normal at each sample from the central difference of its
+/// neighbours (one-sided at the ends).
+pub(crate) fn cross_sections(stations: &[Station]) -> Vec<CrossSection> {
+    if stations.len() < 2 {
+        return Vec::new();
+    }
+    let mut fine: Vec<(Vec2, f32)> = Vec::with_capacity(stations.len() * SPLINE_SUBSTEPS);
+    if stations.len() == 2 {
+        fine.extend(stations.iter().map(|s| (s.pos, s.height)));
+    } else {
+        let last = stations.len() - 1;
+        for i in 0..last {
+            let (p0, p1, p2, p3) = (
+                &stations[i.saturating_sub(1)],
+                &stations[i],
+                &stations[i + 1],
+                &stations[(i + 2).min(last)],
+            );
+            for step in 0..SPLINE_SUBSTEPS {
+                let t = step as f32 / SPLINE_SUBSTEPS as f32;
+                fine.push((
+                    catmull_rom_point(p0.pos, p1.pos, p2.pos, p3.pos, t),
+                    catmull_rom(p0.height, p1.height, p2.height, p3.height, t),
+                ));
+            }
+        }
+        fine.push((stations[last].pos, stations[last].height));
+    }
+
+    // Resample by arc length, interpolating height alongside position.
+    let mut samples: Vec<(Vec2, f32)> = vec![fine[0]];
+    let mut carry = 0.0f32;
+    for pair in fine.windows(2) {
+        let ((a, ha), (b, hb)) = (pair[0], pair[1]);
+        let len = a.distance(b);
+        if len < 1e-6 {
+            continue;
+        }
+        let mut t = CROSS_SECTION_STEP - carry;
+        while t < len {
+            let f = t / len;
+            samples.push((a + (b - a) * f, ha + (hb - ha) * f));
+            t += CROSS_SECTION_STEP;
+        }
+        carry = len - (t - CROSS_SECTION_STEP);
+    }
+    let end = *fine.last().unwrap();
+    if samples
+        .last()
+        .is_none_or(|&(p, _)| p.distance(end.0) > CROSS_SECTION_STEP * 0.25)
+    {
+        samples.push(end);
+    } else if let Some(last) = samples.last_mut() {
+        // A last sample within a quarter step of the true end is the end.
+        *last = end;
+    }
+
+    let n = samples.len();
+    (0..n)
+        .map(|i| {
+            let ahead = samples[(i + 1).min(n - 1)].0;
+            let behind = samples[i.saturating_sub(1)].0;
+            CrossSection {
+                pos: samples[i].0,
+                height: samples[i].1,
+                normal: (ahead - behind).normalize_or_zero().perp(),
+            }
+        })
+        .collect()
+}
+
+/// Where a point falls in the strip between two consecutive cross-sections:
+/// `t` along it (0 at the first, 1 at the second) and `lateral`, the signed
+/// distance across it. Solves
+/// `p = lerp(P0, P1, t) + lateral * lerp(N0, N1, t)` - the point lying on
+/// the transverse line interpolated to `t` - so two consecutive strips share
+/// their boundary section exactly, and a height written as `lerp(h0, h1, t)`
+/// is continuous across every joint and constant across every section.
+fn strip_coordinates(p: Vec2, a: &CrossSection, b: &CrossSection) -> Option<(f32, f32)> {
+    let q = p - a.pos;
+    let d = b.pos - a.pos;
+    let dn = b.normal - a.normal;
+    // cross(q - t d, n0 + t dn) = 0, a quadratic in t.
+    let qa = -d.perp_dot(dn);
+    let qb = q.perp_dot(dn) - d.perp_dot(a.normal);
+    let qc = q.perp_dot(a.normal);
+    // A nearly straight strip makes `qa` tiny, where the textbook
+    // `(-b +- sqrt(disc)) / 2a` cancels catastrophically in `f32` and loses
+    // the root entirely - so use the stable form, `q = -(b + sign(b) sqrt)/2`
+    // with roots `q / a` and `c / q`.
+    let mut roots = [f32::NAN; 2];
+    let disc = qb * qb - 4.0 * qa * qc;
+    if disc >= 0.0 {
+        let q = -0.5 * (qb + qb.signum() * disc.sqrt());
+        if qa != 0.0 {
+            roots[0] = q / qa;
+        }
+        if q != 0.0 {
+            roots[1] = qc / q;
+        }
+    }
+    let mut best: Option<(f32, f32)> = None;
+    for t in roots {
+        // A hair of slack so a cell exactly on the boundary between two
+        // strips is claimed by both, never by neither.
+        if !(-1e-4..=1.0 + 1e-4).contains(&t) {
+            continue;
+        }
+        let t = t.clamp(0.0, 1.0);
+        let normal = a.normal + dn * t;
+        let lateral = (q - d * t).dot(normal) / normal.length_squared().max(1e-9);
+        if best.is_none_or(|(_, l)| lateral.abs() < l.abs()) {
+            best = Some((t, lateral));
+        }
+    }
+    best
+}
+
+/// What an edge's stamp decided for one overlay cell, before it meets the
+/// other edges' claims.
+struct Claim {
+    /// Distance across the road (or, past an end, from its end point).
+    reach: f32,
+    height: f32,
+    surface: u8,
+    margin: f32,
+}
+
+/// One stamped edge: the relaxed stations it was built from, and the smooth
+/// cross-sections drawn and driven on.
+pub(crate) struct EdgeSurface {
+    pub(crate) stations: Vec<Vec2>,
+    pub(crate) sections: Vec<CrossSection>,
+}
+
+/// Everything [`stamp_network_full`] produces.
+pub(crate) struct StampedNetwork {
+    pub(crate) overlay: Overlay,
+    /// Each edge's relaxed stations, positions only.
+    pub(crate) stations: Vec<Vec<Vec2>>,
+    /// Each edge's smooth cross-sections.
+    pub(crate) sections: Vec<Vec<CrossSection>>,
+}
+
+/// Stamps one edge's road surface into `overlay`, and returns the stations
+/// and cross-sections it was built from.
+///
+/// Every overlay cell in the corridor is claimed by the strip between two
+/// consecutive [`cross_sections`] it falls in (see [`strip_coordinates`]) and
+/// takes the height interpolated along that strip - so the carriageway is
+/// flat across its whole width, exactly as a graded road is built, and
+/// there is no seam where one segment hands over to the next. The
+/// embankment fades out over `margin` beyond the drivable half-width; past
+/// either end of the edge a rounded apron falls off from the end point.
+///
+/// An earlier version stamped each straight segment as its own ramp along
+/// its own direction, deferring to neighbours at joints. At a bend, the
+/// iso-height lines of two adjacent segments' ramps diverge, so the road
+/// surface tilted sideways near every joint - by up to half a metre across
+/// the width on a steep grade, measured - which physics feels directly (it
+/// reads this field) and no amount of clever meshing could hide.
 ///
 /// Takes `terrain` and `overlay` as two separate objects rather than
 /// reading `terrain.field().overlay()` - deliberately, so [`stamp_network`]
 /// can read every "what does the original ground here look like" query
 /// against one pristine `Terrain` while writing into a fresh `Overlay` on
-/// the side. If this instead mutated the same field `terrain` reads from,
-/// two problems would follow: the borrow checker would refuse it outright
-/// (an `&mut WorldField` inside the very `Terrain` a `&Terrain` is
-/// borrowing from), and even if it didn't, a later edge's "is this cell
-/// cut, fill or flat" classification could pick up an earlier, nearby
-/// edge's own stamp instead of the natural terrain - a road crossing near
-/// an already-stamped bridge would misclassify itself against the bridge's
-/// height rather than the water beneath it.
+/// the side: a later edge's "is this cell cut, fill or flat" classification
+/// must not pick up an earlier edge's stamp (a road crossing near an
+/// already-stamped bridge would misclassify itself against the bridge).
 fn stamp_edge(
     terrain: &Terrain,
     edge: &RoadEdge,
     profile: &RoadProfile,
     overlay: &mut Overlay,
-) -> Vec<Vec2> {
+) -> EdgeSurface {
     let stations = relaxed_centreline(terrain, edge, profile);
-    if stations.len() < 2 {
-        return stations.into_iter().map(|s| s.pos).collect();
+    let station_positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
+    let sections = cross_sections(&stations);
+    if sections.len() < 2 {
+        return EdgeSurface {
+            stations: station_positions,
+            sections,
+        };
     }
-    let last = stations.len() - 2;
-    for (i, pair) in stations.windows(2).enumerate() {
-        let prev = (i > 0).then(|| &stations[i - 1]);
-        let next = (i < last).then(|| &stations[i + 2]);
-        stamp_segment(
-            overlay,
-            terrain,
-            &pair[0],
-            &pair[1],
-            profile.half_width,
-            prev,
-            next,
-        );
-    }
-    stations.into_iter().map(|s| s.pos).collect()
-}
-
-/// Stamps one centreline segment - a rectangle, rounded off at either end
-/// only where nothing else picks up the slack - directly onto the
-/// overlay's own world-aligned grid, rather than marching sample points
-/// along the segment's own local (rotated) axes the way an earlier version
-/// of this function did.
-///
-/// That earlier version walked `OVERLAY_SPACING`-spaced points along the
-/// segment's direction and, at each one, `OVERLAY_SPACING`-spaced points
-/// across it - a sample lattice with the *segment's own* spacing and
-/// rotation, not the overlay grid's. Rounding each sample to its nearest
-/// overlay cell (`Overlay::set`'s own key) does not guarantee every cell
-/// the corridor geometrically covers receives a sample: a lattice rotated
-/// away from the world axes can slide between two of the world grid's own
-/// cells, leaving one with no sample landing in it at all - a literal hole
-/// in the road, reverting to whatever the natural (un-stamped) terrain
-/// happened to be right there. This version instead iterates the overlay
-/// grid's own cells directly (`ix * OVERLAY_SPACING`, so every write's
-/// key is exact, no rounding ambiguity) across the segment's bounding box,
-/// and computes each cell's real perpendicular distance to the segment
-/// analytically - the corridor's coverage no longer depends on how the
-/// segment happens to be rotated relative to the world grid at all.
-///
-/// # Why an internal joint needs a proper round join, not a shared cap
-///
-/// An earlier version of this function clamped `along` to `[0, seg_len]`
-/// unconditionally at *every* segment - a full radial cap at both ends,
-/// always. That reads as harmless - two consecutive segments share the
-/// station at their joint, so both agree on its height exactly - but the
-/// *cap radius* is `half_width`, and once roads were widened (#73)
-/// `half_width` routinely exceeds `RESAMPLE_STEP` (the ordinary gap
-/// between stations): a segment's own rounded end then reaches *past* its
-/// immediate neighbour and into the footprint of a station two or more
-/// steps away, which has no reason to share its height. Where two
-/// segments' full-weight (`weight = 1.0`) regions overlapped there,
-/// nothing blends between them - `Overlay::set`'s own "higher weight wins,
-/// ties keep the newer write" rule has no way to pick between two *equal*
-/// weights that disagree on height - so whichever was stamped last won
-/// outright, and a curving stretch with several such overlaps in a row
-/// read as a field of sharp, unrelated plateaus meeting at hard edges: a
-/// "waffle" of tent-shaped spikes where a smooth road should have been.
-///
-/// A first fix cut a non-cap end off hard at exactly `seg_len` instead -
-/// safe against the overreach above, but wrong the other way: on a
-/// *tightly curving* stretch, two straight segments meeting at an angle
-/// leave a genuine wedge-shaped gap on the outside of the curve that
-/// neither one's own straight extent covers - a literal hole again, just
-/// from under-reaching instead of over-reaching this time (caught by
-/// [`stamping_leaves_no_hole_inside_the_drivable_corridor`], the same test
-/// the original hole bug was caught by).
-///
-/// A second fix deferred to a neighbour whenever it merely *covered* a
-/// cell (its own `along` fell inside `[0, len]`) - closer, but still
-/// wrong: "covered" said nothing about *how well*, so a neighbour whose
-/// own straight extent technically reached a cell but only at a much
-/// weaker (lower-weight, farther) point than this segment's own radial cap
-/// would still win the deferral, quietly reintroducing the same kind of
-/// partial-weight seam the original bug read as (caught by the same test
-/// again, this time on the weight assertion rather than a missing cell).
-///
-/// The actual fix compares *distances*, not coverage: a cell past this
-/// segment's own `[0, seg_len]` only defers to a neighbour
-/// ([`clamped_distance`] to that neighbour's own straight extent) when the
-/// neighbour's distance is genuinely no worse than this segment's own
-/// radial-cap distance to the shared joint. The `<` on the `prev` side and
-/// `<=` on the `next` side (not both the same) is deliberate, not
-/// arbitrary: in the genuine wedge case - a cell outside *both* segments'
-/// straight extents - both distances collapse to exactly the same
-/// quantity (the plain distance to the shared joint station, since
-/// clamping either neighbour's own extent there lands on that same point).
-/// A tie needs a consistent, asymmetric rule or neither segment stamps it
-/// (both defer) or both do (harmless, but pointless work) - `<` for prev
-/// and `<=` for next means a tied wedge cell is always resolved in favour
-/// of the *later* segment (`next`), every time, by construction rather
-/// than by luck of processing order.
-fn stamp_segment(
-    overlay: &mut Overlay,
-    terrain: &Terrain,
-    a: &Station,
-    b: &Station,
-    half_width: f32,
-    prev: Option<&Station>,
-    next: Option<&Station>,
-) {
-    let seg = b.pos - a.pos;
-    let seg_len = seg.length();
-    if seg_len < 1e-6 {
-        return;
-    }
-    let dir = seg / seg_len;
 
     // Classification against the *original* ground, and the embankment
     // margin that ground's own cut or fill demands (see
-    // `embankment_margin_for`), only need to track how the segment
-    // travels along its own length, not vary again across its width - so
-    // both are sampled once per `OVERLAY_SPACING` step along the
-    // centreline here (the same density the old per-station version
-    // sampled at) and looked up by nearest `along` bucket below, rather
-    // than every grid cell in the swept bounding box calling
-    // `Terrain::height`/`is_underwater` (each a real multi-octave noise
-    // evaluation) for itself - measured at over 20x slower for no visible
-    // difference when tried the other way.
-    let class_samples = ((seg_len / OVERLAY_SPACING).ceil() as usize).max(1);
-    let mut classes: Vec<u8> = Vec::with_capacity(class_samples + 1);
-    let mut margins: Vec<f32> = Vec::with_capacity(class_samples + 1);
-    for i in 0..=class_samples {
-        let along = (i as f32 / class_samples as f32) * seg_len;
-        let pos = a.pos + dir * along;
-        let height = a.height + (b.height - a.height) * (along / seg_len);
-        let original = terrain.height(pos.x, pos.y);
-        let cutfill = height - original;
+    // `embankment_margin_for`), vary along the road but not across it - so
+    // both are sampled once per cross-section, not per overlay cell (each
+    // `Terrain::height`/`is_underwater` is a real multi-octave noise
+    // evaluation; per-cell was measured at over 20x slower for no visible
+    // difference).
+    let mut surfaces: Vec<u8> = Vec::with_capacity(sections.len());
+    let mut margins: Vec<f32> = Vec::with_capacity(sections.len());
+    for section in &sections {
+        let original = terrain.height(section.pos.x, section.pos.y);
+        let cutfill = section.height - original;
         margins.push(embankment_margin_for(cutfill));
-        classes.push(if terrain.is_underwater(pos.x, pos.y) {
+        surfaces.push(if terrain.is_underwater(section.pos.x, section.pos.y) {
             ROAD_BRIDGE
         } else if cutfill > CUT_FILL_THRESHOLD {
             ROAD_FILL
@@ -741,117 +800,114 @@ fn stamp_segment(
             ROAD_FLAT
         });
     }
+    let half_width = profile.half_width;
+    let widest = margins.iter().cloned().fold(EMBANKMENT_MARGIN, f32::max);
+    let full_reach = half_width + widest;
 
-    // The bounding box has to reach as far as the *widest* margin any
-    // station along this segment actually needs, not just the flat
-    // `EMBANKMENT_MARGIN` floor - a station with several metres of fill
-    // partway along would otherwise have its own widened blend clipped by
-    // a box sized for its gentler neighbours.
-    let reach = half_width + margins.iter().cloned().fold(EMBANKMENT_MARGIN, f32::max);
-
-    let min_x = a.pos.x.min(b.pos.x) - reach;
-    let max_x = a.pos.x.max(b.pos.x) + reach;
-    let min_z = a.pos.y.min(b.pos.y) - reach;
-    let max_z = a.pos.y.max(b.pos.y) + reach;
-    let ix0 = (min_x / OVERLAY_SPACING).floor() as i32;
-    let ix1 = (max_x / OVERLAY_SPACING).ceil() as i32;
-    let iz0 = (min_z / OVERLAY_SPACING).floor() as i32;
-    let iz1 = (max_z / OVERLAY_SPACING).ceil() as i32;
-
-    for iz in iz0..=iz1 {
-        for ix in ix0..=ix1 {
-            let pos = Vec2::new(ix as f32 * OVERLAY_SPACING, iz as f32 * OVERLAY_SPACING);
-            // Raw (unclamped) projection onto this segment's own line. A
-            // cell past either end only belongs to this segment if no
-            // neighbour has an equal-or-better claim on it - see this
-            // function's own doc comment for the full reasoning (why a
-            // shared, unconditional cap overreaches once `half_width`
-            // exceeds the station spacing, why a hard cutoff instead
-            // under-reaches on a tight curve, and why "covered at all" was
-            // still the wrong test to defer on).
-            let raw_along = (pos - a.pos).dot(dir);
-            let along = if raw_along < 0.0 {
-                let cap_distance = pos.distance(a.pos);
-                // A tied wedge cell's two candidate distances are the same
-                // physical quantity computed two different ways (this
-                // segment's own point-to-point distance to the joint vs.
-                // the neighbour's point-to-segment distance, clamped there
-                // to that same joint) - at the coordinate magnitudes real
-                // seeds reach, f32 rounding alone can make one come out a
-                // few millimetres different from the other, so a bare `<`
-                // is not reliable enough to guarantee the two sides ever
-                // agree on who defers. `TIE_MARGIN` requires this side to
-                // be genuinely, unambiguously better before deferring -
-                // paired with the equally deliberate margin on the other
-                // side below, so a near-tie always resolves to exactly one
-                // segment stamping it, never both and never neither.
-                let defer = prev.is_some_and(|s| {
-                    clamped_distance(pos, s.pos, a.pos) < cap_distance - TIE_MARGIN
-                });
-                if defer {
-                    continue;
-                }
-                0.0
-            } else if raw_along > seg_len {
-                let cap_distance = pos.distance(b.pos);
-                // The generous counterpart to the strict margin above: this
-                // side defers even on a near-tie (within `TIE_MARGIN`), so
-                // between one segment requiring a clear win to defer and
-                // its neighbour deferring on anything short of a clear
-                // win, a near-tied cell is never left to both or neither.
-                let defer = next.is_some_and(|s| {
-                    clamped_distance(pos, b.pos, s.pos) <= cap_distance + TIE_MARGIN
-                });
-                if defer {
-                    continue;
-                }
-                seg_len
-            } else {
-                raw_along
-            };
-            let closest = a.pos + dir * along;
-            let distance = pos.distance(closest);
-            let sample_index =
-                (((along / seg_len) * class_samples as f32).round() as usize).min(class_samples);
-            let weight = corridor_weight(distance, half_width, margins[sample_index]);
-            if weight <= 0.0 {
-                continue;
-            }
-
-            let height = a.height + (b.height - a.height) * (along / seg_len);
-            let class = classes[sample_index];
-            // A curving edge's own consecutive segments rotate station to
-            // station, so a cell squarely inside one segment's drivable
-            // width can fall in the *next* segment's embankment blend
-            // instead - `stamp_segment` runs once per segment, each
-            // independently unaware of what its neighbour already wrote.
-            // Taking whichever weight is higher (ties keep the newer
-            // write, an arbitrary but still deterministic tie-break) is
-            // what stops that from pinching the corridor's effective
-            // width down to a fraction well inside where it should still
-            // read as full road - a real, measured cause of exactly the
-            // "narrow spot mid-corridor" a drive would feel as a bump.
-            // `Overlay::set` itself stays an unconditional overwrite (see
-            // its own tests) since other callers rely on a plain write
-            // being able to *lower* a cell's weight - this discipline is
-            // specific to one road's own self-consistency, not a general
-            // overlay rule.
-            let already_stronger = overlay
-                .get(pos.x, pos.y)
-                .is_some_and(|existing| existing.weight > weight);
-            if already_stronger {
-                continue;
-            }
-            overlay.set(
-                pos.x,
-                pos.y,
-                OverlayCell {
+    let mut claims: BTreeMap<(i32, i32), Claim> = BTreeMap::new();
+    let mut claim = |pos: Vec2, reach: f32, height: f32, surface: u8, margin: f32| {
+        if reach > half_width + margin {
+            return;
+        }
+        let key = (
+            (pos.x / OVERLAY_SPACING).round() as i32,
+            (pos.y / OVERLAY_SPACING).round() as i32,
+        );
+        let better = claims.get(&key).is_none_or(|c| reach < c.reach);
+        if better {
+            claims.insert(
+                key,
+                Claim {
+                    reach,
                     height,
-                    weight,
-                    surface: class,
+                    surface,
+                    margin,
                 },
             );
         }
+    };
+
+    let cells_around = |lo: Vec2, hi: Vec2| {
+        let ix0 = ((lo.x - full_reach) / OVERLAY_SPACING).floor() as i32;
+        let ix1 = ((hi.x + full_reach) / OVERLAY_SPACING).ceil() as i32;
+        let iz0 = ((lo.y - full_reach) / OVERLAY_SPACING).floor() as i32;
+        let iz1 = ((hi.y + full_reach) / OVERLAY_SPACING).ceil() as i32;
+        (iz0..=iz1).flat_map(move |iz| {
+            (ix0..=ix1)
+                .map(move |ix| Vec2::new(ix as f32 * OVERLAY_SPACING, iz as f32 * OVERLAY_SPACING))
+        })
+    };
+
+    for (i, pair) in sections.windows(2).enumerate() {
+        let (a, b) = (&pair[0], &pair[1]);
+        for pos in cells_around(a.pos.min(b.pos), a.pos.max(b.pos)) {
+            let Some((t, lateral)) = strip_coordinates(pos, a, b) else {
+                continue;
+            };
+            // The nearer cross-section decides class and margin.
+            let near = if t < 0.5 { i } else { i + 1 };
+            claim(
+                pos,
+                lateral.abs(),
+                a.height + (b.height - a.height) * t,
+                surfaces[near],
+                margins[near],
+            );
+        }
+    }
+
+    // Rounded aprons past either end: the strip has no cross-section beyond
+    // them, so a cell "behind" the first or "ahead" of the last falls off
+    // with its plain distance from the end point.
+    let last = sections.len() - 1;
+    for (end, outward) in [
+        (0, -(sections[1].pos - sections[0].pos).normalize_or_zero()),
+        (
+            last,
+            (sections[last].pos - sections[last - 1].pos).normalize_or_zero(),
+        ),
+    ] {
+        let s = &sections[end];
+        for pos in cells_around(s.pos, s.pos) {
+            let offset = pos - s.pos;
+            if offset.dot(outward) >= 0.0 {
+                claim(pos, offset.length(), s.height, surfaces[end], margins[end]);
+            }
+        }
+    }
+
+    for ((ix, iz), c) in claims {
+        let weight = corridor_weight(c.reach, half_width, c.margin);
+        if weight <= 0.0 {
+            continue;
+        }
+        let (x, z) = (ix as f32 * OVERLAY_SPACING, iz as f32 * OVERLAY_SPACING);
+        // A cell squarely inside one edge's drivable width can sit in
+        // another edge's embankment: keep whichever claim is stronger (ties
+        // keep the newer write, an arbitrary but deterministic tie-break).
+        // `Overlay::set` itself stays an unconditional overwrite since
+        // other callers rely on a plain write being able to lower a cell's
+        // weight - this discipline is specific to the road network.
+        let already_stronger = overlay
+            .get(x, z)
+            .is_some_and(|existing| existing.weight > weight);
+        if already_stronger {
+            continue;
+        }
+        overlay.set(
+            x,
+            z,
+            OverlayCell {
+                height: c.height,
+                weight,
+                surface: c.surface,
+            },
+        );
+    }
+
+    EdgeSurface {
+        stations: station_positions,
+        sections,
     }
 }
 
@@ -866,29 +922,33 @@ pub(crate) fn stamp_network(
     network: &RoadNetwork,
     profile: &RoadProfile,
 ) -> Overlay {
-    stamp_network_with_centrelines(terrain, network, profile).0
+    stamp_network_full(terrain, network, profile).overlay
 }
 
-/// [`stamp_network`], but also returns each edge's own relaxed centreline
-/// (the same stations [`stamp_edge`] just stamped, positions only) - the
-/// chunk mesher's own use for these (see `chunks::nearest_road_tangent`)
-/// needs to know *which way* a corridor cell's road runs, not just that one
-/// covers it, and computing that separately from a second `roads::generate`
-/// plus relaxation pass would risk it silently disagreeing with whatever
-/// this pass actually stamped (a different site set, a differently-relaxed
-/// curve) - returning the exact stations this call already relaxed is the
-/// only way to guarantee the two agree.
-pub(crate) fn stamp_network_with_centrelines(
+/// [`stamp_network`], but also returns each edge's stations and smooth
+/// cross-sections. The chunk mesher needs both: the stations for "which way
+/// does the road run here" (`chunks::nearest_road_tangent`), and the
+/// cross-sections to draw the ribbon (`crate::ribbon`) - taken from this
+/// same pass rather than re-derived, so what is drawn can never disagree
+/// with what was stamped.
+pub(crate) fn stamp_network_full(
     terrain: &Terrain,
     network: &RoadNetwork,
     profile: &RoadProfile,
-) -> (Overlay, Vec<Vec<Vec2>>) {
+) -> StampedNetwork {
     let mut overlay = Overlay::new();
-    let mut centrelines = Vec::with_capacity(network.edges.len());
+    let mut stations = Vec::with_capacity(network.edges.len());
+    let mut sections = Vec::with_capacity(network.edges.len());
     for edge in &network.edges {
-        centrelines.push(stamp_edge(terrain, edge, profile, &mut overlay));
+        let surface = stamp_edge(terrain, edge, profile, &mut overlay);
+        stations.push(surface.stations);
+        sections.push(surface.sections);
     }
-    (overlay, centrelines)
+    StampedNetwork {
+        overlay,
+        stations,
+        sections,
+    }
 }
 
 #[cfg(test)]
@@ -902,152 +962,61 @@ mod tests {
         (terrain, network)
     }
 
-    /// Regression test for the "waffle" bug: a wide profile's `half_width`
-    /// (9 m drivable, since #73) exceeds `RESAMPLE_STEP` (4 m), so an
-    /// internal segment's own rounded cap used to reach past its immediate
-    /// neighbour into a station further along the polyline with no reason
-    /// to share its height. A point already covered by the *next*
-    /// segment's own straight extent must be left to it, not claimed here
-    /// with this segment's own (wrong) interpolated height.
+    /// The point of stamping from shared cross-sections: the carriageway is
+    /// flat across its width. Checked on real edges - at scattered points
+    /// along every cross-section, the overlay's height a metre or three to
+    /// either side of the centre must match the centre's, to a couple of
+    /// centimetres (overlay resolution is half a metre). The per-segment
+    /// stamp this replaced was measured half a metre out across a bend on a
+    /// steep grade.
     #[test]
-    fn a_point_covered_by_the_next_segment_is_left_to_it() {
-        let terrain = Terrain::new(1);
-        let a = Station {
-            pos: Vec2::new(10.0, 0.0),
-            height: 5.0,
-        };
-        let b = Station {
-            pos: Vec2::new(14.0, 0.0),
-            height: 50.0,
-        };
-        let next = Station {
-            pos: Vec2::new(18.0, 0.0),
-            height: 51.0,
-        };
-        let half_width = 4.5; // wider than either 4 m segment.
-
-        let mut overlay = Overlay::new();
-        // Only (a, b) is stamped here - `next` is passed purely as the join
-        // check's reference, never stamped itself - so any cell in this
-        // overlay came from this one call.
-        stamp_segment(
-            &mut overlay,
-            &terrain,
-            &a,
-            &b,
-            half_width,
-            None,
-            Some(&next),
-        );
-
+    fn the_carriageway_is_flat_across_its_width() {
+        let mut checked = 0usize;
+        let mut off = 0usize;
+        let mut worst = 0.0f32;
+        for seed in [5u64, 196, 387] {
+            let terrain = Terrain::new(seed);
+            let network = roads::generate(&terrain, &GRADED);
+            for edge in &network.edges {
+                // Each edge alone: where two roads cross, their stamps
+                // legitimately disagree, and only one can win a cell.
+                let mut overlay = Overlay::new();
+                stamp_edge(&terrain, edge, &GRADED, &mut overlay);
+                let sections = cross_sections(&relaxed_centreline(&terrain, edge, &GRADED));
+                // Interior sections only: the ends sit in the apron, where
+                // another edge's stamp may legitimately take over.
+                for section in sections
+                    .iter()
+                    .skip(2)
+                    .take(sections.len().saturating_sub(4))
+                {
+                    let centre = overlay.sample(section.pos.x, section.pos.y);
+                    if centre.weight < 1.0 {
+                        continue; // another road's embankment crosses here.
+                    }
+                    for across in [-3.5f32, -2.0, 2.0, 3.5] {
+                        let p = section.pos + section.normal * across;
+                        let side = overlay.sample(p.x, p.y);
+                        if side.weight < 1.0 {
+                            continue;
+                        }
+                        let err = (side.height - centre.height).abs();
+                        if err > 0.06 {
+                            off += 1;
+                        }
+                        worst = worst.max(err);
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 500, "only {checked} cross-section samples");
+        // A road running close beside itself (a switchback whose legs are
+        // less than a carriageway apart) legitimately has cells claimed by
+        // the other leg - so a vanishing few samples may be out, not none.
         assert!(
-            overlay.get(15.0, 0.0).is_none(),
-            "a point covered by the next segment's own straight extent should be left for it to stamp"
-        );
-    }
-
-    /// The other half of the fix: a point in the genuine wedge gap outside
-    /// a tight curve - covered by neither this segment's own straight
-    /// extent nor the neighbour's - still gets a radial cap around this
-    /// segment's own nearest end, the round join a real offset polyline
-    /// needs there. Without this, the first fix for the bug above traded
-    /// one hole for another - caught by
-    /// `stamping_leaves_no_hole_inside_the_drivable_corridor` itself.
-    #[test]
-    fn a_point_in_the_wedge_gap_outside_a_curve_still_gets_capped() {
-        let terrain = Terrain::new(1);
-        let a = Station {
-            pos: Vec2::new(0.0, 0.0),
-            height: 1.0,
-        };
-        let b = Station {
-            pos: Vec2::new(4.0, 0.0),
-            height: 2.0,
-        };
-        // A sharp turn at b: the next segment heads off at a right angle,
-        // so a point just behind b on the outside of that turn is covered
-        // by neither segment's own straight extent - the wedge tie's
-        // `<`/`<=` asymmetry (see `stamp_segment`'s own doc comment) means
-        // this specific point ends up resolved by the *second* segment's
-        // own call, not the first's, so both need stamping here exactly as
-        // `stamp_edge` itself would.
-        let c = Station {
-            pos: Vec2::new(4.0, 4.0),
-            height: 3.0,
-        };
-        let half_width = 3.0;
-
-        let mut overlay = Overlay::new();
-        stamp_segment(&mut overlay, &terrain, &a, &b, half_width, None, Some(&c));
-        stamp_segment(&mut overlay, &terrain, &b, &c, half_width, Some(&a), None);
-
-        let cell = overlay
-            .get(4.5, -1.0)
-            .expect("a point in the outer wedge of a sharp turn should still be capped");
-        assert!(
-            (cell.height - b.height).abs() < 1e-3,
-            "the wedge cap should use the shared joint's own height, got {}",
-            cell.height
-        );
-    }
-
-    /// A genuine cap end (the true endpoint of a whole edge, `prev`/`next`
-    /// both `None`) should still get its rounded apron - nothing about the
-    /// join logic above should touch a real dead end.
-    #[test]
-    fn a_true_dead_end_still_stamps_a_rounded_apron() {
-        let terrain = Terrain::new(1);
-        let a = Station {
-            pos: Vec2::new(10.0, 0.0),
-            height: 5.0,
-        };
-        let b = Station {
-            pos: Vec2::new(14.0, 0.0),
-            height: 50.0,
-        };
-        let half_width = 4.5;
-
-        let mut overlay = Overlay::new();
-        stamp_segment(&mut overlay, &terrain, &a, &b, half_width, None, None);
-
-        assert!(
-            overlay.get(8.0, 0.0).is_some(),
-            "a true dead end should still stamp a rounded apron past its own segment"
-        );
-    }
-
-    /// Two segments meeting at an internal joint must agree exactly at the
-    /// shared station - no seam, since that height comes from the same
-    /// `Station` regardless of which segment's own stamp a cell nearest the
-    /// joint happens to read back through.
-    #[test]
-    fn adjacent_segments_agree_exactly_at_their_shared_station() {
-        let terrain = Terrain::new(1);
-        let a = Station {
-            pos: Vec2::new(0.0, 0.0),
-            height: 3.0,
-        };
-        let b = Station {
-            pos: Vec2::new(4.0, 0.0),
-            height: 8.0,
-        };
-        let c = Station {
-            pos: Vec2::new(8.0, 0.0),
-            height: 2.0,
-        };
-        let half_width = 4.5;
-
-        let mut overlay = Overlay::new();
-        stamp_segment(&mut overlay, &terrain, &a, &b, half_width, None, Some(&c));
-        stamp_segment(&mut overlay, &terrain, &b, &c, half_width, Some(&a), None);
-
-        let cell = overlay
-            .get(4.0, 0.0)
-            .expect("no stamp at the shared joint station");
-        assert!(
-            (cell.height - b.height).abs() < 1e-3,
-            "the joint station's own height should read back exactly, got {}",
-            cell.height
+            off * 200 <= checked,
+            "carriageway is not flat across its width: {off} of {checked} samples off by over 6 cm (worst {worst:.2} m)"
         );
     }
 
@@ -1085,8 +1054,7 @@ mod tests {
         );
     }
 
-    /// Regression test for the bug [`stamp_segment`]'s own doc comment
-    /// describes: an earlier version marched sample points along each
+    /// Regression test for the bug an early version of [`stamp_edge`] had: it marched sample points along each
     /// segment's own (rotated) local axes, which could round to a world
     /// overlay cell inconsistently and skip some of them outright - a
     /// literal hole in the road, driven-over ground reverting to whatever

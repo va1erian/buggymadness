@@ -951,6 +951,9 @@ fn build_chunk(
     let corridor = spec
         .corridor_tessellation
         .then(|| {
+            if !ribbon::enabled() {
+                return None;
+            }
             let margin = Vec2::splat(cell);
             let ribbons = terrain.road_ribbons_in(
                 Vec2::new(origin_x, origin_z) - margin,
@@ -2572,6 +2575,65 @@ mod tests {
         assert_eq!(
             after, terrain_only,
             "tile {id:?} kept its scenery after the centre retreated past scenery_radius"
+        );
+    }
+
+    /// #78 gap 6: the road the buggy drives on is `Terrain::height`, so the
+    /// ribbon that draws it must not drift from that. Every vertex is sampled
+    /// from it, which leaves only the flat facets between vertices - checked
+    /// here by comparing the interpolated mesh surface to the true height at
+    /// scattered points inside every road triangle of a real chunk.
+    #[test]
+    fn the_drawn_road_surface_matches_the_height_physics_reads() {
+        let terrain = Terrain::new(1000);
+        let spec = ChunkSpec::LOD0;
+        let cell = spec.tile_size / spec.cells as f32;
+        let id = (10, 10);
+        let (origin_x, origin_z) = (id.0 as f32 * spec.tile_size, id.1 as f32 * spec.tile_size);
+        let margin = Vec2::splat(cell);
+        let ribbons = terrain.road_ribbons_in(
+            Vec2::new(origin_x, origin_z) - margin,
+            Vec2::new(origin_x + spec.tile_size, origin_z + spec.tile_size) + margin,
+        );
+        let corridor = ribbon::corridor(
+            &ribbons,
+            &ribbon::Grid {
+                origin: Vec2::new(origin_x, origin_z),
+                cell,
+                cells: spec.cells,
+            },
+        )
+        .expect("chunk (10, 10) is crossed by a road");
+
+        let height_at = |p: Vec2| terrain.height(origin_x + p.x, origin_z + p.y);
+        let mut worst = 0.0f32;
+        let mut samples = 0;
+        for tri in &corridor.built.triangles {
+            let v = tri.map(|i| corridor.built.vertices[i as usize]);
+            if v.iter().any(|v| v.kind != Kind::Road) {
+                continue;
+            }
+            for (a, b) in [
+                (0.2, 0.3),
+                (0.5, 0.25),
+                (0.1, 0.1),
+                (0.33, 0.33),
+                (0.6, 0.2),
+            ] {
+                let c = 1.0 - a - b;
+                let p = v[0].pos * a + v[1].pos * b + v[2].pos * c;
+                let surface =
+                    height_at(v[0].pos) * a + height_at(v[1].pos) * b + height_at(v[2].pos) * c;
+                let err = (surface - height_at(p)).abs();
+                worst = worst.max(err);
+                samples += 1;
+            }
+        }
+        assert!(samples > 500, "only {samples} samples");
+        // Physics and rendering agree to well under a wheel's contact patch.
+        assert!(
+            worst < 0.05,
+            "ribbon surface strays {worst:.3} m from Terrain::height"
         );
     }
 

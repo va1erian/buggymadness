@@ -1211,6 +1211,9 @@ struct Options {
     /// steepest grade, the road nearest the origin) and save an oblique and
     /// a driver-height screenshot of each, then exit.
     road_tour: bool,
+    /// Draw roads with the old grid-based corridor tessellation instead of
+    /// the dedicated ribbon mesh (`ribbon`), for A/B comparison.
+    no_ribbon: bool,
     /// Print the routed road network's site and edge stats for both cost
     /// profiles and exit, instead of opening a window.
     road_stats: bool,
@@ -1236,6 +1239,7 @@ fn parse_args() -> Options {
         render_bench: false,
         biome_tour: false,
         road_tour: false,
+        no_ribbon: false,
         road_stats: false,
         settlement_stats: false,
         spawn_at: None,
@@ -1254,6 +1258,7 @@ fn parse_args() -> Options {
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
             "--road-tour" => options.road_tour = true,
+            "--no-ribbon" => options.no_ribbon = true,
             "--road-stats" => options.road_stats = true,
             "--settlement-stats" => options.settlement_stats = true,
             "--spawn-at" => {
@@ -1985,10 +1990,14 @@ fn road_tour_waypoints(terrain: &Terrain) -> Vec<Waypoint> {
         let Some((_, pos, dir)) = spot else { continue };
         let ground = |p: Vec2| terrain.height(p.x, p.y);
         // High and oblique: behind and above, looking down the road.
-        let high = pos - dir * 40.0;
+        let high = pos - dir * 55.0;
         waypoints.push(Waypoint {
             label: format!("road_{name}_high"),
-            eye: Vec3::new(high.x, ground(high) + 30.0, high.y),
+            eye: Vec3::new(
+                high.x,
+                (ground(pos) + 45.0).max(ground(high) + 25.0),
+                high.y,
+            ),
             look_at: Vec3::new(pos.x, ground(pos), pos.y),
         });
         // Low: a driver's-eye view along the road.
@@ -2175,6 +2184,8 @@ async fn main() {
         pregen::run(seed);
         return;
     }
+
+    ribbon::set_enabled(!options.no_ribbon);
 
     if options.geom_stats {
         geom_stats(seed);

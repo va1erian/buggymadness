@@ -193,9 +193,6 @@ pub struct Terrain {
     road_ribbons: Vec<Ribbon>,
 }
 
-/// Metres between a road ribbon's cross-sections. Fine enough that a road at
-/// its tightest permitted bend still reads as a curve, not a polygon.
-const RIBBON_ROW_STEP: f32 = 2.0;
 /// Widest a ribbon column may be, in metres.
 const RIBBON_COLUMN_STEP: f32 = 3.0;
 
@@ -231,25 +228,25 @@ impl Terrain {
         // against the *pristine* terrain (no overlay yet) rather than
         // reading and writing the same field at once.
         let network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
-        let (road_overlay, road_centrelines) =
-            crate::world::road_geometry::stamp_network_with_centrelines(
-                &terrain,
-                &network,
-                &crate::world::roads::GRADED,
-            );
-        *terrain.field.overlay_mut() = road_overlay;
-        terrain.road_ribbons = road_centrelines
+        let stamped = crate::world::road_geometry::stamp_network_full(
+            &terrain,
+            &network,
+            &crate::world::roads::GRADED,
+        );
+        *terrain.field.overlay_mut() = stamped.overlay;
+        terrain.road_ribbons = stamped
+            .sections
             .iter()
-            .filter_map(|line| {
-                let smooth = crate::world::road_geometry::fit_and_resample(line, RIBBON_ROW_STEP);
-                Ribbon::from_centreline(
-                    &smooth,
+            .filter_map(|sections| {
+                let rows: Vec<(Vec2, Vec2)> = sections.iter().map(|s| (s.pos, s.normal)).collect();
+                Ribbon::from_rows(
+                    &rows,
                     crate::world::roads::GRADED.half_width,
                     RIBBON_COLUMN_STEP,
                 )
             })
             .collect();
-        terrain.road_centrelines = road_centrelines;
+        terrain.road_centrelines = stamped.stations;
 
         // Settlements (#34) and their pad levelling (#36) run as a fourth
         // pass, after the road overlay above is already installed: a

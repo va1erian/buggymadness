@@ -26,6 +26,7 @@
 //! 6).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use macroquad::math::Vec2;
 
@@ -42,6 +43,18 @@ const EDGE_BUCKET: f32 = 2.0;
 /// Triangles under this doubled area (m^2) are welding slivers - dropped.
 const MIN_TRIANGLE_DOUBLE_AREA: f32 = 1e-6;
 
+/// Debug switch (`--no-ribbon`): when off, the chunk mesher falls back to
+/// drawing roads as ordinary corridor-subdivided terrain, for A/B comparison.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 /// One road edge as a strip: `rows[i]` is the `(left, right)` outline point
 /// pair at the i-th cross-section, in world coordinates.
 #[derive(Clone, Debug)]
@@ -56,6 +69,7 @@ impl Ribbon {
     /// Builds a ribbon `half_width` either side of `centreline` (already
     /// smooth and evenly spaced - one row per point), with columns no wider
     /// than `column_step`. `None` if there aren't two usable points.
+    #[cfg(test)]
     pub fn from_centreline(centreline: &[Vec2], half_width: f32, column_step: f32) -> Option<Self> {
         let mut points: Vec<Vec2> = Vec::with_capacity(centreline.len());
         for &p in centreline {
@@ -63,16 +77,29 @@ impl Ribbon {
                 points.push(p);
             }
         }
-        if points.len() < 2 {
-            return None;
-        }
-        let last = points.len() - 1;
-        let rows: Vec<[Vec2; 2]> = (0..points.len())
+        let last = points.len().checked_sub(1)?;
+        let rows: Vec<(Vec2, Vec2)> = (0..points.len())
             .map(|i| {
                 let tangent =
                     (points[(i + 1).min(last)] - points[i.saturating_sub(1)]).normalize_or_zero();
-                let normal = tangent.perp() * half_width;
-                [points[i] + normal, points[i] - normal]
+                (points[i], tangent.perp())
+            })
+            .collect();
+        Self::from_rows(&rows, half_width, column_step)
+    }
+
+    /// Builds a ribbon from cross-sections: each row is a centre point and
+    /// the unit normal the section runs along. `None` if there are fewer
+    /// than two.
+    pub fn from_rows(rows: &[(Vec2, Vec2)], half_width: f32, column_step: f32) -> Option<Self> {
+        if rows.len() < 2 {
+            return None;
+        }
+        let rows: Vec<[Vec2; 2]> = rows
+            .iter()
+            .map(|&(centre, normal)| {
+                let offset = normal * half_width;
+                [centre + offset, centre - offset]
             })
             .collect();
         let columns = ((2.0 * half_width / column_step).ceil() as usize).max(1);
