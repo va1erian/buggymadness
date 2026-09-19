@@ -92,35 +92,42 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   own embankment stamp over itself), and grade relaxation holding the
   longitudinal profile to the same max_grade the A* search already
   enforced - now using each segment's real spacing, since curvature
-  relaxation leaves stations unevenly spaced. Each relaxed segment is
-  stamped as a capsule directly onto the overlay's own world-aligned grid
-  (not by marching sample points along the segment's own rotated axes,
-  which could round to a world cell inconsistently and skip some
-  outright - a literal hole in the road): full height override within the
-  profile's half-width (9 m drivable for a graded road, 4.5 m for a
-  track), smoothstepping to zero over an embankment margin - a fixed
-  floor widened per station to whatever that station's own cut or fill
-  actually needs to stay a real, drivable-looking batter rather than a
-  cliff, since squeezing several metres of fill into the same fixed few
-  metres a gentle station gets produces a slope far steeper than any real
-  embankment - tagged with a surface class recording whether that station
-  cuts into the original ground, fills over it, runs level, or crosses
-  water (a bridge-flagged causeway with no deck geometry or collision of
-  its own - that needs #37, which doesn't exist yet). Where a cell past a
-  segment's own end could
-  belong to more than one segment - routine at every joint, and especially
-  once a wide profile's own half-width can exceed the gap between
-  stations - each segment defers to whichever neighbour's own straight
-  extent gives the shorter, better-supported claim on it, falling back to
-  a small rounded join around the shared station only in the genuine gap
-  a tight curve's outer edge leaves neither one covering; a small distance
-  margin keeps that resolution consistent even where large world
-  coordinates leave the two sides' otherwise-equal candidate distances a
-  few millimetres apart. Without this, a curving corridor could silently
-  let one segment's own rounded end overwrite ground that rightly
-  belonged to a different, differently-angled station several segments
-  away, which read as a field of small sharp, unrelated plateaus - a
-  "waffle" of tent-shaped spikes rather than a smooth road.
+  relaxation leaves stations unevenly spaced. A station that doubles the
+  path back on itself (the edge's fixed end point can land behind the last
+  station the spacing filter kept) is dropped first.
+
+  The relaxed stations are then fit with a second Catmull-Rom curve - height
+  included, so the longitudinal profile is as smooth as the plan - and
+  resampled every 2 m into **cross-sections** (`road_geometry::cross_sections`):
+  a centre, a height and a unit normal each. The stamp writes the overlay
+  from the *strips between consecutive cross-sections*: every overlay cell
+  is solved for its position in the strip it falls in (`t` along, `lateral`
+  across - the point lies on the transverse line interpolated between the
+  two sections) and takes `lerp(h0, h1, t)`. Two consecutive strips share
+  their boundary section exactly, so the height is continuous across every
+  joint and **constant across every cross-section**: the carriageway is flat
+  across its width, as a graded road is built. Full height override within
+  the profile's half-width (4.5 m, a 9 m carriageway), smoothstepping to
+  zero over an embankment margin - a fixed floor widened per station to
+  whatever that station's own cut or fill actually needs to stay a real,
+  drivable-looking batter rather than a cliff, since squeezing several
+  metres of fill into the same fixed few metres a gentle station gets
+  produces a slope far steeper than any real embankment - tagged with a
+  surface class recording whether that station cuts into the original
+  ground, fills over it, runs level, or crosses water (a bridge-flagged
+  causeway with no deck geometry or collision of its own - that needs #37,
+  which doesn't exist yet). Past either end of an edge a rounded apron falls
+  off from the end point.
+
+  An earlier version stamped each straight segment as its own ramp along its
+  own direction and had neighbours defer to each other at joints. At a bend
+  the iso-height lines of two adjacent ramps diverge, so the surface tilted
+  sideways near every joint - measured at up to half a metre across the width
+  on a steep grade. Physics reads that field directly (so it was felt) and no
+  meshing could hide it; it was also the root of the "waffle" of tent-shaped
+  plateaus that the deferral logic was patched to suppress. Stamping from
+  shared cross-sections removes the cause rather than the symptom
+  (`the_carriageway_is_flat_across_its_width` pins it down).
 
   The chunk mesher (`chunks::build_chunk`) reads a stamped cell's surface
   class into the vertex albedo it would otherwise compute from
@@ -189,26 +196,36 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     right at the embankment's outer edge - continuous height, discontinuous
     shading normal - is what a dark, jagged facet on steep ground next to a
     road cut turned out to be (anxietism/buggymadness#75), not a height bug.
-    A full standalone ribbon mesh - the corridor as dedicated geometry
-    decoupled from this shared grid entirely, with its own UV layout - is
-    the fuller ask of anxietism/buggymadness#74, broken down in #78. This
-    game has no texture/UV pipeline yet for directional UVs to serve
-    (surface detail is procedural noise sampled by world position, not a
-    texture), and every vertex attribute slot is already spoken for. The
-    prerequisite for decoupling the corridor without reopening the
-    seam/crack bugs above - boundary-exact polygon clipping - now exists as
-    [`src/clip.rs`](../src/clip.rs): `clip::partition` cuts a terrain cell
-    against a set of convex regions (`clip::ribbon_regions` builds them from
-    a centreline), and `clip::clip_to_rect` does the same against a chunk's
-    bounds. Two polygons sharing an edge get bit-identical vertices along it
-    (tested against a ribbon crossing a grid of cells, and against adjacent
-    chunk rectangles), provided both compute the shared corners identically
-    (`index * step`, not `origin + step`). It only produces positions, never
-    interpolated attributes: a mesher using it must still call
-    `Terrain::height` at each new vertex, which keeps physics and rendering
-    reading the same surface. Nothing in the render path uses it yet -
-    wiring it in, and the texture/vertex-format work, are the remaining
-    parts of #78.
+  - **A dedicated ribbon mesh** (anxietism/buggymadness#74, #78;
+    [`src/ribbon.rs`](../src/ribbon.rs)). The drivable surface is no longer
+    tessellated by the shared terrain grid at all. `Terrain` keeps one
+    `Ribbon` per edge, built from the very cross-sections the stamp used
+    (rows every 2 m, three ~3 m columns across), so the outline is a true
+    curve and the mesh agrees with the stamped height by construction.
+    Per chunk, `ribbon::corridor` cuts every terrain-grid cell the ribbon
+    touches along the ribbon's outline (`clip.rs`: Sutherland-Hodgman
+    against each row's quad, transverse planes first so a plane's seam
+    can't run on past its own row and leave slivers beside a gently kinked
+    outline), drops the part under the road, and emits the ribbon's own
+    cells clipped to the chunk rectangle. Crossing roads are resolved by
+    subtracting earlier ribbons from later ones. `Soup::build` then welds
+    points within 5 mm, inserts any position lying on a polygon's edge into
+    that polygon (the T-junction repair - a ribbon row vertex on the terrain
+    side of the outline, say), and triangulates without adding boundary
+    vertices. Every cell that shares an edge with a cut cell's non-corner
+    vertex is cut too (a worklist), so a cut cell never leaves a neighbour's
+    straight edge as a T-junction; on a steep cut face that height error
+    would be decimetres. Vertex heights are `Terrain::height` at each
+    position - never interpolated - so physics and rendering read one
+    surface (`the_drawn_road_surface_matches_the_height_physics_reads`).
+    The ribbon is always packed gravel (or a deck over water): the
+    cut/fill classes describe the *embankment*, and drawn along the road
+    itself read as bands of rock and earth striping the carriageway, so they
+    now colour only the terrain beside it. There is still no texture/UV
+    pipeline (surface detail is procedural noise sampled by world position),
+    so the ribbon carries no directional UVs; `--no-ribbon` switches back to
+    the old grid tessellation for A/B comparison, and `--road-tour` saves
+    screenshots of representative road spots.
 
 ## Settlements
 

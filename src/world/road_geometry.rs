@@ -22,8 +22,11 @@
 //!    used to rule out an infeasible step outright, now enforced on the
 //!    smoothed, continuous profile rather than only at the coarse routing
 //!    grid's own 16 m stations.
-//! 4. [`stamp_edge`] marches the relaxed centreline at the overlay's own
-//!    0.5 m resolution and stamps a cross-section at every station: full
+//! 4. [`cross_sections`] fits a second, smooth curve (height included)
+//!    through the relaxed stations and cuts it into cross-sections every
+//!    [`CROSS_SECTION_STEP`] metres; [`stamp_edge`] then stamps the strips
+//!    between consecutive ones - flat across the carriageway, continuous
+//!    along it - at the overlay's own 0.5 m resolution: full
 //!    override (`weight = 1`) within the profile's `half_width`, smoothstep
 //!    down to `0` over an embankment margin beyond it - a fixed floor
 //!    ([`EMBANKMENT_MARGIN`]) widened per station to whatever
@@ -500,7 +503,7 @@ pub(crate) struct Station {
 ///
 /// The edge's fixed end point can land behind the last station the spacing
 /// filter kept ([`drop_near_duplicate_stations`]), leaving a hook a few
-/// metres long. That is harmless to a capsule stamp, but a road surface built
+/// metres long. That is harmless to a naive stamp, but a road surface built
 /// from cross-sections (see [`cross_sections`]) folds over itself there and
 /// leaves a hole where the two halves disagree. No real road turns that
 /// sharply at a station - curvature is bounded well under it - so such a tip
