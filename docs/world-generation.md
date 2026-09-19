@@ -117,7 +117,13 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   ground, fills over it, runs level, or crosses water (a bridge-flagged
   causeway with no deck geometry or collision of its own - that needs #37,
   which doesn't exist yet). Past either end of an edge a rounded apron falls
-  off from the end point.
+  off from the end point. The embankment margin comes from the depth of cut
+  or fill against noisy natural ground, so it is box-blurred along the road
+  (about 12 m) and interpolated across each strip; taken per cross-section it
+  made adjacent strips fade over different widths, a comb of tall thin shards
+  down the face (`the_embankment_fades_evenly_along_the_road`). A 0.75 m
+  full-weight shoulder past the drivable edge keeps the ribbon's outline on a
+  clean plateau rather than the overlay's half-metre staircase.
 
   An earlier version stamped each straight segment as its own ramp along its
   own direction and had neighbours defer to each other at joints. At a bend
@@ -200,8 +206,19 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     [`src/ribbon.rs`](../src/ribbon.rs)). The drivable surface is no longer
     tessellated by the shared terrain grid at all. `Terrain` keeps one
     `Ribbon` per edge, built from the very cross-sections the stamp used
-    (rows every 2 m, six 3 m columns across), so the outline is a true
-    curve and the mesh agrees with the stamped height by construction.
+    (rows every 2 m, six 3 m columns across the carriageway), so the outline
+    is a true curve and the mesh agrees with the stamped height by
+    construction. The ribbon does not stop at the road's edge: each row also
+    reaches out across the flat shoulder and the whole embankment, to where
+    the stamp's weight falls to zero, in bands (a vertex at the shoulder's
+    edge, then four more out to the outer edge, closest together near the
+    road). Left to the terrain grid, one triangle spanned the corner where
+    the shoulder turns into a cut or fill face; it interpolated the flat
+    road's shading normal up a near-vertical wall, which read as pale
+    wedges fanning up the face at every row. Banded like this, the verge is
+    tessellated as evenly as the road however steep it is. Its outer edge is
+    capped at 0.6 of the local turn radius so cross-sections cannot fold over
+    each other on the inside of a bend.
     Per chunk, `ribbon::corridor` cuts every terrain-grid cell the ribbon
     touches along the ribbon's outline (`clip.rs`: Sutherland-Hodgman
     against each row's quad, transverse planes first so a plane's seam

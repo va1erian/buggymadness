@@ -238,7 +238,10 @@ impl Terrain {
             .sections
             .iter()
             .filter_map(|sections| {
-                let rows: Vec<(Vec2, Vec2)> = sections.iter().map(|s| (s.pos, s.normal)).collect();
+                let rows: Vec<(Vec2, Vec2, f32)> = sections
+                    .iter()
+                    .map(|s| (s.pos, s.normal, s.extent))
+                    .collect();
                 Ribbon::from_rows(
                     &rows,
                     crate::world::roads::GRADED.half_width,

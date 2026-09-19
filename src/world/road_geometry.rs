@@ -582,6 +582,29 @@ fn drop_near_duplicate_stations(points: &mut Vec<Vec2>) {
 /// the same rows, so what is drawn is what is driven on.
 pub(crate) const CROSS_SECTION_STEP: f32 = 2.0;
 
+/// Cross-sections either side over which the embankment margin is averaged
+/// (a box blur, applied [`stamp_edge`]'s few times over) - about 12 m of road.
+const MARGIN_BLUR_RADIUS: usize = 6;
+
+/// `values` box-blurred `passes` times with a window of `radius` samples each
+/// side, clamped at the ends - which approaches a Gaussian and never
+/// overshoots, so a margin can neither shrink below its neighbours' range nor
+/// grow past it.
+fn smooth_along(values: &[f32], radius: usize, passes: usize) -> Vec<f32> {
+    let mut current = values.to_vec();
+    for _ in 0..passes {
+        let n = current.len();
+        current = (0..n)
+            .map(|i| {
+                let lo = i.saturating_sub(radius);
+                let hi = (i + radius).min(n - 1);
+                current[lo..=hi].iter().sum::<f32>() / (hi - lo + 1) as f32
+            })
+            .collect();
+    }
+    current
+}
+
 /// How far past the drivable half-width the stamp stays at full weight - see
 /// [`stamp_edge`].
 const SHOULDER: f32 = 0.75;
@@ -594,6 +617,11 @@ pub(crate) struct CrossSection {
     pub(crate) pos: Vec2,
     pub(crate) height: f32,
     pub(crate) normal: Vec2,
+    /// How far from the centre, across the road, the stamp's weight reaches
+    /// zero: the drivable half-width, the shoulder and the embankment
+    /// margin. Filled in by [`stamp_edge`]; zero from [`cross_sections`]
+    /// alone. The ribbon mesh tessellates out to here.
+    pub(crate) extent: f32,
 }
 
 /// The smooth road surface for one edge: a Catmull-Rom curve through the
@@ -665,6 +693,7 @@ pub(crate) fn cross_sections(stations: &[Station]) -> Vec<CrossSection> {
                 pos: samples[i].0,
                 height: samples[i].1,
                 normal: (ahead - behind).normalize_or_zero().perp(),
+                extent: 0.0,
             }
         })
         .collect()
@@ -776,7 +805,7 @@ fn stamp_edge(
 ) -> EdgeSurface {
     let stations = relaxed_centreline(terrain, edge, profile);
     let station_positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
-    let sections = cross_sections(&stations);
+    let mut sections = cross_sections(&stations);
     if sections.len() < 2 {
         return EdgeSurface {
             stations: station_positions,
@@ -806,6 +835,16 @@ fn stamp_edge(
         } else {
             ROAD_FLAT
         });
+    }
+    // The cut or fill depth is measured against noisy natural ground, so the
+    // margin it implies jumps from one 2 m cross-section to the next. Left
+    // as is, adjacent strips fade the embankment out over different widths
+    // and the difference reads as a comb of tall thin shards down the face.
+    // Blur it along the road, and (below) interpolate it across each strip
+    // rather than switching at the strip's midpoint.
+    let margins = smooth_along(&margins, MARGIN_BLUR_RADIUS, 3);
+    for (section, margin) in sections.iter_mut().zip(&margins) {
+        section.extent = profile.half_width + SHOULDER + margin;
     }
     // The stamp's full-weight plateau reaches a little past the drivable
     // half-width - the ribbon mesh draws the carriageway to exactly
@@ -859,14 +898,14 @@ fn stamp_edge(
             let Some((t, lateral)) = strip_coordinates(pos, a, b) else {
                 continue;
             };
-            // The nearer cross-section decides class and margin.
+            // The nearer cross-section decides the class; the margin blends.
             let near = if t < 0.5 { i } else { i + 1 };
             claim(
                 pos,
                 lateral.abs(),
                 a.height + (b.height - a.height) * t,
                 surfaces[near],
-                margins[near],
+                margins[i] + (margins[i + 1] - margins[i]) * t,
             );
         }
     }
@@ -1032,6 +1071,72 @@ mod tests {
         assert!(
             off * 200 <= checked,
             "carriageway is not flat across its width: {off} of {checked} samples off by over 6 cm (worst {worst:.2} m)"
+        );
+    }
+
+    #[test]
+    fn smoothing_the_margin_keeps_it_inside_its_own_range() {
+        let raw = [2.5, 2.5, 9.0, 2.5, 2.5, 14.0, 2.5, 2.5];
+        let blurred = smooth_along(&raw, 2, 3);
+        assert_eq!(blurred.len(), raw.len());
+        for v in &blurred {
+            assert!((2.5..=14.0).contains(v), "{v} escaped [2.5, 14]");
+        }
+        // The spikes are spread out: no neighbouring pair differs by more
+        // than a fraction of the raw jump.
+        let worst_step = blurred
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst_step < 3.0, "still jumps {worst_step}");
+        assert_eq!(smooth_along(&[4.0; 5], 2, 3), vec![4.0; 5]);
+    }
+
+    /// The embankment beside a road must fade out evenly along it. Its width
+    /// follows the cut or fill depth, which is measured against noisy natural
+    /// ground; taken per 2 m cross-section that made adjacent strips fade
+    /// over different widths, a comb of tall thin shards down the face.
+    /// Measured on the seed a player reported it on: the overlay weight a few
+    /// metres into the verge, at consecutive cross-sections, must not lurch.
+    #[test]
+    fn the_embankment_fades_evenly_along_the_road() {
+        let terrain = Terrain::new(169359196);
+        let network = roads::generate(&terrain, &GRADED);
+        let mut steps = 0usize;
+        let mut big = 0usize;
+        let mut worst = 0.0f32;
+        for edge in &network.edges {
+            let mut overlay = Overlay::new();
+            stamp_edge(&terrain, edge, &GRADED, &mut overlay);
+            let sections = cross_sections(&relaxed_centreline(&terrain, edge, &GRADED));
+            for pair in sections
+                .windows(2)
+                .skip(2)
+                .take(sections.len().saturating_sub(6))
+            {
+                for side in [-1.0f32, 1.0] {
+                    let weight_at = |s: &CrossSection| {
+                        let p = s.pos + s.normal * side * (GRADED.half_width + SHOULDER + 2.0);
+                        overlay.sample(p.x, p.y).weight
+                    };
+                    let (a, b) = (weight_at(&pair[0]), weight_at(&pair[1]));
+                    if a > 0.0 && b > 0.0 {
+                        worst = worst.max((a - b).abs());
+                        if (a - b).abs() > 0.2 {
+                            big += 1;
+                        }
+                        steps += 1;
+                    }
+                }
+            }
+        }
+        assert!(steps > 500, "only {steps} verge samples");
+        // A handful of genuine lurches (a road crossing its own embankment,
+        // an end apron) are expected; a comb of them along the whole face -
+        // about one step in twenty before the margin was smoothed - is not.
+        assert!(
+            big * 500 <= steps,
+            "verge weight jumps by over 0.2 in {big} of {steps} steps (worst {worst:.2})"
         );
     }
 

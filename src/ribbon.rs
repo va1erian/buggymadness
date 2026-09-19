@@ -55,11 +55,42 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// One road edge as a strip: `rows[i]` is the `(left, right)` outline point
-/// pair at the i-th cross-section, in world coordinates.
+/// How far past the road's own edge the ribbon's flat shoulder runs before
+/// the embankment proper begins - `road_geometry::SHOULDER`, kept in step by
+/// [`Ribbon::from_rows`]'s caller passing extents that already include it.
+const SHOULDER_BAND: f32 = 0.75;
+
+/// Where the embankment's lateral band boundaries fall, as fractions of the
+/// span from the shoulder's edge to the outer extent: closer together near
+/// the road, where the ground turns sharply from flat to slope, and where a
+/// cut or fill face is steepest.
+const BANK_FRACTIONS: [f32; 4] = [0.2, 0.45, 0.75, 1.0];
+
+/// Never tessellate a verge narrower than this (metres beyond the shoulder),
+/// however tight the bend caps it.
+const MIN_BANK: f32 = 1.0;
+/// Fraction of the local turn radius a verge may reach across on the inside
+/// of a bend, before the cross-sections would cross over each other.
+const BANK_TURN_FRACTION: f32 = 0.6;
+
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    centre: Vec2,
+    normal: Vec2,
+    /// Lateral distance to the outer edge of the embankment.
+    extent: f32,
+}
+
+/// One road edge as a strip of cross-sections. Each row is a centre, the
+/// unit normal it runs along, and how far out it reaches; across it the
+/// ribbon has the carriageway (`columns` cells, `half_width` either side) and
+/// then, on each side, a shoulder band and the embankment bands out to the
+/// row's extent - all built from the same rows, so the whole verge is
+/// tessellated as evenly as the road, however steep the face.
 #[derive(Clone, Debug)]
 pub struct Ribbon {
-    rows: Vec<[Vec2; 2]>,
+    rows: Vec<Row>,
+    half_width: f32,
     columns: usize,
     min: Vec2,
     max: Vec2,
@@ -68,9 +99,22 @@ pub struct Ribbon {
 impl Ribbon {
     /// Builds a ribbon `half_width` either side of `centreline` (already
     /// smooth and evenly spaced - one row per point), with columns no wider
-    /// than `column_step`. `None` if there aren't two usable points.
+    /// than `column_step` and no embankment. `None` if there aren't two
+    /// usable points.
     #[cfg(test)]
     pub fn from_centreline(centreline: &[Vec2], half_width: f32, column_step: f32) -> Option<Self> {
+        Self::from_centreline_with_bank(centreline, half_width, column_step, 0.0)
+    }
+
+    /// [`Self::from_centreline`] with an embankment `bank` metres wide
+    /// (beyond the shoulder) either side.
+    #[cfg(test)]
+    pub fn from_centreline_with_bank(
+        centreline: &[Vec2],
+        half_width: f32,
+        column_step: f32,
+        bank: f32,
+    ) -> Option<Self> {
         let mut points: Vec<Vec2> = Vec::with_capacity(centreline.len());
         for &p in centreline {
             if points.last().is_none_or(|&q| q.distance(p) > 1e-3) {
@@ -78,41 +122,77 @@ impl Ribbon {
             }
         }
         let last = points.len().checked_sub(1)?;
-        let rows: Vec<(Vec2, Vec2)> = (0..points.len())
+        let rows: Vec<(Vec2, Vec2, f32)> = (0..points.len())
             .map(|i| {
                 let tangent =
                     (points[(i + 1).min(last)] - points[i.saturating_sub(1)]).normalize_or_zero();
-                (points[i], tangent.perp())
+                (points[i], tangent.perp(), half_width + SHOULDER_BAND + bank)
             })
             .collect();
         Self::from_rows(&rows, half_width, column_step)
     }
 
-    /// Builds a ribbon from cross-sections: each row is a centre point and
-    /// the unit normal the section runs along. `None` if there are fewer
-    /// than two.
-    pub fn from_rows(rows: &[(Vec2, Vec2)], half_width: f32, column_step: f32) -> Option<Self> {
+    /// Builds a ribbon from cross-sections: each row is a centre point, the
+    /// unit normal the section runs along, and the lateral distance at which
+    /// the embankment ends (`>= half_width` - equal to it for no embankment
+    /// and no shoulder). `None` if there are fewer than two rows.
+    pub fn from_rows(
+        rows: &[(Vec2, Vec2, f32)],
+        half_width: f32,
+        column_step: f32,
+    ) -> Option<Self> {
         if rows.len() < 2 {
             return None;
         }
-        let rows: Vec<[Vec2; 2]> = rows
+        let mut rows: Vec<Row> = rows
             .iter()
-            .map(|&(centre, normal)| {
-                let offset = normal * half_width;
-                [centre + offset, centre - offset]
+            .map(|&(centre, normal, extent)| Row {
+                centre,
+                normal,
+                extent: extent.max(half_width),
             })
             .collect();
+
+        // On the inside of a bend the cross-sections converge, and a verge
+        // wider than the turn's radius would fold them over each other. Cap
+        // each row's reach at a fraction of the radius the neighbouring
+        // normals imply, never below a minimum verge.
+        let n = rows.len();
+        let caps: Vec<f32> = (0..n)
+            .map(|i| {
+                let (a, b) = (&rows[i.saturating_sub(1)], &rows[(i + 1).min(n - 1)]);
+                let turn = a.normal.angle_between(b.normal).abs();
+                let run = a.centre.distance(b.centre);
+                if turn < 1e-4 || run < 1e-3 {
+                    f32::INFINITY
+                } else {
+                    BANK_TURN_FRACTION * run / turn
+                }
+            })
+            .collect();
+        for i in 0..n {
+            // The tightest cap among the row and its neighbours, so the
+            // verge's outer edge does not jump from row to row either.
+            let lo = i.saturating_sub(1);
+            let hi = (i + 1).min(n - 1);
+            let cap = caps[lo..=hi].iter().cloned().fold(f32::INFINITY, f32::min);
+            let floor = (half_width + SHOULDER_BAND + MIN_BANK).min(rows[i].extent);
+            rows[i].extent = rows[i].extent.min(cap).max(floor);
+        }
+
         let columns = ((2.0 * half_width / column_step).ceil() as usize).max(1);
         let mut min = Vec2::splat(f32::INFINITY);
         let mut max = Vec2::splat(f32::NEG_INFINITY);
         for row in &rows {
-            for p in row {
-                min = min.min(*p);
-                max = max.max(*p);
+            for side in [-1.0, 1.0] {
+                let p = row.centre + row.normal * (side * row.extent);
+                min = min.min(p);
+                max = max.max(p);
             }
         }
         Some(Self {
             rows,
+            half_width,
             columns,
             min,
             max,
@@ -128,21 +208,49 @@ impl Ribbon {
         self.rows.len()
     }
 
+    /// The point `offset` metres across row `row` (positive towards the
+    /// "left" outline), in `origin`-relative coordinates.
+    fn across(&self, row: usize, offset: f32, origin: Vec2) -> Vec2 {
+        let r = &self.rows[row];
+        r.centre + r.normal * offset - origin
+    }
+
     /// The point `column / columns` of the way from the left outline to the
     /// right at row `row`, in `origin`-relative coordinates.
     fn point(&self, row: usize, column: usize, origin: Vec2) -> Vec2 {
-        let [left, right] = self.rows[row];
-        let t = column as f32 / self.columns as f32;
-        // Endpoints are taken verbatim (not lerped) so the outline is
-        // bit-identical wherever it is referenced from.
-        let p = if column == 0 {
-            left
+        // Outline endpoints are computed directly (not lerped) so the
+        // outline is bit-identical wherever it is referenced from.
+        let hw = self.half_width;
+        let offset = if column == 0 {
+            hw
         } else if column == self.columns {
-            right
+            -hw
         } else {
-            left + (right - left) * t
+            hw - 2.0 * hw * column as f32 / self.columns as f32
         };
-        p - origin
+        self.across(row, offset, origin)
+    }
+
+    /// The lateral distances, on one side, of the shoulder and embankment
+    /// band boundaries at `row`: the road edge, the shoulder's edge, then out
+    /// to the row's extent.
+    fn bank_offsets(&self, row: usize) -> [f32; 2 + BANK_FRACTIONS.len()] {
+        let start = self.half_width + SHOULDER_BAND;
+        let span = (self.rows[row].extent - start).max(0.0);
+        let mut out = [0.0; 2 + BANK_FRACTIONS.len()];
+        out[0] = self.half_width;
+        out[1] = start;
+        for (k, f) in BANK_FRACTIONS.iter().enumerate() {
+            out[2 + k] = start + span * f;
+        }
+        out
+    }
+
+    /// The full width across row `row`, embankment included: left outer
+    /// point and right outer point.
+    fn outer(&self, row: usize, origin: Vec2) -> [Vec2; 2] {
+        let e = self.rows[row].extent;
+        [self.across(row, e, origin), self.across(row, -e, origin)]
     }
 }
 
@@ -207,6 +315,9 @@ impl Grid {
 pub enum Kind {
     Terrain,
     Road,
+    /// The shoulder and embankment: shaded like terrain, tessellated like the
+    /// road (see [`Ribbon`]).
+    Bank,
     /// A neighbouring chunk's cell, cut the way that chunk will cut it. Its
     /// points join the weld and the edge index - so this chunk's boundary
     /// cells learn which vertices the neighbour puts on the shared edge -
@@ -521,38 +632,57 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
     // Rows further than this outside the tile cannot affect it.
     let reach = 2.0 * grid.cell;
 
-    // Row regions per ribbon, and the row indices that matter.
-    let mut per_ribbon: Vec<Vec<(usize, RowRegion)>> = Vec::new();
+    // Per ribbon, per row that matters: the carriageway's own region and the
+    // full width's (embankment included), each with its bounding box.
+    struct Rows {
+        row: usize,
+        road: RowRegion,
+        full: RowRegion,
+    }
+    let mut per_ribbon: Vec<Vec<Rows>> = Vec::new();
     for ribbon in ribbons {
-        let mut regions = Vec::new();
+        let mut rows = Vec::new();
         for i in 0..ribbon.row_count().saturating_sub(1) {
-            let quad = [
+            let road_quad = [
                 ribbon.point(i, 0, grid.origin),
                 ribbon.point(i + 1, 0, grid.origin),
                 ribbon.point(i + 1, ribbon.columns, grid.origin),
                 ribbon.point(i, ribbon.columns, grid.origin),
             ];
-            let (min, max) = bounds_of(&quad);
+            let (a, b) = (
+                ribbon.outer(i, grid.origin),
+                ribbon.outer(i + 1, grid.origin),
+            );
+            let full_quad = [a[0], b[0], b[1], a[1]];
+            let (min, max) = bounds_of(&full_quad);
             if min.x > size + reach || max.x < -reach || min.y > size + reach || max.y < -reach {
                 continue;
             }
-            regions.push((
-                i,
+            // Edges: 0 left outline, 1 front, 2 right outline, 3 back.
+            // Transverse planes first - see `Convex::with_plane_order`.
+            let region = |quad: &[Vec2; 4]| {
+                let (min, max) = bounds_of(quad);
                 RowRegion {
-                    // Edges: 0 left outline, 1 front, 2 right outline, 3 back.
-                    // Transverse planes first - see `Convex::with_plane_order`.
-                    convex: Convex::from_polygon(&quad).with_plane_order(&[1, 3, 0, 2]),
+                    convex: Convex::from_polygon(quad).with_plane_order(&[1, 3, 0, 2]),
                     min,
                     max,
-                },
-            ));
+                }
+            };
+            rows.push(Rows {
+                row: i,
+                road: region(&road_quad),
+                full: region(&full_quad),
+            });
         }
-        per_ribbon.push(regions);
+        per_ribbon.push(rows);
     }
     if per_ribbon.iter().all(Vec::is_empty) {
         return None;
     }
-    let all_regions: Vec<&RowRegion> = per_ribbon.iter().flatten().map(|(_, r)| r).collect();
+    // The terrain grid is cut, and the touched cells decided, by the full
+    // width: road and embankment together.
+    let all_regions: Vec<&RowRegion> = per_ribbon.iter().flatten().map(|r| &r.full).collect();
+    let road_regions: Vec<&RowRegion> = per_ribbon.iter().flatten().map(|r| &r.road).collect();
 
     let mut soup = Soup::default();
     let mut replaced = vec![false; grid.cells * grid.cells];
@@ -660,35 +790,58 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
         }
     }
 
-    // Road: each ribbon's cells, minus earlier ribbons, clipped to the tile.
-    let mut earlier: Vec<&RowRegion> = Vec::new();
-    for (ribbon, regions) in ribbons.iter().zip(&per_ribbon) {
-        for (row, _) in regions {
+    // Road: each ribbon's cells, minus earlier ribbons' roads, clipped to the
+    // tile. Then the shoulder and embankment bands: minus *every* road (a
+    // road always wins over any embankment) and earlier ribbons' full width.
+    let mut earlier_road: Vec<&RowRegion> = Vec::new();
+    let mut earlier_full: Vec<&RowRegion> = Vec::new();
+    let subtract = |cell: &[Vec2; 4], blockers: &[&RowRegion]| -> Vec<Polygon> {
+        let (cmin, cmax) = bounds_of(cell);
+        let convexes: Vec<Convex> = blockers
+            .iter()
+            .filter(|r| r.overlaps(cmin, cmax))
+            .map(|r| r.convex.clone())
+            .collect();
+        if convexes.is_empty() {
+            vec![cell.to_vec()]
+        } else {
+            clip::partition(cell, &convexes).outside
+        }
+    };
+    for (ribbon, rows) in ribbons.iter().zip(&per_ribbon) {
+        for r in rows {
+            let row = r.row;
             for column in 0..ribbon.columns {
                 let cell = [
-                    ribbon.point(*row, column, grid.origin),
-                    ribbon.point(*row + 1, column, grid.origin),
-                    ribbon.point(*row + 1, column + 1, grid.origin),
-                    ribbon.point(*row, column + 1, grid.origin),
+                    ribbon.point(row, column, grid.origin),
+                    ribbon.point(row + 1, column, grid.origin),
+                    ribbon.point(row + 1, column + 1, grid.origin),
+                    ribbon.point(row, column + 1, grid.origin),
                 ];
-                let (cmin, cmax) = bounds_of(&cell);
-                let blockers: Vec<Convex> = earlier
-                    .iter()
-                    .filter(|r| r.overlaps(cmin, cmax))
-                    .map(|r| r.convex.clone())
-                    .collect();
-                let pieces = if blockers.is_empty() {
-                    vec![cell.to_vec()]
-                } else {
-                    clip::partition(&cell, &blockers).outside
-                };
-                for piece in pieces {
-                    let clipped = clip::clip_to_rect(&piece, tile_min, tile_max);
-                    soup.add(Kind::Road, clipped);
+                for piece in subtract(&cell, &earlier_road) {
+                    soup.add(Kind::Road, clip::clip_to_rect(&piece, tile_min, tile_max));
+                }
+            }
+
+            let (near, far) = (ribbon.bank_offsets(row), ribbon.bank_offsets(row + 1));
+            for side in [1.0f32, -1.0] {
+                for band in 0..near.len() - 1 {
+                    let cell = [
+                        ribbon.across(row, side * near[band], grid.origin),
+                        ribbon.across(row + 1, side * far[band], grid.origin),
+                        ribbon.across(row + 1, side * far[band + 1], grid.origin),
+                        ribbon.across(row, side * near[band + 1], grid.origin),
+                    ];
+                    let blockers: Vec<&RowRegion> =
+                        road_regions.iter().chain(&earlier_full).copied().collect();
+                    for piece in subtract(&cell, &blockers) {
+                        soup.add(Kind::Bank, clip::clip_to_rect(&piece, tile_min, tile_max));
+                    }
                 }
             }
         }
-        earlier.extend(regions.iter().map(|(_, r)| r));
+        earlier_road.extend(rows.iter().map(|r| &r.road));
+        earlier_full.extend(rows.iter().map(|r| &r.full));
     }
 
     Some(Corridor {
@@ -749,8 +902,9 @@ mod tests {
     fn ribbons() -> Vec<Ribbon> {
         let g = grid();
         let o = g.origin;
+        // Both carry a 5 m embankment, so the verge bands are exercised too.
         vec![
-            Ribbon::from_centreline(
+            Ribbon::from_centreline_with_bank(
                 &curved_road(
                     o + Vec2::new(-10.0, 12.0),
                     o + Vec2::new(80.0, 40.0),
@@ -759,10 +913,11 @@ mod tests {
                 ),
                 4.5,
                 3.0,
+                5.0,
             )
             .unwrap(),
             // Crosses the first, so overlap handling is exercised.
-            Ribbon::from_centreline(
+            Ribbon::from_centreline_with_bank(
                 &curved_road(
                     o + Vec2::new(30.0, -10.0),
                     o + Vec2::new(20.0, 80.0),
@@ -771,6 +926,7 @@ mod tests {
                 ),
                 4.5,
                 3.0,
+                5.0,
             )
             .unwrap(),
         ]
@@ -1042,9 +1198,12 @@ mod tests {
         let r = Ribbon::from_centreline(&line, 4.5, 3.0).unwrap();
         assert_eq!(r.columns, 3);
         assert_eq!(r.row_count(), 10);
-        // Consecutive rows are 9 m wide at every cross-section.
-        for row in &r.rows {
-            assert!((row[0].distance(row[1]) - 9.0).abs() < 1e-3);
+        // Every cross-section is 9 m wide across the carriageway.
+        for i in 0..r.row_count() {
+            let width = r
+                .point(i, 0, Vec2::ZERO)
+                .distance(r.point(i, r.columns, Vec2::ZERO));
+            assert!((width - 9.0).abs() < 1e-3);
         }
     }
 }
