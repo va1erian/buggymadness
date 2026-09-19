@@ -245,6 +245,27 @@ impl Convex {
     }
 }
 
+impl Convex {
+    /// [`Self::split`], except a polygon wholly on the far side of any one
+    /// plane is returned untouched. Cutting it plane by plane would still
+    /// leave seams along the *extended* lines of the earlier planes -
+    /// vertices nothing about the region calls for, and which a neighbour
+    /// that skipped the same region would not share. The price is that two
+    /// polygons sharing an edge no longer see the same sequence of cuts, so
+    /// their shared edge is only consistent after a T-junction repair
+    /// (`ribbon::Soup::build`); `split` alone keeps the bit-exact guarantee.
+    pub fn split_if_met(&self, poly: &[Vec2]) -> (Polygon, Vec<Polygon>) {
+        if self
+            .planes
+            .iter()
+            .any(|plane| poly.iter().all(|&p| plane.signed(p) <= 0.0))
+        {
+            return (Vec::new(), vec![poly.to_vec()]);
+        }
+        self.split(poly)
+    }
+}
+
 /// The result of cutting a polygon against a set of regions.
 #[derive(Clone, Debug, Default)]
 pub struct Partition {
@@ -260,12 +281,27 @@ pub struct Partition {
 /// `outside` together tile `poly` exactly, and are the same pieces for any
 /// polygon sharing an edge with it - see the module docs.
 pub fn partition(poly: &[Vec2], regions: &[Convex]) -> Partition {
+    partition_with(poly, regions, Convex::split_if_met)
+}
+
+/// [`partition`] applying every region's every plane (see [`Convex::split`]),
+/// so two polygons sharing an edge stay bit-exact along it without repair.
+#[cfg(test)]
+fn partition_exhaustive(poly: &[Vec2], regions: &[Convex]) -> Partition {
+    partition_with(poly, regions, Convex::split)
+}
+
+fn partition_with(
+    poly: &[Vec2],
+    regions: &[Convex],
+    split: fn(&Convex, &[Vec2]) -> (Polygon, Vec<Polygon>),
+) -> Partition {
     let mut result = Partition::default();
     let mut remainder = vec![poly.to_vec()];
     for region in regions {
         let mut next = Vec::new();
         for piece in remainder {
-            let (inside, outside) = region.split(&piece);
+            let (inside, outside) = split(region, &piece);
             if !inside.is_empty() {
                 result.inside.push(inside);
             }
@@ -542,7 +578,7 @@ mod tests {
         let mut area = 0.0;
         for r in 0..n {
             for c in 0..n {
-                let part = partition(&quad_at(c, r), &regions);
+                let part = partition_exhaustive(&quad_at(c, r), &regions);
                 let mut pieces = part.inside;
                 pieces.extend(part.outside);
                 area += total(&pieces);

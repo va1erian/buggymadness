@@ -340,11 +340,12 @@ const GRADED_DESIGN_SPEED: f32 = 18.0;
 /// nobody engineered for speed.
 const TRACK_DESIGN_SPEED: f32 = 9.0;
 
-/// [`GRADED`]'s half-width, in metres - a real two-lane-plus carriageway
-/// (9 m drivable) rather than a single-file track, wide enough that the
-/// buggy has genuine room to correct a line at speed without putting a
-/// wheel over the embankment edge.
-const GRADED_HALF_WIDTH: f32 = 4.5;
+/// [`GRADED`]'s half-width, in metres - a broad carriageway (18 m drivable,
+/// doubled from 9 m: a real two-lane-plus road's width is comfortable, but
+/// this game's buggy is fast and the road is the thing you steer by), wide
+/// enough that the buggy has genuine room to correct a line at speed
+/// without putting a wheel over the embankment edge.
+const GRADED_HALF_WIDTH: f32 = 9.0;
 /// [`TRACK`]'s half-width - narrower than [`GRADED_HALF_WIDTH`] (a track is
 /// still meant to read as worn-in rather than engineered) but wide enough
 /// (4.5 m drivable) for confident off-road driving rather than a

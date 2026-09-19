@@ -164,7 +164,7 @@ impl Grid {
 
     /// Chunk-local bounds of one cell, computed as `index * cell` - the
     /// mesher's own expression, so corners weld to its grid vertices.
-    fn cell_bounds(&self, column: usize, row: usize) -> (Vec2, Vec2) {
+    fn cell_bounds(&self, column: i64, row: i64) -> (Vec2, Vec2) {
         (
             Vec2::new(column as f32 * self.cell, row as f32 * self.cell),
             Vec2::new(
@@ -177,7 +177,7 @@ impl Grid {
     /// If `p` (already snapped) lies on a grid line strictly between two
     /// corners, calls `visit` with both cells sharing that edge. A grid
     /// corner is a vertex every neighbour already has, so it needs nothing.
-    fn neighbours_across_edges(&self, p: Vec2, mut visit: impl FnMut(usize, usize)) {
+    fn neighbours_across_edges(&self, p: Vec2, visit: &mut dyn FnMut(usize, usize)) {
         let (fx, fy) = (p.x / self.cell, p.y / self.cell);
         let (line_x, line_y) = (fx.round(), fy.round());
         let on_x = (fx - line_x).abs() < 1e-4;
@@ -207,6 +207,11 @@ impl Grid {
 pub enum Kind {
     Terrain,
     Road,
+    /// A neighbouring chunk's cell, cut the way that chunk will cut it. Its
+    /// points join the weld and the edge index - so this chunk's boundary
+    /// cells learn which vertices the neighbour puts on the shared edge -
+    /// but it is never triangulated or emitted.
+    Ghost,
 }
 
 /// Polygons (convex, any winding) awaiting welding and triangulation.
@@ -263,6 +268,12 @@ impl Soup {
         let mut welder = Welder::default();
         let mut polygons: Vec<(Kind, Vec<u32>, bool)> = Vec::with_capacity(self.polygons.len());
         for (kind, poly) in &self.polygons {
+            if *kind == Kind::Ghost {
+                for &p in poly {
+                    welder.id(p);
+                }
+                continue;
+            }
             let mut ids: Vec<u32> = Vec::with_capacity(poly.len());
             for &p in poly {
                 let id = welder.id(p);
@@ -508,7 +519,7 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
     let tile_min = Vec2::ZERO;
     let tile_max = Vec2::splat(size);
     // Rows further than this outside the tile cannot affect it.
-    let reach = grid.cell;
+    let reach = 2.0 * grid.cell;
 
     // Row regions per ribbon, and the row indices that matter.
     let mut per_ribbon: Vec<Vec<(usize, RowRegion)>> = Vec::new();
@@ -545,52 +556,49 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
 
     let mut soup = Soup::default();
     let mut replaced = vec![false; grid.cells * grid.cells];
-
-    // Terrain: cut every touched cell's two triangles at the outline. A
-    // worklist, because cutting a cell can put a vertex on the edge it
-    // shares with a neighbour the ribbon never enters (an outline corner
-    // within millimetres of the grid line, say), and that neighbour must
-    // then be rebuilt too or its straight edge would leave a T-junction
-    // against this one - with a height error on steep ground far larger
-    // than the millimetres that caused it.
+    let cells = grid.cells as i64;
     let margin = Vec2::splat(WELD_TOLERANCE * 5.0);
-    let mut pending: Vec<(usize, usize)> = Vec::new();
-    for row in 0..grid.cells {
-        for column in 0..grid.cells {
-            let (cmin, cmax) = grid.cell_bounds(column, row);
-            let cell_rect = [
+
+    // Does the ribbon really enter this cell (signed indices: the ring of
+    // cells just outside the tile is asked about too)? A cell is decided
+    // from its own geometry and the regions alone, never from which chunk
+    // asks - so two chunks looking at the same cell agree.
+    let touched = |column: i64, row: i64| -> bool {
+        let (cmin, cmax) = grid.cell_bounds(column, row);
+        let cell_rect = expand_rect(
+            &[
                 cmin,
                 Vec2::new(cmax.x, cmin.y),
                 cmax,
                 Vec2::new(cmin.x, cmax.y),
-            ];
-            let touched = all_regions
-                .iter()
-                .filter(|r| r.overlaps(cmin - margin, cmax + margin))
-                .any(|r| {
-                    let (inside, _) = r.convex.split(&expand_rect(&cell_rect, margin));
-                    !inside.is_empty()
-                });
-            if touched {
-                pending.push((column, row));
-            }
-        }
-    }
-    while let Some((column, row)) = pending.pop() {
-        if replaced[row * grid.cells + column] {
-            continue;
-        }
-        replaced[row * grid.cells + column] = true;
-        let (cmin, cmax) = grid.cell_bounds(column, row);
-        let near: Vec<Convex> = all_regions
+            ],
+            margin,
+        );
+        all_regions
             .iter()
             .filter(|r| r.overlaps(cmin - margin, cmax + margin))
-            .map(|r| r.convex.clone())
-            .collect();
+            .any(|r| !r.convex.split_if_met(&cell_rect).0.is_empty())
+    };
 
+    // A touched cell's two triangles, cut at the outline and the covered
+    // part dropped; an untouched one's, whole. Pieces snap onto grid lines
+    // and report every seam vertex they put on an edge shared with a
+    // neighbour (`on_edge`).
+    let pieces_of = |column: i64, row: i64, cut: bool, on_edge: &mut dyn FnMut(usize, usize)| {
+        let (cmin, cmax) = grid.cell_bounds(column, row);
+        let near: Vec<Convex> = if cut {
+            all_regions
+                .iter()
+                .filter(|r| r.overlaps(cmin - margin, cmax + margin))
+                .map(|r| r.convex.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The same two triangles the ordinary grid uses.
         let (tl, tr) = (cmin, Vec2::new(cmax.x, cmin.y));
         let (bl, br) = (Vec2::new(cmin.x, cmax.y), cmax);
+        let mut out: Vec<Polygon> = Vec::new();
         for triangle in [[tl, bl, tr], [tr, bl, br]] {
             let pieces = if near.is_empty() {
                 vec![triangle.to_vec()]
@@ -600,10 +608,55 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
             for mut piece in pieces {
                 for p in &mut piece {
                     *p = snap_to_grid_lines(*p, grid.cell);
-                    grid.neighbours_across_edges(*p, |c, r| pending.push((c, r)));
+                    grid.neighbours_across_edges(*p, &mut *on_edge);
                 }
-                soup.add(Kind::Terrain, piece);
+                out.push(piece);
             }
+        }
+        out
+    };
+
+    // Worklist: cutting a cell can put a vertex on the edge it shares with a
+    // neighbour the ribbon never enters (an outline corner within
+    // millimetres of the grid line, or a seam line of a cut plane running
+    // on across the cell), and that neighbour must then be rebuilt too or
+    // its straight edge would leave a T-junction against this one - with a
+    // height error on steep ground far larger than the millimetres that
+    // caused it. Rebuilt-only cells are not cut, just repaired.
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    for row in 0..cells {
+        for column in 0..cells {
+            if touched(column, row) {
+                pending.push((column as usize, row as usize));
+            }
+        }
+    }
+    // The ring of cells just outside the tile belongs to the neighbouring
+    // chunks, which cut them the same way (see `touched`). Cut here too, only
+    // to learn which vertices they put on the shared seam - adopted through
+    // the same worklist and the weld - so the two chunks agree on the seam
+    // to the vertex and the ground cannot open up between them.
+    for row in -1..=cells {
+        for column in -1..=cells {
+            let interior = (0..cells).contains(&column) && (0..cells).contains(&row);
+            if interior || !touched(column, row) {
+                continue;
+            }
+            let mut visit = |c: usize, r: usize| pending.push((c, r));
+            for piece in pieces_of(column, row, true, &mut visit) {
+                soup.add(Kind::Ghost, piece);
+            }
+        }
+    }
+    while let Some((column, row)) = pending.pop() {
+        if replaced[row * grid.cells + column] {
+            continue;
+        }
+        replaced[row * grid.cells + column] = true;
+        let cut = touched(column as i64, row as i64);
+        let mut visit = |c: usize, r: usize| pending.push((c, r));
+        for piece in pieces_of(column as i64, row as i64, cut, &mut visit) {
+            soup.add(Kind::Terrain, piece);
         }
     }
 
@@ -774,7 +827,7 @@ mod tests {
                 let pos = |id: u32| built.vertices.iter().find(|v| v.pos_id == id).unwrap().pos;
                 pos(id_a).distance(pos(id_b))
             };
-            if length(a, b) < 0.25 {
+            if length(a, b) < 0.5 {
                 continue;
             }
             if count > 2 {

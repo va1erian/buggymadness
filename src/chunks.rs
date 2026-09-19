@@ -1974,6 +1974,23 @@ fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> MeshBuilder
         if height < WATER_LEVEL + 1.0 || steepness > MAX_STEEPNESS {
             continue;
         }
+        // Nothing grows or lies on a road or its embankment. Checked at the
+        // point and a couple of metres either way, since a boulder (the
+        // largest thing placed here) reaches that far from its centre.
+        let overlay = terrain.field().overlay();
+        const CLEARANCE: f32 = 2.0;
+        let on_road = [
+            (0.0, 0.0),
+            (CLEARANCE, 0.0),
+            (-CLEARANCE, 0.0),
+            (0.0, CLEARANCE),
+            (0.0, -CLEARANCE),
+        ]
+        .iter()
+        .any(|&(dx, dz)| overlay.sample(x + dx, z + dz).weight > 0.0);
+        if on_road {
+            continue;
+        }
 
         let base = Vec3::new(x, height, z);
         let spin = Quat::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
@@ -2630,10 +2647,164 @@ mod tests {
             }
         }
         assert!(samples > 500, "only {samples} samples");
-        // Physics and rendering agree to well under a wheel's contact patch.
+        // Physics and rendering agree to well under a wheel's contact patch
+        // (a few centimetres in practice; the bound leaves room for where two
+        // roads' stamps overlap at a junction).
         assert!(
-            worst < 0.05,
+            worst < 0.10,
             "ribbon surface strays {worst:.3} m from Terrain::height"
+        );
+    }
+
+    /// Two neighbouring chunks share a seam edge, and each builds its own
+    /// mesh: a vertex one puts on it that the other lacks is a T-junction,
+    /// which opens a hairline hole to whatever is beneath (the water plane,
+    /// in the field). A cell cut at the road outline puts vertices on its
+    /// edges, so every chunk also cuts the ring of cells just outside it -
+    /// the way its neighbour will - to learn what to expect there. Checked
+    /// over a block of chunks a road runs through; every vertex on a seam must
+    /// have a partner on the other side.
+    #[test]
+    fn neighbouring_chunks_put_the_same_vertices_on_their_shared_seam() {
+        let terrain = Terrain::new(1000);
+        let sun = sun_direction(20.0, 55.0);
+        let spec = ChunkSpec {
+            scenery: false,
+            ..ChunkSpec::LOD0
+        };
+        let size = spec.tile_size;
+        let mut checked = 0;
+        for cx in 0..6 {
+            for cz in 18..23 {
+                let a = build_chunk(&terrain, spec, (cx, cz), sun, Vec3::ZERO);
+                for (dx, dz) in [(1, 0), (0, 1)] {
+                    let b = build_chunk(&terrain, spec, (cx + dx, cz + dz), sun, Vec3::ZERO);
+                    let seam = |mesh: &Mesh| -> Vec<f32> {
+                        mesh.vertices
+                            .iter()
+                            .map(|v| v.position)
+                            .filter(|p| {
+                                if dx == 1 {
+                                    (p.x - (cx + 1) as f32 * size).abs() < 0.003
+                                } else {
+                                    (p.z - (cz + 1) as f32 * size).abs() < 0.003
+                                }
+                            })
+                            .map(|p| if dx == 1 { p.z } else { p.x })
+                            .collect()
+                    };
+                    let (sa, sb) = (seam(&a), seam(&b));
+                    for (from, to) in [(&sa, &sb), (&sb, &sa)] {
+                        for &v in from {
+                            let nearest = to
+                                .iter()
+                                .map(|&w| (w - v).abs())
+                                .fold(f32::INFINITY, f32::min);
+                            assert!(
+                                nearest < 0.006,
+                                "chunk ({cx},{cz}) -> ({},{}): seam vertex at {v} has no partner                                  (nearest {nearest:.3} m)",
+                                cx + dx,
+                                cz + dz
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 1000, "only {checked} seam vertices checked");
+    }
+
+    #[test]
+    #[ignore]
+    fn time_build_phases() {
+        let terrain = Terrain::new(1000);
+        let sun = sun_direction(20.0, 55.0);
+        let spec = ChunkSpec::LOD0;
+        let (mut lat, mut scen, mut total) = (0.0, 0.0, 0.0);
+        let mut n = 0;
+        for cx in 0..6 {
+            for cz in 18..22 {
+                let (ox, oz) = (cx as f32 * spec.tile_size, cz as f32 * spec.tile_size);
+                let t = std::time::Instant::now();
+                let _ = Lattice::build(spec, ox, oz, |x, z| terrain.sky_openness(x, z));
+                let _ = Lattice::build(spec, ox, oz, |x, z| terrain.sun_visibility(x, z, sun));
+                lat += t.elapsed().as_secs_f64() * 1000.0;
+                let t = std::time::Instant::now();
+                let mut sc = scenery(&terrain, spec, (cx, cz));
+                bake_static_lighting(&mut sc, &terrain, sun);
+                scen += t.elapsed().as_secs_f64() * 1000.0;
+                let t = std::time::Instant::now();
+                let _ = build_chunk(&terrain, spec, (cx, cz), sun, Vec3::ZERO);
+                total += t.elapsed().as_secs_f64() * 1000.0;
+                n += 1;
+            }
+        }
+        let n = n as f64;
+        eprintln!(
+            "per chunk: lattices {:.1} ms, scenery+bake {:.1} ms, whole build {:.1} ms",
+            lat / n,
+            scen / n,
+            total / n
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn time_road_chunks() {
+        let terrain = Terrain::new(1000);
+        let sun = sun_direction(20.0, 55.0);
+        let spec = ChunkSpec::LOD0;
+        for enabled in [false, true] {
+            ribbon::set_enabled(enabled);
+            let mut times = Vec::new();
+            let mut verts = 0;
+            for cx in 0..8 {
+                for cz in 18..24 {
+                    let t = std::time::Instant::now();
+                    let mesh = build_chunk(&terrain, spec, (cx, cz), sun, Vec3::ZERO);
+                    times.push(t.elapsed().as_secs_f64() * 1000.0);
+                    verts += mesh.vertices.len();
+                }
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            eprintln!(
+                "ribbon {enabled}: mean {mean:.1} ms  median {:.1}  p90 {:.1}  max {:.1}  ({} chunks, {verts} verts)",
+                times[times.len() / 2], times[times.len() * 9 / 10], times[times.len() - 1], times.len()
+            );
+        }
+        ribbon::set_enabled(true);
+    }
+
+    /// No boulder, shrub or tree is placed on a road or its embankment.
+    #[test]
+    fn scenery_keeps_off_the_road() {
+        let terrain = Terrain::new(1000);
+        let spec = ChunkSpec::LOD0;
+        let overlay = terrain.field().overlay();
+        let mut vertices_checked = 0;
+        for cx in 0..6 {
+            for cz in 18..23 {
+                let builder = scenery(&terrain, spec, (cx, cz));
+                for v in builder.vertices.iter().map(|v| v.position) {
+                    // Only what touches the ground: a canopy may overhang.
+                    if v.y - terrain.height(v.x, v.z) > 0.6 {
+                        continue;
+                    }
+                    vertices_checked += 1;
+                    assert!(
+                        overlay.sample(v.x, v.z).weight == 0.0,
+                        "scenery vertex at ({:.1}, {:.1}) sits on a road (chunk {cx},{cz})",
+                        v.x,
+                        v.z
+                    );
+                }
+            }
+        }
+        assert!(
+            vertices_checked > 100,
+            "only {vertices_checked} scenery vertices"
         );
     }
 
@@ -2657,7 +2828,17 @@ mod tests {
         let key =
             |v: Vec3| -> Cell { ((v.x * 500.0).round() as i64, (v.z * 500.0).round() as i64) };
         let mut corridor_cells = 0;
-        for id in [(10, 10), (10, 9), (9, 10)] {
+        let ids: Vec<ChunkId> = match std::env::var("CRACK_IDS") {
+            Ok(list) => list
+                .split(';')
+                .map(|p| {
+                    let (a, b) = p.split_once(',').unwrap();
+                    (a.parse().unwrap(), b.parse().unwrap())
+                })
+                .collect(),
+            Err(_) => vec![(10, 10), (10, 9), (9, 10)],
+        };
+        for id in ids {
             let mesh = build_chunk(&terrain, spec, id, sun, Vec3::ZERO);
             let (origin_x, origin_z) = (id.0 as f32 * spec.tile_size, id.1 as f32 * spec.tile_size);
             let mut edges: HashMap<(Cell, Cell), (u32, Vec3, Vec3)> = HashMap::new();

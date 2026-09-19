@@ -1,0 +1,86 @@
+# Measuring performance
+
+How performance was measured while building the road ribbon mesh
+(anxietism/buggymadness#78), and how to repeat it. Every number is only
+meaningful next to another taken **on the same machine, seed and build
+profile** - this machine's run-to-run noise is several milliseconds, so a
+single run proves nothing; repeat and compare.
+
+Always `--release`, and always pass `--seed` (1000 is the project's
+convention). A benchmark whose seed moves is not a benchmark.
+
+## The tools
+
+| What | Command | Measures |
+| --- | --- | --- |
+| Chunk geometry size | `--geom-stats` | Vertex/index counts of the streamed chunks. CPU only, no window. **Centred on the origin**, so it says nothing about a road that is not near it (seed 1000's nearest road is 1.4 km away). |
+| Standing frame time | `--road-tour` | Average and worst frame time at six road spots (bend, steepest grade, nearest road; high and low views), 60 frames each after 30 settle frames, and saves a screenshot of each. |
+| **Frame time while streaming** | `--road-flight` | Flies a camera along the longest road at 30 m/s for 900 frames, chunks streaming in as it goes, and prints frame-time percentiles (mean, median, p95, p99, worst, count over 25 ms) plus **`game.update` CPU time** (physics + chunk streaming) separately. This is the one that sees hitching. |
+| Chunk build cost | `cargo test --release -- --ignored time_road_chunks --nocapture` | Wall time of `build_chunk` over 48 chunks a road runs through, ribbon on versus off: mean, median, p90, max. |
+| Where a build spends its time | `cargo test --release -- --ignored time_build_phases --nocapture` | Per-chunk split of the lighting lattices, scenery + lighting bake, and the whole build. |
+| Stamp cost | `--road-stats` | Time to stamp the road network into the overlay (startup cost, once per seed). |
+| Handling regression | `--bench 6 --seconds 60` | Autopilot fleet. Insensitive to roads (the autopilot drives mostly off-road) - it only says the world still drives. |
+
+`--no-ribbon` switches the road back to the previous grid tessellation, so any
+of the above can be A/B'd within one binary. `--spawn-at x,y,z,yaw,pitch
+--shot` saves one screenshot from exactly that pose (the five numbers a
+screenshot's own filename carries) and exits.
+
+## Comparing against an older commit
+
+`--no-ribbon` only undoes the mesher; the road *stamp* changed too. For a true
+before/after, build the old commit in a throwaway worktree and copy the
+benchmark flag onto it:
+
+```bash
+git worktree add /tmp/base <old-commit>
+# add the --road-flight option and road_flight() from src/main.rs to
+# /tmp/base/src/main.rs (it only needs Game, Terrain::road_centrelines and
+# free_cam, all of which the road commit already has)
+CARGO_TARGET_DIR=<this repo>/target cargo build --release   # in /tmp/base
+cp <this repo>/target/release/buggymadness.exe base.exe     # before it is overwritten
+```
+
+Sharing the target directory reuses the compiled dependencies, so the second
+build only recompiles the crate. **Copy the executable out before building the
+other side** - both write `target/release/buggymadness.exe`.
+
+Then alternate the two binaries, at least three runs each:
+
+```bash
+for i in 1 2 3; do base.exe --road-flight --seed 1000; new.exe --road-flight --seed 1000; done
+```
+
+Alternating (rather than all of one, then all of the other) keeps thermal and
+background-load drift from landing on one side.
+
+## What was found (seed 1000, this machine)
+
+- **Chunk build, road chunks**: about 13 ms per chunk either way. The ribbon is
+  not slower than the grid tessellation it replaced (mean 13.2 ms vs 14-18 ms,
+  max 23 vs 41 ms, across runs).
+- **Where a chunk build goes**: of ~12.7 ms, ~1 ms is the lighting lattices and
+  ~6.9 ms is scenery generation plus its per-vertex lighting bake. The terrain
+  itself is the rest.
+- **Streaming**: `game.update` is over 8 ms on ~14% of frames while flying,
+  p95 ~17 ms, p99 ~26 ms, worst ~37 ms - a single chunk build landing in a
+  frame. This is **identical to the commit before the ribbon work** (base p95
+  16.7-17.5 ms, new 16.9-17.5 ms across three alternated runs), so the
+  hitching is a property of building chunks on the main thread, not something
+  the ribbon introduced.
+- **Startup**: stamping the road network went from 195 ms to ~280 ms for seed
+  1000 (once, at world generation).
+- **A frame-time budget for chunk builds did not help**: capping chunk building
+  per frame by time (always at least one build, a second only if the first left
+  room) changed nothing measurable, because the base already builds about one
+  chunk per frame - the cost is the single 13 ms build itself. It was reverted.
+
+## What would actually fix the hitching
+
+Build chunks on a worker thread. `build_chunk` only reads the `Terrain`, so it
+is a good fit: give the worker an `Arc<Terrain>`, send it `(id, spec, sun,
+centre)` jobs and collect finished `Mesh`es each frame. It is not done here
+because it needs `Game::terrain` to become an `Arc`, a stale-result rule for
+when the spec or seed changes mid-flight, and a synchronous fallback for
+`prime` and any wasm build. Cheaper wins exist too: the scenery lighting bake
+is more than half of a chunk's build cost.

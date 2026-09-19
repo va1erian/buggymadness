@@ -1211,6 +1211,10 @@ struct Options {
     /// steepest grade, the road nearest the origin) and save an oblique and
     /// a driver-height screenshot of each, then exit.
     road_tour: bool,
+    /// Fly a camera along the longest road at driving speed, streaming
+    /// chunks as it goes, and report frame-time percentiles - the
+    /// hitching a standing benchmark cannot see.
+    road_flight: bool,
     /// Draw roads with the old grid-based corridor tessellation instead of
     /// the dedicated ribbon mesh (`ribbon`), for A/B comparison.
     no_ribbon: bool,
@@ -1225,6 +1229,9 @@ struct Options {
     /// a screenshot filename already carries (see `save_screenshot`), so
     /// one can be pasted straight back in without re-deriving anything.
     spawn_at: Option<[f32; 5]>,
+    /// With `--spawn-at`: prime the chunks, save one screenshot from there
+    /// and exit, so a reported spot can be re-shot without a keypress.
+    shot: bool,
 }
 
 fn parse_args() -> Options {
@@ -1239,10 +1246,12 @@ fn parse_args() -> Options {
         render_bench: false,
         biome_tour: false,
         road_tour: false,
+        road_flight: false,
         no_ribbon: false,
         road_stats: false,
         settlement_stats: false,
         spawn_at: None,
+        shot: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1258,7 +1267,9 @@ fn parse_args() -> Options {
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
             "--road-tour" => options.road_tour = true,
+            "--road-flight" => options.road_flight = true,
             "--no-ribbon" => options.no_ribbon = true,
+            "--shot" => options.shot = true,
             "--road-stats" => options.road_stats = true,
             "--settlement-stats" => options.settlement_stats = true,
             "--spawn-at" => {
@@ -2012,6 +2023,93 @@ fn road_tour_waypoints(terrain: &Terrain) -> Vec<Waypoint> {
     waypoints
 }
 
+/// Flies a free camera along the longest road at 30 m/s and prints
+/// frame-time percentiles. Chunks stream in as it goes, so a slow chunk
+/// build shows up as a spike here even though a standing benchmark
+/// (`--road-tour`) never sees one.
+async fn road_flight(seed: u64) {
+    gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
+    let font = load_display_font().await;
+    let mut game = Game::new(seed, font);
+    game.start_race(seed);
+    game.noclip = true;
+
+    let Some(line) = game
+        .terrain
+        .road_centrelines()
+        .iter()
+        .max_by(|a, b| a.len().cmp(&b.len()))
+        .cloned()
+    else {
+        println!("road-flight: no roads on seed {seed}");
+        return;
+    };
+    let path: Vec<Vec3> = line
+        .iter()
+        .map(|p| Vec3::new(p.x, game.terrain.height(p.x, p.y) + 6.0, p.y))
+        .collect();
+    let start = path[0];
+    game.free_cam.position = start;
+    game.chunks.prime(&game.terrain, start, game.sun());
+
+    const SPEED: f32 = 30.0;
+    const FRAMES: usize = 900;
+    let mut distance = 0.0f32;
+    let mut times = Vec::with_capacity(FRAMES);
+    let mut updates: Vec<f32> = Vec::with_capacity(FRAMES);
+    for frame in 0..FRAMES {
+        distance += SPEED / 60.0;
+        // Position `distance` metres along the path.
+        let mut remaining = distance;
+        let mut eye = *path.last().unwrap();
+        let mut look = eye;
+        for pair in path.windows(2) {
+            let len = pair[0].distance(pair[1]);
+            if remaining <= len {
+                eye = pair[0].lerp(pair[1], remaining / len.max(1e-3));
+                look = pair[1] + (pair[1] - pair[0]);
+                break;
+            }
+            remaining -= len;
+        }
+        game.free_cam.position = eye;
+        game.free_cam.look_towards(look);
+        let dt = get_frame_time().min(MAX_FRAME_TIME);
+        let update_start = std::time::Instant::now();
+        game.update(dt);
+        let update_ms = update_start.elapsed().as_secs_f32() * 1000.0;
+        game.draw();
+        next_frame().await;
+        if frame >= 30 {
+            times.push(get_frame_time() * 1000.0);
+            updates.push(update_ms);
+        }
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = times.len();
+    let mean = times.iter().sum::<f32>() / n as f32;
+    println!(
+        "road-flight: {} frames, {:.0} m flown  mean {mean:.2} ms  median {:.2}  p95 {:.2}  p99 {:.2}  worst {:.2}  (frames over 25 ms: {})",
+        n,
+        distance,
+        times[n / 2],
+        times[n * 95 / 100],
+        times[n * 99 / 100],
+        times[n - 1],
+        times.iter().filter(|&&t| t > 25.0).count()
+    );
+    updates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let m = updates.len();
+    println!(
+        "  game.update (CPU: physics + chunk streaming): mean {:.2} ms  p95 {:.2}  p99 {:.2}  worst {:.2}  (over 8 ms: {})",
+        updates.iter().sum::<f32>() / m as f32,
+        updates[m * 95 / 100],
+        updates[m * 99 / 100],
+        updates[m - 1],
+        updates.iter().filter(|&&t| t > 8.0).count()
+    );
+}
+
 /// Saves the [`road_tour_waypoints`] screenshots, then exits - the road
 /// counterpart to [`biome_tour`], for looking at corridor geometry by eye.
 async fn road_tour(seed: u64) {
@@ -2025,11 +2123,13 @@ async fn road_tour(seed: u64) {
     println!("road-tour: seed {seed}, {} waypoints", waypoints.len());
 
     const SETTLE_FRAMES: usize = 30;
+    const TIMED_FRAMES: usize = 60;
     for waypoint in &waypoints {
         game.free_cam.position = waypoint.eye;
         game.free_cam.look_towards(waypoint.look_at);
         game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
-        for frame in 0..SETTLE_FRAMES {
+        let mut frame_times = Vec::with_capacity(TIMED_FRAMES);
+        for frame in 0..SETTLE_FRAMES + TIMED_FRAMES {
             let dt = get_frame_time().min(MAX_FRAME_TIME);
             game.update(dt);
             game.draw();
@@ -2037,7 +2137,19 @@ async fn road_tour(seed: u64) {
                 save_screenshot(&waypoint.label, waypoint.eye, game.free_cam.forward());
             }
             next_frame().await;
+            if frame >= SETTLE_FRAMES {
+                frame_times.push(get_frame_time());
+            }
         }
+        let avg = frame_times.iter().sum::<f32>() / frame_times.len() as f32;
+        let worst = frame_times.iter().cloned().fold(0.0f32, f32::max);
+        println!(
+            "  {:<22} avg {:>6.2} ms ({:>5.1} fps)  worst {:>6.2} ms",
+            waypoint.label,
+            avg * 1000.0,
+            1.0 / avg,
+            worst * 1000.0
+        );
     }
 }
 
@@ -2207,6 +2319,11 @@ async fn main() {
         return;
     }
 
+    if options.road_flight {
+        road_flight(seed).await;
+        return;
+    }
+
     if options.road_stats {
         road_stats(seed);
         return;
@@ -2251,6 +2368,20 @@ async fn main() {
             yaw.sin() * pitch.cos(),
         );
         game.free_cam.look_towards(game.free_cam.position + forward);
+        if options.shot {
+            game.chunks
+                .prime(&game.terrain, game.free_cam.position, game.sun());
+            for frame in 0..30 {
+                let dt = get_frame_time().min(MAX_FRAME_TIME);
+                game.update(dt);
+                game.draw();
+                if frame == 29 {
+                    save_screenshot("shot", game.free_cam.position, game.free_cam.forward());
+                }
+                next_frame().await;
+            }
+            return;
+        }
         set_cursor_grab(true);
         show_mouse(false);
     }

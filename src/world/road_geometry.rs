@@ -582,6 +582,10 @@ fn drop_near_duplicate_stations(points: &mut Vec<Vec2>) {
 /// the same rows, so what is drawn is what is driven on.
 pub(crate) const CROSS_SECTION_STEP: f32 = 2.0;
 
+/// How far past the drivable half-width the stamp stays at full weight - see
+/// [`stamp_edge`].
+const SHOULDER: f32 = 0.75;
+
 /// One cross-section of a road: where its centre is, the height of the
 /// carriageway across the whole of it, and the unit vector it runs along
 /// (perpendicular to the road).
@@ -803,7 +807,15 @@ fn stamp_edge(
             ROAD_FLAT
         });
     }
-    let half_width = profile.half_width;
+    // The stamp's full-weight plateau reaches a little past the drivable
+    // half-width - the ribbon mesh draws the carriageway to exactly
+    // `profile.half_width`, and the overlay it is laid over is sampled on a
+    // 0.5 m grid. Along a diagonal edge, the plateau's own edge is a
+    // staircase of half-metre cells; an outline sitting right on it reads a
+    // sawtooth of heights and weights, a fine zigzag along the road's edge
+    // (measured by screenshot). A shoulder wider than a cell puts the
+    // outline on a clean, flat plateau and the staircase out on the verge.
+    let half_width = profile.half_width + SHOULDER;
     let widest = margins.iter().cloned().fold(EMBANKMENT_MARGIN, f32::max);
     let full_reach = half_width + widest;
 

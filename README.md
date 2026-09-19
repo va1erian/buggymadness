@@ -23,6 +23,10 @@ cargo run --release
 | `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
 | `--settlement-stats` | Print the seed's settlements (streets, blocks, parcels) and exit, without opening a window |
 | `--spawn-at x,y,z,yaw,pitch` | Skip the title screen and start already in noclip at that eye position and orientation |
+| `--shot` | With `--spawn-at`: save one screenshot from there and exit |
+| `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
+| `--road-flight` | Fly along the longest road and report frame-time percentiles while chunks stream |
+| `--no-ribbon` | Draw roads with the old grid tessellation instead of the ribbon mesh, for A/B comparison |
 
 ## Controls
 

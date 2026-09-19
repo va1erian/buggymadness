@@ -107,7 +107,7 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   their boundary section exactly, so the height is continuous across every
   joint and **constant across every cross-section**: the carriageway is flat
   across its width, as a graded road is built. Full height override within
-  the profile's half-width (4.5 m, a 9 m carriageway), smoothstepping to
+  the profile's half-width (9 m, an 18 m carriageway), smoothstepping to
   zero over an embankment margin - a fixed floor widened per station to
   whatever that station's own cut or fill actually needs to stay a real,
   drivable-looking batter rather than a cliff, since squeezing several
@@ -200,7 +200,7 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     [`src/ribbon.rs`](../src/ribbon.rs)). The drivable surface is no longer
     tessellated by the shared terrain grid at all. `Terrain` keeps one
     `Ribbon` per edge, built from the very cross-sections the stamp used
-    (rows every 2 m, three ~3 m columns across), so the outline is a true
+    (rows every 2 m, six 3 m columns across), so the outline is a true
     curve and the mesh agrees with the stamped height by construction.
     Per chunk, `ribbon::corridor` cuts every terrain-grid cell the ribbon
     touches along the ribbon's outline (`clip.rs`: Sutherland-Hodgman
@@ -213,9 +213,17 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     that polygon (the T-junction repair - a ribbon row vertex on the terrain
     side of the outline, say), and triangulates without adding boundary
     vertices. Every cell that shares an edge with a cut cell's non-corner
-    vertex is cut too (a worklist), so a cut cell never leaves a neighbour's
-    straight edge as a T-junction; on a steep cut face that height error
-    would be decimetres. Vertex heights are `Terrain::height` at each
+    vertex is rebuilt too (a worklist; rebuilt, not cut), so a cut cell never
+    leaves a neighbour's straight edge as a T-junction; on a steep cut face
+    that height error would be decimetres. A region is only applied to a
+    triangle it actually meets (`Convex::split_if_met`): cutting by a region
+    that merely overlaps a bounding box leaves seams along the extended
+    lines of its planes. Each chunk also cuts the ring of cells just outside
+    itself, the way its neighbour will (cells are decided from their own
+    geometry alone), purely to learn which vertices the neighbour puts on the
+    shared seam - without that, a boundary cell could carry a vertex its
+    neighbour lacks, and the ground opens a hairline hole to the water plane
+    beneath (`neighbouring_chunks_put_the_same_vertices_on_their_shared_seam`). Vertex heights are `Terrain::height` at each
     position - never interpolated - so physics and rendering read one
     surface (`the_drawn_road_surface_matches_the_height_physics_reads`).
     The ribbon is always packed gravel (or a deck over water): the
