@@ -170,14 +170,14 @@ impl Ribbon {
                 }
             })
             .collect();
-        for i in 0..n {
+        for (i, row) in rows.iter_mut().enumerate() {
             // The tightest cap among the row and its neighbours, so the
             // verge's outer edge does not jump from row to row either.
             let lo = i.saturating_sub(1);
             let hi = (i + 1).min(n - 1);
             let cap = caps[lo..=hi].iter().cloned().fold(f32::INFINITY, f32::min);
-            let floor = (half_width + SHOULDER_BAND + MIN_BANK).min(rows[i].extent);
-            rows[i].extent = rows[i].extent.min(cap).max(floor);
+            let floor = (half_width + SHOULDER_BAND + MIN_BANK).min(row.extent);
+            row.extent = row.extent.min(cap).max(floor);
         }
 
         let columns = ((2.0 * half_width / column_step).ceil() as usize).max(1);
