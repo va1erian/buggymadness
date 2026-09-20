@@ -75,6 +75,23 @@ const ROUTE_SLACK: f32 = FLAG_PICKUP_RADIUS + 1.0;
 /// The same, behind the start line, where the whole starting grid waits.
 const GRID_SLACK: f32 = GRID_DEPTH;
 
+/// Length of each stretch of road [`RouteGuide::turns`] reports a turn for, in
+/// metres, and how many of them there are: 90 m of road ahead.
+pub const TURN_STEP: f32 = 10.0;
+pub const TURN_STEPS: usize = 9;
+
+/// Where to steer and how hard the road ahead turns; see
+/// [`Course::route_guide`].
+pub struct RouteGuide {
+    /// A point on the road ahead to steer at.
+    pub aim: Vec2,
+    /// How far the road turns, in radians and regardless of direction, over
+    /// each successive [`TURN_STEP`] metres ahead: `0` is straight on, and a
+    /// bend is these adding up. Per stretch rather than in total, so a tight
+    /// corner a little way off isn't averaged away by the straight before it.
+    pub turns: [f32; TURN_STEPS],
+}
+
 pub struct Flag {
     /// Base of the flagpole, sitting on the ground.
     pub pos: Vec3,
@@ -215,14 +232,17 @@ impl Course {
         )
     }
 
-    /// Where a driver at `pos` hunting flag `next` should aim to stay on the
-    /// road, `lookahead` metres further along it - or `None` when the course
-    /// has no route (or no such flag) and the driver should just head for the
-    /// flag.
+    /// What a driver at `pos` hunting flag `next` needs to stay on the road:
+    /// where to aim, `lookahead` metres further along it, and how the road
+    /// turns over the next [`TURN_STEPS`] x [`TURN_STEP`] metres. `None` when
+    /// the course has no route (or no such flag) and the driver should just
+    /// head for the flag.
     ///
     /// The aim never runs past the flag itself, so a driver that overshoots is
-    /// pointed back at it rather than on down the road.
-    pub fn route_aim(&self, pos: Vec2, next: usize, lookahead: f32) -> Option<Vec2> {
+    /// pointed back at it rather than on down the road. The turns look past the
+    /// flag, though: a hairpin just beyond a checkpoint is still one to slow
+    /// down for.
+    pub fn route_guide(&self, pos: Vec2, next: usize, lookahead: f32) -> Option<RouteGuide> {
         let route = self.route.as_ref()?;
         let flag = self.flags.get(next)?;
         let (from, behind) = match next {
@@ -230,7 +250,19 @@ impl Course {
             _ => (self.flags[next - 1].route_s, ROUTE_SLACK),
         };
         let s = route.nearest(pos, from - behind, flag.route_s + ROUTE_SLACK);
-        Some(route.at((s + lookahead).min(flag.route_s)).0)
+
+        let mut turns = [0.0; TURN_STEPS];
+        let mut heading = route.at(s).1;
+        for (i, turn) in turns.iter_mut().enumerate() {
+            let ahead = route.at(s + (i + 1) as f32 * TURN_STEP).1;
+            *turn = heading.dot(ahead).clamp(-1.0, 1.0).acos();
+            heading = ahead;
+        }
+
+        Some(RouteGuide {
+            aim: route.at((s + lookahead).min(flag.route_s)).0,
+            turns,
+        })
     }
 
     /// Lays out a circuit for `seed` on `terrain`.
@@ -472,7 +504,7 @@ mod tests {
         assert_eq!(course.mode, Mode::Flags);
         assert!(course.route.is_none());
         assert!(
-            course.route_aim(Vec2::ZERO, 0, 20.0).is_none(),
+            course.route_guide(Vec2::ZERO, 0, 20.0).is_none(),
             "a flag rally has no road to aim along"
         );
 
@@ -493,8 +525,9 @@ mod tests {
         // Sitting on the checkpoint with a long lookahead: the aim stays put
         // rather than pointing on down the road.
         let aim = course
-            .route_aim(Vec2::new(flag.x, flag.z), 0, 500.0)
-            .expect("a road race has an aim");
+            .route_guide(Vec2::new(flag.x, flag.z), 0, 500.0)
+            .expect("a road race has a guide")
+            .aim;
         assert!(aim.distance(Vec2::new(flag.x, flag.z)) < 1.0);
     }
 
@@ -565,8 +598,9 @@ mod tests {
         // checkpoint. The outbound leg is the same road at the same spot, so a
         // search that reached it would aim at a point behind the car.
         let aim = course
-            .route_aim(Vec2::new(960.0, 0.0), turn + 1, 20.0)
-            .unwrap();
+            .route_guide(Vec2::new(960.0, 0.0), turn + 1, 20.0)
+            .unwrap()
+            .aim;
         assert!(aim.x < 960.0, "aimed back at the turnaround: {aim}");
     }
 

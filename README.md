@@ -64,7 +64,9 @@ are stored per seed and mode in `records.txt` next to the executable.
 
 The route is picked out of the seed's road network: a closed lap if the roads
 loop back on themselves (the usual case), otherwise a there-and-back along the
-longest suitable run of road. You start on the road, CPU drivers line up in
+longest suitable run of road. Of the laps available it takes the cleanest one -
+no near-reversal at a junction, no stretch running back alongside itself - then
+the one nearest 2 km. You start on the road, CPU drivers line up in
 pairs behind you, and the checkpoints - about one every 180 m, the last of them
 the finish - sit on the road's centreline. Each CPU drives the route on its own
 rather than chasing the player's next checkpoint. A seed whose roads offer no
