@@ -1,15 +1,16 @@
 //! Buggy Madness - a seeded, off-road flag rally.
 //!
 //! Drive a physically simulated buggy over procedurally generated hills and take
-//! the flags in order. The world comes entirely from a 64-bit seed, so a course
-//! can be shared, replayed and raced against your own best time.
+//! the flags in order - or, in road race mode, take checkpoints along the
+//! generated road network. The world comes entirely from a 64-bit seed, so a
+//! course can be shared, replayed and raced against your own best time.
 //!
 //! Module map:
 //!
 //! - [`noise`], [`terrain`] - the seeded heightfield everything else sits on.
 //! - [`vehicle`] - the rigid body, suspension and tyre model.
 //! - [`chunks`], [`render`], [`effects`], [`camera`] - turning that into a view.
-//! - [`course`], [`records`], [`hud`] - the race itself.
+//! - [`course`], [`route`], [`records`], [`hud`] - the race itself.
 
 mod bench;
 mod camera;
@@ -27,6 +28,7 @@ mod pregen;
 mod records;
 mod render;
 mod ribbon;
+mod route;
 mod shaders;
 mod terrain;
 mod tuning;
@@ -42,7 +44,7 @@ use gilrs::{Axis, Button, Gilrs};
 use camera::{ChaseCamera, FreeCamera};
 use chunks::{ChunkCache, ChunkSpec};
 use config::{FAR_TILE_SIZE, MAX_PHYSICS_STEPS, PHYSICS_DT};
-use course::{Course, Progress};
+use course::{Course, Mode, Progress};
 use debugview::FieldView;
 use effects::Dust;
 use hud::HudInfo;
@@ -73,6 +75,10 @@ enum Screen {
 
 struct Game {
     screen: Screen,
+    /// The kind of race picked on the title screen. The course actually being
+    /// driven may differ - a seed with no usable roads falls back to a flag
+    /// rally - so anything about the current race reads `course.mode`.
+    mode: Mode,
     seed: u64,
     terrain: Terrain,
     course: Course,
@@ -149,12 +155,15 @@ struct Game {
     want_screenshot: bool,
 }
 
-/// One CPU-driven buggy: the autopilot aims it at the flag the player is
-/// hunting, but it never advances the course itself, so a fleet of them can
-/// share the same race without stepping on each other's progress.
+/// One CPU-driven buggy. On a flag rally the autopilot aims it at the flag the
+/// player is hunting, and it never advances the course itself, so a fleet of
+/// them can share the same race without stepping on each other's progress. On a
+/// road race each one runs the route on its own, tracking its own checkpoint.
 struct CpuDriver {
     vehicle: Vehicle,
     colour: Vec3,
+    /// The checkpoint this driver is hunting. Only used on a road race.
+    next: usize,
 }
 
 impl Game {
@@ -184,6 +193,7 @@ impl Game {
 
         Self {
             screen: Screen::Title,
+            mode: Mode::default(),
             seed,
             terrain,
             course,
@@ -224,7 +234,7 @@ impl Game {
     fn start_race(&mut self, seed: u64) {
         self.seed = seed;
         self.terrain = Terrain::new(seed);
-        self.course = Course::generate(seed, &self.terrain);
+        self.course = Course::generate_for(self.mode, seed, &self.terrain);
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
         self.chunks.set_spec(self.near_spec());
@@ -245,6 +255,10 @@ impl Game {
         self.paused = false;
         self.message = None;
         self.new_record = false;
+
+        if self.mode != self.course.mode {
+            self.banner("NO RACEABLE ROAD ON THIS SEED - FLAG RALLY", 4.0);
+        }
     }
 
     /// Grows or shrinks the CPU fleet to match the tuning panel's slider,
@@ -259,24 +273,16 @@ impl Game {
         }
     }
 
-    /// Places a new CPU buggy on the start line, fanned out sideways from the
-    /// player so a whole fleet doesn't spawn stacked on top of itself, and
-    /// gives it a colour drawn from the seed so the same race always looks
-    /// the same.
+    /// Places a new CPU buggy on the starting grid (see
+    /// [`Course::grid_slot`]), and gives it a colour drawn from the seed so
+    /// the same race always looks the same.
     fn spawn_cpu_driver(&self, index: usize) -> CpuDriver {
-        let right = Quat::from_rotation_y(self.course.start_heading) * Vec3::X;
-        let lane =
-            ((index / 2) as f32 + 1.0) * 4.0 * if index.is_multiple_of(2) { 1.0 } else { -1.0 };
-        let start_xz = self.course.start + right * lane;
-        let pos = Vec3::new(
-            start_xz.x,
-            self.terrain.height(start_xz.x, start_xz.z) + 1.1,
-            start_xz.z,
-        );
+        let (pos, heading) = self.course.grid_slot(&self.terrain, index);
 
         CpuDriver {
-            vehicle: Vehicle::new(pos, self.course.start_heading),
+            vehicle: Vehicle::new(pos, heading),
             colour: random_colour(self.seed, index),
+            next: 0,
         }
     }
 
@@ -401,6 +407,9 @@ impl Game {
         }
         if is_key_pressed(KeyCode::Tab) {
             self.seed_input = (Rng::from_clock().next_u64() % 1_000_000_000).to_string();
+        }
+        if is_key_pressed(KeyCode::M) {
+            self.mode = self.mode.next();
         }
         if is_key_pressed(KeyCode::Enter) {
             let seed = self.seed_input.parse().unwrap_or(0);
@@ -540,7 +549,8 @@ impl Game {
             match self.course.update(self.vehicle.pos, self.clock) {
                 Progress::FlagTaken => {
                     let taken = self.course.next;
-                    self.banner(format!("FLAG {taken}"), 1.2);
+                    let noun = self.course.mode.target().to_uppercase();
+                    self.banner(format!("{noun} {taken}"), 1.2);
                 }
                 Progress::Finished => self.finish(),
                 Progress::None => {}
@@ -591,16 +601,27 @@ impl Game {
                 .step(&self.terrain, &self.tuning, controls, PHYSICS_DT);
             impact = impact.max(self.vehicle.last_impact);
 
+            // On a road race every CPU runs the route on its own; on a flag
+            // rally they all chase whichever flag the player is after.
+            let own_progress = self.course.route.is_some();
             for driver in &mut self.cpu_drivers {
                 // Held at the line during the countdown, same as the player.
+                let hunting = if own_progress {
+                    driver.next
+                } else {
+                    self.course.next
+                };
                 let cpu_controls = if racing {
-                    autopilot(&driver.vehicle, &self.course, &self.terrain)
+                    autopilot_towards(&driver.vehicle, &self.course, &self.terrain, hunting)
                 } else {
                     Controls::default()
                 };
                 driver
                     .vehicle
                     .step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
+                if own_progress && self.course.reached(driver.next, driver.vehicle.pos) {
+                    driver.next += 1;
+                }
             }
 
             self.accumulator -= PHYSICS_DT;
@@ -621,7 +642,7 @@ impl Game {
 
     fn finish(&mut self) {
         self.finish_time = self.clock;
-        self.new_record = self.records.submit(self.seed, self.clock);
+        self.new_record = self.records.submit(self.course.mode, self.seed, self.clock);
         self.screen = Screen::Results;
     }
 
@@ -821,8 +842,9 @@ impl Game {
                 // Blink the caret twice a second while the seed is being typed.
                 let blink = (get_time() * 2.0) as i64 % 2 == 0;
                 hud::draw_title(
+                    self.mode,
                     &self.seed_input,
-                    self.records.best(self.parsed_seed()),
+                    self.records.best(self.mode, self.parsed_seed()),
                     blink,
                     font,
                 );
@@ -832,7 +854,7 @@ impl Game {
                 let splits: Vec<f32> = self.course.flags.iter().filter_map(|f| f.split).collect();
                 hud::draw_results(
                     self.finish_time,
-                    self.records.best(self.seed),
+                    self.records.best(self.course.mode, self.seed),
                     self.new_record,
                     &splits,
                     font,
@@ -847,8 +869,9 @@ impl Game {
             speed_kmh: self.vehicle.speed() * 3.6,
             flags_taken: self.course.next,
             flags_total: self.course.flags.len(),
+            target_noun: self.course.mode.target(),
             seed: self.seed,
-            best: self.records.best(self.seed),
+            best: self.records.best(self.course.mode, self.seed),
             target: self.course.target().map(|flag| flag.pos),
             buggy: self.vehicle.pos,
             camera: camera3d,
@@ -980,13 +1003,31 @@ fn clear_distance(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> f3
     lookahead
 }
 
+/// How far along the road a route-following driver aims, in metres. Grows with
+/// speed so a fast car looks far enough ahead to set up for a bend instead of
+/// weaving about the centreline.
+fn route_lookahead(speed: f32) -> f32 {
+    (10.0 + speed * 0.7).min(45.0)
+}
+
 /// Drives the buggy towards the active flag.
+pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Controls {
+    autopilot_towards(vehicle, course, terrain, course.next)
+}
+
+/// Drives the buggy towards flag `next`.
 ///
 /// Deliberately simple: aim at the flag, steering around any water in the
 /// way, and lift off when badly out of shape. It exists to exercise the
-/// simulation, not to set records.
-pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Controls {
-    let Some(flag) = course.target() else {
+/// simulation, not to set records. On a road race it aims at a point a little
+/// way along the road instead, and trusts the road to keep it dry.
+pub fn autopilot_towards(
+    vehicle: &Vehicle,
+    course: &Course,
+    terrain: &Terrain,
+    next: usize,
+) -> Controls {
+    let Some(flag) = course.flags.get(next) else {
         return Controls::default();
     };
 
@@ -996,7 +1037,10 @@ pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Contr
     let heading = vehicle.forward();
     let facing = Vec2::new(heading.x, heading.z).normalize_or(flag_dir);
 
-    let desired = if terrain.is_underwater(pos.x, pos.y) {
+    let road_aim = course.route_aim(pos, next, route_lookahead(vehicle.speed()));
+    let desired = if let Some(aim) = road_aim {
+        (aim - pos).normalize_or(flag_dir)
+    } else if terrain.is_underwater(pos.x, pos.y) {
         // Already in the water: the logic below only prevents driving in, it
         // does nothing once that has already happened. Head straight for the
         // nearest shore instead of continuing towards a flag that is likely
@@ -1192,6 +1236,9 @@ struct Options {
     inspect: bool,
     /// Skip the title screen and let the autopilot drive the course.
     demo: bool,
+    /// Lay the course out along the road network instead of over open
+    /// country. Applies to `--inspect` and to the game itself.
+    road_race: bool,
     /// Run the headless handling benchmark instead of opening a window.
     bench: Option<usize>,
     /// Seconds each benchmark buggy drives for.
@@ -1239,6 +1286,7 @@ fn parse_args() -> Options {
         seed: None,
         inspect: false,
         demo: false,
+        road_race: false,
         bench: None,
         bench_seconds: 60.0,
         pregen_bench: false,
@@ -1262,6 +1310,7 @@ fn parse_args() -> Options {
             "--seed" => options.seed = args.next().and_then(|value| value.parse().ok()),
             "--inspect" => options.inspect = true,
             "--demo" => options.demo = true,
+            "--road-race" => options.road_race = true,
             "--pregen-bench" => options.pregen_bench = true,
             "--geom-stats" => options.geom_stats = true,
             "--render-bench" => options.render_bench = true,
@@ -1347,13 +1396,31 @@ mod spawn_at_tests {
 }
 
 /// Prints the layout of a seed's course, for checking a map without driving it.
-fn inspect(seed: u64) {
+fn inspect(seed: u64, mode: Mode) {
     let pregen_start = std::time::Instant::now();
     let terrain = Terrain::new(seed);
     let pregen_elapsed = pregen_start.elapsed();
-    let course = Course::generate(seed, &terrain);
+    let course = Course::generate_for(mode, seed, &terrain);
 
     println!("seed {seed}");
+    match &course.route {
+        Some(route) => println!(
+            "{}: {} of {:.0} m",
+            course.mode.label(),
+            if route.is_closed() {
+                "lap"
+            } else {
+                "there and back"
+            },
+            route.length()
+        ),
+        None if mode != course.mode => println!(
+            "{}: no raceable road, fell back to {}",
+            mode.label(),
+            course.mode.label()
+        ),
+        None => println!("{}", course.mode.label()),
+    }
     println!(
         "start ({:.1}, {:.1}) ground {:.1} m  slope {:.2}, water at {:.1} m",
         course.start.x,
@@ -2288,7 +2355,14 @@ async fn main() {
         .unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
 
     if options.inspect {
-        inspect(seed);
+        inspect(
+            seed,
+            if options.road_race {
+                Mode::Road
+            } else {
+                Mode::Flags
+            },
+        );
         return;
     }
 
@@ -2353,6 +2427,9 @@ async fn main() {
 
     let font = load_display_font().await;
     let mut game = Game::new(seed, font);
+    if options.road_race {
+        game.mode = Mode::Road;
+    }
     if options.demo {
         game.demo = true;
         game.start_race(seed);
@@ -2400,5 +2477,45 @@ async fn main() {
             save_screenshot("manual", camera3d.position, forward);
         }
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod road_race_tests {
+    use super::*;
+
+    /// Drives a road course with the autopilot alone and reports how far it
+    /// got, in checkpoints, and how many times it needed rescuing.
+    fn drive_lap(seed: u64, seconds: f32) -> (usize, usize, usize, f32) {
+        let terrain = Terrain::new(seed);
+        let tuning = Tuning::default();
+        let mut course = Course::generate_for(Mode::Road, seed, &terrain);
+        assert_eq!(course.mode, Mode::Road);
+        let mut vehicle = Vehicle::new(course.start, course.start_heading);
+
+        let mut recoveries = 0;
+        let mut clock = 0.0;
+        while clock < seconds && !course.finished() {
+            let controls = autopilot(&vehicle, &course, &terrain);
+            vehicle.step(&terrain, &tuning, controls, PHYSICS_DT);
+            if vehicle.recovered {
+                recoveries += 1;
+            }
+            clock += PHYSICS_DT;
+            course.update(vehicle.pos, clock);
+        }
+        (course.next, course.flags.len(), recoveries, clock)
+    }
+
+    #[test]
+    fn the_autopilot_can_lap_the_road() {
+        for seed in [1, 42] {
+            let (taken, total, recoveries, clock) = drive_lap(seed, 150.0);
+            assert_eq!(
+                taken, total,
+                "seed {seed}: only {taken}/{total} checkpoints in {clock:.0}s"
+            );
+            assert_eq!(recoveries, 0, "seed {seed}: needed rescuing off the road");
+        }
     }
 }

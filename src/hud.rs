@@ -10,6 +10,7 @@ use macroquad::prelude::*;
 use macroquad::text::Font;
 
 use crate::camera::project;
+use crate::course::Mode;
 use crate::records::format_time;
 
 const PANEL: Color = Color::new(0.05, 0.06, 0.09, 0.55);
@@ -60,6 +61,8 @@ pub struct HudInfo<'a> {
     pub speed_kmh: f32,
     pub flags_taken: usize,
     pub flags_total: usize,
+    /// What a flag is called in the current mode, for the distance readout.
+    pub target_noun: &'a str,
     pub seed: u64,
     pub best: Option<f32>,
     /// World position of the flag currently being hunted.
@@ -116,7 +119,7 @@ pub fn draw_race_hud(info: &HudInfo) {
             - Vec3::new(info.buggy.x, 0.0, info.buggy.z))
         .length();
         text(
-            &format!("{distance:.0} m to flag"),
+            &format!("{distance:.0} m to {}", info.target_noun),
             panel_x + 16.0,
             90.0,
             22.0,
@@ -265,16 +268,23 @@ fn draw_target_marker(info: &HudInfo, target: Vec3) {
 // ---------------------------------------------------------------------------
 
 /// Title screen with the seed being typed in.
-pub fn draw_title(seed_input: &str, best: Option<f32>, blink: bool, font: Option<&Font>) {
+pub fn draw_title(
+    mode: Mode,
+    seed_input: &str,
+    best: Option<f32>,
+    blink: bool,
+    font: Option<&Font>,
+) {
     let height = screen_height();
     draw_overlay();
 
     centred_text("BUGGY MADNESS", height * 0.22, 84.0, ACCENT, font);
+    centred_text(mode.tagline(), height * 0.29, 26.0, DIM, font);
     centred_text(
-        "collect every flag, in order, as fast as you can",
-        height * 0.29,
-        26.0,
-        DIM,
+        &format!("< {} >", mode.label()),
+        height * 0.37,
+        36.0,
+        ACCENT,
         font,
     );
 
@@ -298,7 +308,7 @@ pub fn draw_title(seed_input: &str, best: Option<f32>, blink: bool, font: Option
     }
 
     centred_text(
-        "[ENTER] drive    [0-9 / BACKSPACE] edit seed    [TAB] random",
+        "[ENTER] drive    [M] mode    [0-9 / BACKSPACE] edit seed    [TAB] random",
         height * 0.64,
         24.0,
         DIM,

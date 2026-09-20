@@ -1,7 +1,9 @@
 # Buggy Madness
 
 A 3D off-road flag rally in Rust. Spawn on a procedurally generated landscape,
-collect every flag in order, and try to beat your own time on that seed.
+collect every flag in order, and try to beat your own time on that seed. A
+second mode, the road race, lays the start grid and every checkpoint along the
+seed's road network instead.
 
 The world comes entirely from a 64-bit seed, so a course can be shared,
 replayed, and raced against a stored personal best.
@@ -16,6 +18,7 @@ cargo run --release
 | --- | --- |
 | `--seed <n>` | Start on a specific world seed |
 | `--inspect` | Print the seed's course layout and exit, without opening a window |
+| `--road-race` | Use the road race mode: with `--inspect`, print that course; otherwise start the game in it |
 | `--demo` | Skip the menu and let the autopilot drive |
 | `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
 | `--seconds <s>` | How long each benchmark buggy drives (default 60) |
@@ -53,9 +56,19 @@ A connected gamepad works alongside the keyboard: left stick to steer, the
 analog triggers for throttle and brake, left bumper for handbrake, right
 bumper for boost, and `Start` to pause.
 
-On the title screen, type digits to set a seed, `Tab` for a random one, `Enter`
-to drive. Fastest times are stored per seed in `records.txt` next to the
-executable.
+On the title screen, type digits to set a seed, `Tab` for a random one, `M` to
+switch between the flag rally and the road race, `Enter` to drive. Fastest times
+are stored per seed and mode in `records.txt` next to the executable.
+
+### Road race
+
+The route is picked out of the seed's road network: a closed lap if the roads
+loop back on themselves (the usual case), otherwise a there-and-back along the
+longest suitable run of road. You start on the road, CPU drivers line up in
+pairs behind you, and the checkpoints - about one every 180 m, the last of them
+the finish - sit on the road's centreline. Each CPU drives the route on its own
+rather than chasing the player's next checkpoint. A seed whose roads offer no
+route worth racing falls back to the flag rally, with a banner saying so.
 
 ## How it works
 

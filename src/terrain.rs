@@ -185,6 +185,12 @@ pub struct Terrain {
     /// network or risking a second, differently-relaxed curve disagreeing
     /// with what was actually stamped.
     road_centrelines: Vec<Vec<Vec2>>,
+    /// The two site indices each entry of `road_centrelines` joins, in the
+    /// same order - the network's topology, which the centrelines alone
+    /// cannot give back (two edges meeting at a junction only agree on an
+    /// endpoint position, not on which site it was). Read by
+    /// [`crate::route`] to find a lap.
+    road_links: Vec<(usize, usize)>,
     /// One drivable-surface ribbon per road edge, built from the same
     /// centrelines - what the chunk mesher draws the road with, cutting the
     /// terrain grid around it (see [`crate::ribbon`]). Geometry only: the
@@ -213,6 +219,7 @@ impl Terrain {
             params: AnalyticParams::derive(seed),
             field,
             road_centrelines: Vec::new(),
+            road_links: Vec::new(),
             road_ribbons: Vec::new(),
         };
 
@@ -250,6 +257,7 @@ impl Terrain {
             })
             .collect();
         terrain.road_centrelines = stamped.stations;
+        terrain.road_links = network.edges.iter().map(|e| (e.a, e.b)).collect();
 
         // Settlements (#34) and their pad levelling (#36) run as a fourth
         // pass, after the road overlay above is already installed: a
@@ -313,6 +321,13 @@ impl Terrain {
     /// nothing has to unwrap it before checking whether a network exists).
     pub fn road_centrelines(&self) -> &[Vec<Vec2>] {
         &self.road_centrelines
+    }
+
+    /// The site pair each road edge joins, index-aligned with
+    /// [`Self::road_centrelines`]; the first point of a centreline is the
+    /// position of its `.0` site and the last that of its `.1`.
+    pub fn road_links(&self) -> &[(usize, usize)] {
+        &self.road_links
     }
 
     /// The road ribbons whose bounding box overlaps the world-space

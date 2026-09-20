@@ -11,7 +11,8 @@
 | `tuning` | Live physics values and the F2 panel | [Physics](physics.md) |
 | `effects` | Wheel dust | |
 | `camera` | Damped chase camera | |
-| `course`, `records` | Flag layout, timing, personal bests | |
+| `course`, `records` | Flag layout, timing, personal bests; `Mode` picks flag rally or road race | |
+| `route` | Picks a lap (or there-and-back) out of the road network for the road race | [World generation](world-generation.md) |
 | `hud` | HUD and menus | |
 | `debugview` | `F4` field inspector - a raw top-down view of `world`'s layers | [World generation](world-generation.md) |
 | `pregen` | `--pregen-bench` per-phase pregeneration timing | [World generation](world-generation.md) |
