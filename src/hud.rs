@@ -57,6 +57,8 @@ pub struct DebugInfo {
 
 /// Everything the race HUD draws, snapshotted for one frame.
 pub struct HudInfo<'a> {
+    /// The player's place and the field size, in a road race with rivals.
+    pub position: Option<(usize, usize)>,
     pub clock: f32,
     pub speed_kmh: f32,
     pub flags_taken: usize,
@@ -102,6 +104,14 @@ pub fn draw_race_hud(info: &HudInfo) {
         None => "BEST  --:--".to_string(),
     };
     text(&best, 30.0, 90.0, 22.0, DIM, font);
+
+    // --- Position, under the clock -----------------------------------------
+    if let Some((place, field)) = info.position {
+        draw_panel(16.0, 116.0, 250.0, 64.0);
+        let colour = if place == 1 { GOOD } else { INK };
+        text(&ordinal(place), 28.0, 162.0, 44.0, colour, font);
+        text(&format!("of {field}"), 130.0, 160.0, 26.0, DIM, font);
+    }
 
     // --- Flags, top right ---------------------------------------------------
     let panel_x = width - 236.0;
@@ -352,7 +362,20 @@ pub fn draw_title(
 }
 
 /// Results screen shown once the last flag is taken.
+/// "1st", "2nd", "3rd", "4th"...
+pub fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
 pub fn draw_results(
+    position: Option<(usize, usize)>,
     time: f32,
     best: Option<f32>,
     record: bool,
@@ -362,7 +385,17 @@ pub fn draw_results(
     let height = screen_height();
     draw_overlay();
 
-    centred_text("COURSE COMPLETE", height * 0.16, 62.0, INK, font);
+    let headline = match position {
+        Some((1, _)) => "YOU WIN!".to_string(),
+        Some((place, field)) => format!("FINISHED {} OF {field}", ordinal(place).to_uppercase()),
+        None => "COURSE COMPLETE".to_string(),
+    };
+    let colour = if matches!(position, Some((1, _))) {
+        GOOD
+    } else {
+        INK
+    };
+    centred_text(&headline, height * 0.16, 62.0, colour, font);
     centred_text(&format_time(time), height * 0.29, 88.0, ACCENT, font);
 
     if record {
@@ -583,4 +616,18 @@ pub fn draw_sun_flare(camera: &Camera3D, sun_direction: Vec3, sun_color: Vec3) {
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod ordinal_tests {
+    use super::ordinal;
+
+    #[test]
+    fn places_read_as_english_ordinals() {
+        let read: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 101].map(ordinal).to_vec();
+        assert_eq!(
+            read,
+            ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st"]
+        );
+    }
 }

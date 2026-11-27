@@ -34,6 +34,7 @@ mod route;
 mod shaders;
 mod terrain;
 mod texgen;
+mod trackside;
 mod tuning;
 mod vehicle;
 mod world;
@@ -59,7 +60,7 @@ use vehicle::{Controls, Vehicle};
 use world::{biomes, roads, Grid, WorldField};
 
 /// Seconds of "3, 2, 1, GO" before the clock starts.
-const COUNTDOWN: f32 = 3.0;
+pub const COUNTDOWN: f32 = 3.0;
 /// Longest frame the simulation will try to catch up with in one go.
 const MAX_FRAME_TIME: f32 = 0.1;
 
@@ -88,6 +89,8 @@ struct Game {
     vehicle: Vehicle,
     camera: ChaseCamera,
     chunks: ChunkCache,
+    /// Race furniture along a road race's circuit - see [`trackside`].
+    trackside: trackside::Trackside,
     /// The coarse, terrain-only far ring - see `chunks::ChunkSpec::LOD1`.
     /// Streamed and primed right alongside `chunks`, but never carries
     /// scenery and reaches much further out, for long-distance visibility
@@ -112,6 +115,8 @@ struct Game {
     seed_input: String,
 
     finish_time: f32,
+    /// Where the player placed, on a road race with a field.
+    final_position: Option<(usize, usize)>,
     new_record: bool,
     /// Smoothed frame rate, for the readout.
     fps: f32,
@@ -167,6 +172,11 @@ struct CpuDriver {
     colour: Vec3,
     /// The checkpoint this driver is hunting. Only used on a road race.
     next: usize,
+    /// Race clock when this driver took the last checkpoint.
+    finished: Option<f32>,
+    /// How hard this driver pushes - each one a little different, so the
+    /// field spreads out rather than running nose to tail.
+    pace: Pace,
 }
 
 impl Game {
@@ -203,6 +213,7 @@ impl Game {
             vehicle,
             camera,
             chunks,
+            trackside: trackside::Trackside::empty(),
             chunks_far,
             dust: Dust::new(),
             records: Records::load(),
@@ -215,6 +226,7 @@ impl Game {
             message: None,
             seed_input: seed.to_string(),
             finish_time: 0.0,
+            final_position: None,
             new_record: false,
             fps: 60.0,
             show_debug: false,
@@ -250,6 +262,7 @@ impl Game {
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
         self.paint_track();
+        self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
 
         self.screen = Screen::Racing;
         self.clock = 0.0;
@@ -275,6 +288,38 @@ impl Game {
             let driver = self.spawn_cpu_driver(index);
             self.cpu_drivers.push(driver);
         }
+    }
+
+    /// How far round the road race a driver hunting checkpoint `next` from
+    /// `pos` has got, in metres of route - or, once finished, a value above
+    /// any distance, earlier finishers higher. `None` off a road race.
+    fn race_progress(&self, next: usize, pos: Vec3, finished: Option<f32>) -> Option<f32> {
+        let route = self.course.route.as_ref()?;
+        if next >= self.course.flags.len() {
+            return Some(1.0e9 - finished.unwrap_or(self.clock));
+        }
+        // Only the stretch between the last checkpoint and the next, so a
+        // driver is never placed on another part of the lap passing nearby.
+        let lo = if next == 0 {
+            self.course.start_s - 80.0
+        } else {
+            self.course.flags[next - 1].route_s
+        };
+        let hi = self.course.flags[next].route_s;
+        Some(route.nearest(Vec2::new(pos.x, pos.z), lo, hi))
+    }
+
+    /// The player's place in a road race and the field size, counting from 1.
+    fn race_position(&self) -> Option<(usize, usize)> {
+        let finished = (self.screen == Screen::Results).then_some(self.finish_time);
+        let player = self.race_progress(self.course.next, self.vehicle.pos, finished)?;
+        let ahead = self
+            .cpu_drivers
+            .iter()
+            .filter_map(|d| self.race_progress(d.next, d.vehicle.pos, d.finished))
+            .filter(|&p| p > player)
+            .count();
+        Some((ahead + 1, self.cpu_drivers.len() + 1))
     }
 
     /// Tells the renderer where the start line and grid boxes are, for a
@@ -303,6 +348,8 @@ impl Game {
             vehicle: Vehicle::new(pos, heading),
             colour: random_colour(self.seed, index),
             next: 0,
+            finished: None,
+            pace: cpu_pace(self.seed, index),
         }
     }
 
@@ -624,7 +671,19 @@ impl Game {
             // On a road race every CPU runs the route on its own; on a flag
             // rally they all chase whichever flag the player is after.
             let own_progress = self.course.route.is_some();
-            for driver in &mut self.cpu_drivers {
+            // Everyone's position and velocity at the start of the step, for
+            // the drivers to see each other by.
+            let field: Vec<(Vec3, Vec3)> = std::iter::once(&self.vehicle)
+                .chain(self.cpu_drivers.iter().map(|d| &d.vehicle))
+                .map(|v| (v.pos, v.vel))
+                .collect();
+            for (index, driver) in self.cpu_drivers.iter_mut().enumerate() {
+                let traffic: Vec<(Vec3, Vec3)> = field
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != index + 1)
+                    .map(|(_, &f)| f)
+                    .collect();
                 // Held at the line during the countdown, same as the player.
                 let hunting = if own_progress {
                     driver.next
@@ -632,7 +691,14 @@ impl Game {
                     self.course.next
                 };
                 let cpu_controls = if racing {
-                    autopilot_towards(&driver.vehicle, &self.course, &self.terrain, hunting)
+                    autopilot_towards(
+                        &driver.vehicle,
+                        &self.course,
+                        &self.terrain,
+                        hunting,
+                        driver.pace,
+                        &traffic,
+                    )
                 } else {
                     Controls::default()
                 };
@@ -641,8 +707,13 @@ impl Game {
                     .step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
                 if own_progress && self.course.reached(driver.next, driver.vehicle.pos) {
                     driver.next += 1;
+                    if driver.next == self.course.flags.len() && driver.finished.is_none() {
+                        driver.finished = Some(self.clock);
+                    }
                 }
             }
+
+            impact = impact.max(self.collide_cars());
 
             self.accumulator -= PHYSICS_DT;
             steps += 1;
@@ -660,8 +731,18 @@ impl Game {
         }
     }
 
+    /// See [`collide_cars`].
+    fn collide_cars(&mut self) -> f32 {
+        let mut cars: Vec<&mut Vehicle> = std::iter::once(&mut self.vehicle)
+            .chain(self.cpu_drivers.iter_mut().map(|d| &mut d.vehicle))
+            .collect();
+        collide_cars(&mut cars)
+    }
+
     fn finish(&mut self) {
         self.finish_time = self.clock;
+        self.final_position = None;
+        self.final_position = self.race_position().filter(|&(_, field)| field > 1);
         self.new_record = self.records.submit(self.course.mode, self.seed, self.clock);
         self.screen = Screen::Results;
     }
@@ -750,6 +831,7 @@ impl Game {
         let casters = self
             .chunks
             .meshes_near(focus, extent)
+            .chain(self.trackside.meshes_near(focus))
             .chain(std::iter::once(&buggy))
             .chain(cpu_buggies.iter());
         self.renderer.shadow_pass(focus, casters, sun, extent);
@@ -782,7 +864,7 @@ impl Game {
         for mesh in self.chunks.meshes() {
             draw_mesh(mesh);
         }
-        draw_mesh(&render::flags_mesh(&self.course, time));
+        draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
 
         self.renderer
             .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
@@ -792,7 +874,7 @@ impl Game {
         }
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
-        if let Some(mesh) = render::beacon_mesh(&self.course, time) {
+        if let Some(mesh) = render::beacon_mesh(&self.course, &self.terrain, time) {
             draw_mesh(&mesh);
         }
 
@@ -824,7 +906,19 @@ impl Game {
         for mesh in self.chunks.meshes_visible(eye, forward) {
             draw_mesh(mesh);
         }
-        draw_mesh(&render::flags_mesh(&self.course, time));
+        draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
+
+        // Trackside furniture: painted, so only a hint of surface detail.
+        self.renderer
+            .bind_world(eye, 0.3, 0.05, sun, sky, fog_range);
+        for mesh in self.trackside.meshes_near(eye) {
+            draw_mesh(mesh);
+        }
+        if let Some(mesh) =
+            render::start_lights_mesh(&self.course, &self.terrain, self.countdown, self.clock)
+        {
+            draw_mesh(&mesh);
+        }
 
         // The buggy gets a stronger highlight than the landscape: it is the one
         // painted, glossy thing in the scene.
@@ -842,7 +936,7 @@ impl Game {
             .draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
-        if let Some(mesh) = render::beacon_mesh(&self.course, time) {
+        if let Some(mesh) = render::beacon_mesh(&self.course, &self.terrain, time) {
             draw_mesh(&mesh);
         }
         // Dust billboards face the camera, so they need its basis vectors.
@@ -873,6 +967,7 @@ impl Game {
             Screen::Results => {
                 let splits: Vec<f32> = self.course.flags.iter().filter_map(|f| f.split).collect();
                 hud::draw_results(
+                    self.final_position,
                     self.finish_time,
                     self.records.best(self.course.mode, self.seed),
                     self.new_record,
@@ -885,6 +980,7 @@ impl Game {
 
     fn draw_race_hud(&self, camera3d: &Camera3D) {
         let info = HudInfo {
+            position: self.race_position().filter(|&(_, field)| field > 1),
             clock: self.clock,
             speed_kmh: self.vehicle.speed() * 3.6,
             flags_taken: self.course.next,
@@ -1030,14 +1126,43 @@ fn route_lookahead(speed: f32) -> f32 {
     (10.0 + speed * 0.7).min(45.0)
 }
 
-/// Sideways acceleration, in m/s^2, a route-following driver plans its corners
-/// for. Well inside what the tyres can hold (the roads are drawn for about
-/// 9 m/s^2 at their design speed), because a car that is right at the limit
-/// runs wide at the first bump.
-const CORNER_ACCEL: f32 = 6.0;
-/// Deceleration, in m/s^2, a route-following driver counts on when braking for
-/// a corner.
-const CORNER_BRAKING: f32 = 5.0;
+/// How hard a route-following driver pushes: the sideways acceleration, in
+/// m/s^2, it plans its corners for, and the deceleration it counts on when
+/// braking for one. Road grip is well above open ground's, but a car right at
+/// the limit runs wide at the first bump, so even the quickest driver leaves a
+/// margin.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    pub corner: f32,
+    pub braking: f32,
+    /// Preferred distance from the centreline, in metres (positive to the
+    /// right), so the field spreads across the road.
+    pub lane: f32,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            corner: 10.0,
+            braking: 8.0,
+            lane: 0.0,
+        }
+    }
+}
+
+/// CPU driver `index`'s pace on `seed`: spread between a cautious and a
+/// committed driver, the same every time the seed is raced.
+pub fn cpu_pace(seed: u64, index: usize) -> Pace {
+    let roll = noise::hash01(index as i32, 17, seed ^ 0xD21E_5EED);
+    // Measured with `--race-sim`: up to about 13 m/s^2 the autopilot never
+    // leaves the carriageway on any circuit tried; at 16 it starts to.
+    let side = if index.is_multiple_of(2) { 1.0 } else { -1.0 };
+    Pace {
+        corner: 9.0 + roll * 4.0,
+        braking: 7.0 + roll * 2.0,
+        lane: side * (0.8 + noise::hash01(index as i32, 29, seed) * 2.0),
+    }
+}
 
 /// The fastest a route-following driver should be going right now, in m/s,
 /// given how the road ahead turns (see [`course::RouteGuide::turns`]).
@@ -1048,22 +1173,135 @@ const CORNER_BRAKING: f32 = 5.0;
 /// ahead. Steering alone cannot save a car that carries straight-line speed
 /// into a tight bend: it runs wide, leaves the road and ends up bouncing about
 /// on the verge, so the speed has to be right before the turn-in.
-fn safe_speed(turns: &[f32]) -> f32 {
+fn safe_speed(turns: &[f32], pace: Pace) -> f32 {
     turns
         .iter()
         .enumerate()
         .map(|(index, &turn)| {
             let distance = (index + 1) as f32 * course::TURN_STEP;
             let curvature = (turn / course::TURN_STEP).max(1e-4);
-            let corner_squared = CORNER_ACCEL / curvature;
-            (corner_squared + 2.0 * CORNER_BRAKING * distance).sqrt()
+            let corner_squared = pace.corner / curvature;
+            (corner_squared + 2.0 * pace.braking * distance).sqrt()
         })
         .fold(f32::INFINITY, f32::min)
 }
 
 /// Drives the buggy towards the active flag.
 pub fn autopilot(vehicle: &Vehicle, course: &Course, terrain: &Terrain) -> Controls {
-    autopilot_towards(vehicle, course, terrain, course.next)
+    autopilot_towards(vehicle, course, terrain, course.next, Pace::default(), &[])
+}
+
+/// Keeps the cars from driving through each other: any two closer than a
+/// car's width are pushed apart, and their closing speed along the line
+/// between them is traded off (a soft, mostly inelastic knock). Returns the
+/// hardest knock the first car took, in m/s.
+pub fn collide_cars(cars: &mut [&mut Vehicle]) -> f32 {
+    /// Centre-to-centre distance at which two cars touch, in metres: a
+    /// circle a little wider than the chassis is broad.
+    const CONTACT: f32 = 2.3;
+    const RESTITUTION: f32 = 0.25;
+    let mut first_impact: f32 = 0.0;
+    for i in 0..cars.len() {
+        let (head, tail) = cars.split_at_mut(i + 1);
+        let a = &mut head[i];
+        for b in tail.iter_mut() {
+            let delta = Vec2::new(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
+            let distance = delta.length();
+            if distance >= CONTACT || distance < 1e-4 || (b.pos.y - a.pos.y).abs() > 1.6 {
+                continue;
+            }
+            let n = delta / distance;
+            let push = (CONTACT - distance) * 0.5;
+            a.pos.x -= n.x * push;
+            a.pos.z -= n.y * push;
+            b.pos.x += n.x * push;
+            b.pos.z += n.y * push;
+            let closing = Vec2::new(a.vel.x - b.vel.x, a.vel.z - b.vel.z).dot(n);
+            if closing > 0.0 {
+                let j = closing * (1.0 + RESTITUTION) * 0.5;
+                a.vel.x -= n.x * j;
+                a.vel.z -= n.y * j;
+                b.vel.x += n.x * j;
+                b.vel.z += n.y * j;
+                if i == 0 {
+                    first_impact = first_impact.max(closing);
+                }
+            }
+        }
+    }
+    first_impact
+}
+
+/// Widest a route-following driver lets its line stray from the centreline,
+/// in metres: the carriageway is 9 m each side, less the car and a margin.
+const MAX_LINE_OFFSET: f32 = 5.5;
+/// How far ahead, in metres, a driver watches for a car in its way.
+const TRAFFIC_LOOKAHEAD: f32 = 28.0;
+/// Side-by-side spacing a driver keeps when passing, centre to centre.
+const PASSING_GAP: f32 = 3.6;
+
+/// The line a route-following driver takes past the traffic ahead: its own
+/// preferred `lane` if that is clear, otherwise beside whichever car is in
+/// the way, on the side with more road. Also how much throttle to allow:
+/// `1.0` for a clear road, less when closing on a car with no room to pass.
+fn line_through_traffic(
+    vehicle: &Vehicle,
+    guide: &course::RouteGuide,
+    lane: f32,
+    traffic: &[(Vec3, Vec3)],
+) -> (f32, f32) {
+    let right = Vec2::new(-guide.dir.y, guide.dir.x);
+    let me = Vec2::new(vehicle.pos.x, vehicle.pos.z);
+    let my_speed = Vec2::new(vehicle.vel.x, vehicle.vel.z).dot(guide.dir);
+    let mut offset = lane;
+    let mut lift: f32 = 1.0;
+    // Every car near enough to matter: alongside, or ahead within reach.
+    let mut near: Vec<(f32, f32, f32)> = traffic
+        .iter()
+        .filter_map(|&(pos, vel)| {
+            let rel = Vec2::new(pos.x, pos.z) - me;
+            let along = rel.dot(guide.dir);
+            let side = guide.lateral + rel.dot(right);
+            let closing = my_speed - Vec2::new(vel.x, vel.z).dot(guide.dir);
+            (along > -4.0 && along < TRAFFIC_LOOKAHEAD && (pos.y - vehicle.pos.y).abs() < 3.0)
+                .then_some((along, side, closing))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+    for &(along, side, closing) in &near {
+        if (offset - side).abs() >= PASSING_GAP {
+            continue;
+        }
+        if along < 4.0 {
+            // Alongside: hold the gap on whichever side this car already is.
+            let mine = if guide.lateral >= side { 1.0 } else { -1.0 };
+            offset = side + mine * PASSING_GAP;
+            continue;
+        }
+        // Ahead: pass on whichever side leaves more road, unless a car
+        // alongside already holds that side.
+        let left = side - PASSING_GAP;
+        let right = side + PASSING_GAP;
+        let blocked = |line: f32| {
+            near.iter()
+                .any(|&(a, s, _)| a.abs() < 4.0 && (line - s).abs() < PASSING_GAP * 0.9)
+        };
+        let mut options = [left, right];
+        options.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        match options
+            .iter()
+            .find(|&&line| line.abs() <= MAX_LINE_OFFSET && !blocked(line))
+        {
+            Some(&line) => offset = line,
+            None => {
+                // No room either side: tuck in behind and wait.
+                if closing > 0.0 {
+                    lift = lift.min(((along - 6.0) / 10.0).clamp(0.0, 1.0));
+                }
+            }
+        }
+    }
+    (offset.clamp(-MAX_LINE_OFFSET, MAX_LINE_OFFSET), lift)
 }
 
 /// Drives the buggy towards flag `next`.
@@ -1077,6 +1315,8 @@ pub fn autopilot_towards(
     course: &Course,
     terrain: &Terrain,
     next: usize,
+    pace: Pace,
+    traffic: &[(Vec3, Vec3)],
 ) -> Controls {
     let Some(flag) = course.flags.get(next) else {
         return Controls::default();
@@ -1088,7 +1328,15 @@ pub fn autopilot_towards(
     let heading = vehicle.forward();
     let facing = Vec2::new(heading.x, heading.z).normalize_or(flag_dir);
 
-    let guide = course.route_guide(pos, next, route_lookahead(vehicle.speed()));
+    let lookahead = route_lookahead(vehicle.speed());
+    let mut lift = 1.0;
+    let guide = course
+        .route_guide(pos, next, lookahead, 0.0)
+        .and_then(|centre| {
+            let (offset, allowed) = line_through_traffic(vehicle, &centre, pace.lane, traffic);
+            lift = allowed;
+            course.route_guide(pos, next, lookahead, offset)
+        });
     let desired = if let Some(guide) = &guide {
         (guide.aim - pos).normalize_or(flag_dir)
     } else if terrain.is_underwater(pos.x, pos.y) {
@@ -1170,7 +1418,7 @@ pub fn autopilot_towards(
     // take it at.
     let too_fast = guide
         .as_ref()
-        .is_some_and(|guide| vehicle.speed() > safe_speed(&guide.turns));
+        .is_some_and(|guide| vehicle.speed() > safe_speed(&guide.turns, pace));
 
     // Back off the power when pointing well away from the flag, so the car can
     // actually turn instead of understeering past it.
@@ -1178,8 +1426,10 @@ pub fn autopilot_towards(
         -0.6
     } else if error.abs() > 1.2 && vehicle.speed() > 14.0 {
         -0.4
+    } else if lift < 0.35 {
+        -0.3
     } else {
-        1.0
+        lift
     };
 
     // Airborne, the steering axis becomes roll - so let go of it, or the
@@ -1192,7 +1442,7 @@ pub fn autopilot_towards(
         steer: if airborne { 0.0 } else { steer },
         handbrake: false,
         air_pitch: 0.0,
-        boost: !airborne && !too_fast && error.abs() < 0.4,
+        boost: !airborne && !too_fast && error.abs() < 0.4 && lift >= 1.0,
     }
 }
 
@@ -2510,7 +2760,14 @@ async fn main() {
     }
 
     if let Some(count) = options.race_sim {
-        racesim::run(options.seed.unwrap_or(1), count);
+        if let Some(cpus) = std::env::var("FIELD").ok().and_then(|v| v.parse().ok()) {
+            let first = options.seed.unwrap_or(1);
+            for seed in first..first + count {
+                racesim::field(seed, cpus);
+            }
+        } else {
+            racesim::run(options.seed.unwrap_or(1), count);
+        }
         return;
     }
 
@@ -2632,10 +2889,33 @@ async fn main() {
         show_mouse(false);
     }
 
+    // A development aid for watching an unattended `--demo` run: with
+    // `DEMO_SHOTS=<seconds>` set, save a screenshot that often and exit after
+    // `DEMO_SECONDS` (default 120).
+    let shot_every: Option<f32> = std::env::var("DEMO_SHOTS")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    let demo_seconds: f32 = std::env::var("DEMO_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(120.0);
+    let (mut elapsed, mut next_shot) = (0.0f32, 0.0f32);
     loop {
         let dt = get_frame_time().min(MAX_FRAME_TIME);
         game.update(dt);
         game.draw();
+        if let Some(every) = shot_every {
+            elapsed += dt;
+            if elapsed >= next_shot {
+                next_shot += every;
+                let camera3d = game.camera3d();
+                let forward = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
+                save_screenshot("demo", camera3d.position, forward);
+            }
+            if elapsed > demo_seconds {
+                return;
+            }
+        }
         if game.want_screenshot() {
             let camera3d = game.camera3d();
             let forward = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);

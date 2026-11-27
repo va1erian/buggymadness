@@ -207,7 +207,7 @@ tuning! {
     "Race" {
         /// Autopilot buggies that lap the course alongside the player, each in
         /// its own random colour. Rounded to the nearest whole car.
-        cpu_driver_count = 3.0, 0.0, 12.0, "CPU drivers";
+        cpu_driver_count = 5.0, 0.0, 12.0, "CPU drivers";
     }
 
     "Sky" {

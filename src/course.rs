@@ -90,6 +90,11 @@ pub struct RouteGuide {
     /// bend is these adding up. Per stretch rather than in total, so a tight
     /// corner a little way off isn't averaged away by the straight before it.
     pub turns: [f32; TURN_STEPS],
+    /// Direction of travel along the road where the driver is.
+    pub dir: Vec2,
+    /// How far the driver is from the centreline, positive towards
+    /// `(-dir.y, dir.x)` (the side [`Course::grid_slot`] calls right).
+    pub lateral: f32,
 }
 
 pub struct Flag {
@@ -242,7 +247,13 @@ impl Course {
     /// pointed back at it rather than on down the road. The turns look past the
     /// flag, though: a hairpin just beyond a checkpoint is still one to slow
     /// down for.
-    pub fn route_guide(&self, pos: Vec2, next: usize, lookahead: f32) -> Option<RouteGuide> {
+    pub fn route_guide(
+        &self,
+        pos: Vec2,
+        next: usize,
+        lookahead: f32,
+        offset: f32,
+    ) -> Option<RouteGuide> {
         let route = self.route.as_ref()?;
         let flag = self.flags.get(next)?;
         let (from, behind) = match next {
@@ -259,9 +270,21 @@ impl Course {
             heading = ahead;
         }
 
+        // On a lap the next gate spans the road, so a driver may aim on past
+        // it; on a there-and-back the turnaround must not be cut.
+        let aim_s = if route.is_closed() {
+            s + lookahead
+        } else {
+            (s + lookahead).min(flag.route_s)
+        };
+        let (aim, aim_dir) = route.at(aim_s);
+        let (here, dir) = route.at(s);
+        let right = Vec2::new(-dir.y, dir.x);
         Some(RouteGuide {
-            aim: route.at((s + lookahead).min(flag.route_s)).0,
+            aim: aim + Vec2::new(-aim_dir.y, aim_dir.x) * offset,
             turns,
+            dir,
+            lateral: (pos - here).dot(right),
         })
     }
 
@@ -504,7 +527,7 @@ mod tests {
         assert_eq!(course.mode, Mode::Flags);
         assert!(course.route.is_none());
         assert!(
-            course.route_guide(Vec2::ZERO, 0, 20.0).is_none(),
+            course.route_guide(Vec2::ZERO, 0, 20.0, 0.0).is_none(),
             "a flag rally has no road to aim along"
         );
 
@@ -517,18 +540,21 @@ mod tests {
     }
 
     #[test]
-    fn the_aim_never_runs_past_the_checkpoint_being_hunted() {
-        let terrain = Terrain::new(SEED);
-        let course = Course::generate_for(Mode::Road, SEED, &terrain);
-        let flag = course.flags[0].pos;
+    fn the_aim_never_runs_past_the_turnaround_of_a_there_and_back() {
+        let course = course_over(out_and_back());
+        let index = course
+            .flags
+            .iter()
+            .position(|f| (f.route_s - 1000.0).abs() < 1e-3)
+            .unwrap();
 
-        // Sitting on the checkpoint with a long lookahead: the aim stays put
-        // rather than pointing on down the road.
+        // Sitting near the turnaround with a long lookahead: the aim stays on
+        // the tip rather than pointing on back down the return leg.
         let aim = course
-            .route_guide(Vec2::new(flag.x, flag.z), 0, 500.0)
+            .route_guide(Vec2::new(990.0, 0.0), index, 500.0, 0.0)
             .expect("a road race has a guide")
             .aim;
-        assert!(aim.distance(Vec2::new(flag.x, flag.z)) < 1.0);
+        assert!(aim.distance(Vec2::new(1000.0, 0.0)) < 1.0, "aimed at {aim}");
     }
 
     /// A road 1 km straight out along +x and back again, as a there-and-back
@@ -598,7 +624,7 @@ mod tests {
         // checkpoint. The outbound leg is the same road at the same spot, so a
         // search that reached it would aim at a point behind the car.
         let aim = course
-            .route_guide(Vec2::new(960.0, 0.0), turn + 1, 20.0)
+            .route_guide(Vec2::new(960.0, 0.0), turn + 1, 20.0, 0.0)
             .unwrap()
             .aim;
         assert!(aim.x < 960.0, "aimed back at the turnaround: {aim}");

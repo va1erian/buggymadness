@@ -28,7 +28,7 @@ pub struct LapReport {
     pub average_speed: f32,
 }
 
-pub fn drive(terrain: &Terrain, seed: u64, limit: f32) -> Option<LapReport> {
+pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Option<LapReport> {
     let tuning = Tuning::default();
     let mut course = Course::generate_for(Mode::Road, seed, terrain);
     if course.mode != Mode::Road {
@@ -45,7 +45,7 @@ pub fn drive(terrain: &Terrain, seed: u64, limit: f32) -> Option<LapReport> {
     let mut speed_sum = 0.0;
     let mut steps = 0usize;
     while clock < limit && !course.finished() {
-        let controls = crate::autopilot(&vehicle, &course, terrain);
+        let controls = crate::autopilot_towards(&vehicle, &course, terrain, course.next, pace, &[]);
         vehicle.step(terrain, &tuning, controls, PHYSICS_DT);
         if vehicle.recovered {
             recoveries += 1;
@@ -83,7 +83,19 @@ pub fn run(first_seed: u64, count: u64) {
     let mut finished = 0;
     for seed in first_seed..first_seed + count {
         let terrain = Terrain::new(seed);
-        match drive(&terrain, seed, 400.0) {
+        let env = |name: &str, default: f32| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        let base = crate::Pace::default();
+        let pace = crate::Pace {
+            corner: env("AI_CORNER", base.corner),
+            braking: env("AI_BRAKING", base.braking),
+            lane: env("AI_LANE", base.lane),
+        };
+        match drive(&terrain, seed, 400.0, pace) {
             None => println!("seed {seed:>6}: no road race"),
             Some(r) => {
                 if r.taken == r.total {
@@ -106,4 +118,119 @@ pub fn run(first_seed: u64, count: u64) {
         }
     }
     println!("finished {finished}/{count}");
+}
+
+/// A whole field round one lap: the autopilot at the default pace from pole,
+/// and `cpus` CPU drivers on the grid behind with their own paces, all seeing
+/// each other and knocking into each other as in the game. Prints each car's
+/// finishing time, rescues and time off the road.
+pub fn field(seed: u64, cpus: usize) {
+    let terrain = Terrain::new(seed);
+    let tuning = Tuning::default();
+    let course = Course::generate_for(Mode::Road, seed, &terrain);
+    let Some(route) = course.route.as_ref() else {
+        println!("seed {seed}: no road race");
+        return;
+    };
+    struct Car {
+        vehicle: Vehicle,
+        next: usize,
+        pace: crate::Pace,
+        finished: Option<f32>,
+        rescues: usize,
+        off: f32,
+        s: f32,
+    }
+    let mut cars: Vec<Car> =
+        std::iter::once((course.start, course.start_heading, crate::Pace::default()))
+            .chain((0..cpus).map(|i| {
+                let (pos, heading) = course.grid_slot(&terrain, i);
+                (pos, heading, crate::cpu_pace(seed, i))
+            }))
+            .map(|(pos, heading, pace)| Car {
+                vehicle: Vehicle::new(pos, heading),
+                next: 0,
+                pace,
+                finished: None,
+                rescues: 0,
+                off: 0.0,
+                s: course.start_s,
+            })
+            .collect();
+    let mut clock = 0.0;
+    let mut contacts = 0usize;
+    let mut hardest: f32 = 0.0;
+    while clock < 400.0 && cars.iter().any(|c| c.finished.is_none()) {
+        let field: Vec<(Vec3, Vec3)> = cars
+            .iter()
+            .map(|c| (c.vehicle.pos, c.vehicle.vel))
+            .collect();
+        for (i, car) in cars.iter_mut().enumerate() {
+            let traffic: Vec<(Vec3, Vec3)> = field
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, &f)| f)
+                .collect();
+            let controls = if car.finished.is_some() {
+                crate::vehicle::Controls::default()
+            } else {
+                crate::autopilot_towards(
+                    &car.vehicle,
+                    &course,
+                    &terrain,
+                    car.next,
+                    car.pace,
+                    &traffic,
+                )
+            };
+            car.vehicle.step(&terrain, &tuning, controls, PHYSICS_DT);
+            if car.vehicle.recovered {
+                car.rescues += 1;
+            }
+            if car.finished.is_none() && course.reached(car.next, car.vehicle.pos) {
+                car.next += 1;
+                if car.next == course.flags.len() {
+                    car.finished = Some(clock);
+                }
+            }
+            let pos = Vec2::new(car.vehicle.pos.x, car.vehicle.pos.z);
+            car.s = route.nearest(pos, car.s - 20.0, car.s + 40.0);
+            if car.finished.is_none()
+                && route.at(car.s).0.distance(pos) > crate::world::roads::GRADED.half_width
+            {
+                car.off += PHYSICS_DT;
+            }
+        }
+        let before: Vec<Vec3> = cars.iter().map(|c| c.vehicle.vel).collect();
+        let mut refs: Vec<&mut Vehicle> = cars.iter_mut().map(|c| &mut c.vehicle).collect();
+        crate::collide_cars(&mut refs);
+        let knock = cars
+            .iter()
+            .zip(&before)
+            .map(|(c, v)| (c.vehicle.vel - *v).length())
+            .fold(0.0, f32::max);
+        if knock > 0.0 {
+            contacts += 1;
+            hardest = hardest.max(knock);
+        }
+        clock += PHYSICS_DT;
+    }
+    println!(
+        "seed {seed}: field of {} on {:.0} m, {contacts} contact steps, hardest knock {hardest:.1} m/s",
+        cars.len(),
+        route.length()
+    );
+    for (i, car) in cars.iter().enumerate() {
+        println!(
+            "  car {i} (corner {:.1}, lane {:+.1}): {}  rescues {}  off-road {:.1} s",
+            car.pace.corner,
+            car.pace.lane,
+            car.finished
+                .map(|t| format!("{t:.1} s"))
+                .unwrap_or_else(|| format!("DNF at checkpoint {}", car.next)),
+            car.rescues,
+            car.off
+        );
+    }
 }
