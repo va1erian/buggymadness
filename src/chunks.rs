@@ -1884,7 +1884,7 @@ const TREE_SPECIES: [Option<TreeSpecies>; 6] = [
         height: (4.5, 7.0),
         branch_depth: 1,
         children: (3, 4),
-        lobes: 3,
+        lobes: 2,
     }),
     // Boreal: tall, dense-reading conifers.
     Some(TreeSpecies {
@@ -1914,6 +1914,7 @@ const TREE_SPECIES: [Option<TreeSpecies>; 6] = [
 /// chunks running 5x heavier than anything the game drew before trees - see
 /// [`MeshBuilder::limb`] and `TreeSpecies::branch_depth`'s doc comment above
 /// for the other half of that fix.
+#[allow(dead_code)]
 const TREE_CHANCE: f32 = 0.22;
 
 /// The dominant archetype's index at a world position - see
@@ -1978,21 +1979,20 @@ fn branch(builder: &mut MeshBuilder, rng: &mut Rng, limb: Limb, species: &TreeSp
 
     if depth == 0 {
         for lobe in 0..species.lobes {
-            let spread = radius * 6.0 + length * 0.35;
+            let spread = radius * 8.0 + length * 0.5;
             let offset = Vec3::new(
                 rng.range(-0.5, 0.5) * spread,
                 rng.range(0.0, 0.6) * spread,
                 rng.range(-0.5, 0.5) * spread,
             );
-            let lobe_size = spread * rng.range(0.55, 0.85);
-            let spin = Quat::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
-            builder.box_at(
+            let lobe_size = spread * rng.range(0.7, 1.0);
+            builder.blob(
                 tip + offset,
-                spin,
-                Vec3::ZERO,
-                Vec3::splat(lobe_size * 0.5),
-                species.canopy_color * (0.9 + lobe as f32 * 0.06),
-                1.0,
+                lobe_size * 0.6,
+                lobe_size * 0.8,
+                0.25,
+                rng.next_u64() as u32,
+                species.canopy_color * (0.9 + lobe as f32 * 0.06) * rng.range(0.9, 1.1),
             );
         }
         return;
@@ -2020,15 +2020,181 @@ fn branch(builder: &mut MeshBuilder, rng: &mut Rng, limb: Limb, species: &TreeSp
     }
 }
 
-/// Scatters boulders, shrubs and trees over one chunk.
+/// What one scatter roll turns into.
+#[derive(Clone, Copy)]
+enum Prop {
+    Boulder,
+    Shrub,
+    Tree,
+    Conifer,
+    Cactus,
+    DryBush,
+    GrassClump,
+    Reeds,
+}
+
+/// Per-archetype scatter: the chance a roll places anything at all, and the
+/// relative weight of each kind of prop, in [`biomes::ARCHETYPES`] order
+/// (alpine, mesa, savannah, boreal, dune, wetland).
+const BIOME_SCATTER: [(f32, &[(Prop, f32)]); 6] = [
+    // Alpine: rock-strewn, with small wind-bent pines.
+    (
+        0.55,
+        &[
+            (Prop::Boulder, 0.45),
+            (Prop::Conifer, 0.35),
+            (Prop::Shrub, 0.2),
+        ],
+    ),
+    // Mesa: boulders, cacti, scrub.
+    (
+        0.4,
+        &[
+            (Prop::Boulder, 0.4),
+            (Prop::Cactus, 0.25),
+            (Prop::DryBush, 0.35),
+        ],
+    ),
+    // Savannah: grass in clumps, the odd flat-topped tree.
+    (
+        0.6,
+        &[
+            (Prop::GrassClump, 0.5),
+            (Prop::Tree, 0.18),
+            (Prop::DryBush, 0.17),
+            (Prop::Boulder, 0.15),
+        ],
+    ),
+    // Boreal: forest.
+    (
+        0.9,
+        &[
+            (Prop::Conifer, 0.72),
+            (Prop::Shrub, 0.18),
+            (Prop::Boulder, 0.1),
+        ],
+    ),
+    // Dune: nearly bare.
+    (
+        0.22,
+        &[
+            (Prop::DryBush, 0.5),
+            (Prop::Cactus, 0.3),
+            (Prop::Boulder, 0.2),
+        ],
+    ),
+    // Wetland: reeds, broadleaf trees, bushes.
+    (
+        0.75,
+        &[(Prop::Reeds, 0.45), (Prop::Tree, 0.25), (Prop::Shrub, 0.3)],
+    ),
+];
+
+fn pick_prop(rng: &mut Rng, table: &[(Prop, f32)]) -> Prop {
+    let total: f32 = table.iter().map(|(_, w)| w).sum();
+    let mut roll = rng.next_f32() * total;
+    for &(prop, weight) in table {
+        if roll < weight {
+            return prop;
+        }
+        roll -= weight;
+    }
+    table[table.len() - 1].0
+}
+
+/// A conifer: a short trunk under three stacked cones, each narrower than
+/// the one below, so it reads as a spruce from any side.
+fn conifer(builder: &mut MeshBuilder, rng: &mut Rng, base: Vec3, scale: f32) {
+    let height = rng.range(6.0, 12.0) * scale;
+    let radius = height * rng.range(0.20, 0.26);
+    let lean = Vec3::new(rng.range(-0.04, 0.04), 0.0, rng.range(-0.04, 0.04));
+    let up = (Vec3::Y + lean).normalize();
+    builder.limb(
+        base - Vec3::Y * 0.3,
+        base + up * height * 0.3,
+        radius * 0.16,
+        radius * 0.1,
+        Vec3::new(0.25, 0.18, 0.13),
+    );
+    let shade = rng.range(0.85, 1.1);
+    let needles = Vec3::new(0.07, 0.19, 0.11) * shade;
+    for tier in 0..3 {
+        let t = tier as f32;
+        let bottom = base + up * height * (0.2 + t * 0.22);
+        let top = base + up * height * (0.55 + t * 0.15 + if tier == 2 { 0.3 } else { 0.0 });
+        let r = radius * (1.0 - t * 0.27);
+        builder.limb(bottom, top, r, 0.05, needles * (1.0 + t * 0.07));
+        // A floor under each cone, so it is not hollow from below.
+        builder.limb(bottom, bottom + up * 0.01, 0.05, r, needles * 0.7);
+    }
+}
+
+/// A saguaro-like cactus: a trunk and one or two arms that turn upwards.
+fn cactus(builder: &mut MeshBuilder, rng: &mut Rng, base: Vec3) {
+    let height = rng.range(2.2, 4.8);
+    let r = rng.range(0.2, 0.3);
+    let green = Vec3::new(0.22, 0.38, 0.20) * rng.range(0.85, 1.1);
+    builder.limb(
+        base - Vec3::Y * 0.2,
+        base + Vec3::Y * height,
+        r,
+        r * 0.85,
+        green,
+    );
+    builder.limb(
+        base + Vec3::Y * height,
+        base + Vec3::Y * (height + r * 0.6),
+        r * 0.85,
+        0.05,
+        green,
+    );
+    let arms = 1 + (rng.next_f32() < 0.55) as usize;
+    let first = rng.range(0.0, std::f32::consts::TAU);
+    for arm in 0..arms {
+        let angle = first + arm as f32 * std::f32::consts::PI * rng.range(0.8, 1.2);
+        let out = Vec3::new(angle.cos(), 0.0, angle.sin());
+        let at = base + Vec3::Y * height * rng.range(0.35, 0.6);
+        let elbow = at + out * rng.range(0.6, 0.9);
+        let tip = elbow + Vec3::Y * rng.range(0.8, 1.6);
+        let ar = r * 0.65;
+        builder.limb(at, elbow, ar, ar, green);
+        builder.limb(elbow - Vec3::Y * ar, tip, ar, ar * 0.8, green);
+        builder.limb(tip, tip + Vec3::Y * ar * 0.5, ar * 0.8, 0.04, green);
+    }
+}
+
+/// A tuft of thin blades fanned out from one point, for dry grass and reeds.
+fn blades(
+    builder: &mut MeshBuilder,
+    rng: &mut Rng,
+    base: Vec3,
+    count: usize,
+    height: (f32, f32),
+    spread: f32,
+    colour: Vec3,
+) {
+    for _ in 0..count {
+        let angle = rng.range(0.0, std::f32::consts::TAU);
+        let out = Vec3::new(angle.cos(), 0.0, angle.sin());
+        let h = rng.range(height.0, height.1);
+        let foot = base + out * rng.range(0.0, spread * 0.4) - Vec3::Y * 0.05;
+        let tip = foot + out * spread * rng.range(0.3, 1.0) + Vec3::Y * h;
+        let width = Vec3::new(-out.z, 0.0, out.x) * h * 0.045;
+        let tint = colour * rng.range(0.8, 1.15);
+        builder.triangle(foot - width, foot + width, tip, tint, 1.0);
+    }
+}
+
+/// Scatters props over one chunk, by biome: see [`BIOME_SCATTER`].
 ///
-/// Scenery has no collision - it is small enough to drive through without
-/// noticing - and exists purely to give the eye something to measure speed
-/// against on otherwise featureless grass.
+/// Scenery has no collision - it is kept small or out of the way enough to
+/// drive through without noticing - and exists to give each kind of country
+/// its own look and the eye something to measure speed against.
 fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> MeshBuilder {
-    /// Attempts per chunk. Many are rejected for being wet or on a cliff, so
-    /// the number that survive varies with the ground, which is the point.
-    const ATTEMPTS: usize = 15;
+    /// Rolls per chunk. Many are rejected for the biome's density, for being
+    /// wet or on a cliff, so the number that survive varies with the ground,
+    /// which is the point.
+    const ATTEMPTS: usize = 46;
     const MAX_STEEPNESS: f32 = 0.45;
 
     // Seeding from the chunk coordinates keeps scenery in place as chunks are
@@ -2043,16 +2209,24 @@ fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> MeshBuilder
     for _ in 0..ATTEMPTS {
         let x = cx as f32 * spec.tile_size + rng.range(0.0, spec.tile_size);
         let z = cz as f32 * spec.tile_size + rng.range(0.0, spec.tile_size);
+        // Every roll draws the same numbers whatever happens to it, so one
+        // prop's rejection never reshuffles the ones after it.
+        let mut own = Rng::new(rng.next_u64());
         let height = terrain.height(x, z);
         let steepness = terrain.steepness(x, z);
-        if height < WATER_LEVEL + 1.0 || steepness > MAX_STEEPNESS {
+        let archetype = dominant_archetype(terrain, x, z);
+        let (density, table) = BIOME_SCATTER[archetype];
+        if own.next_f32() > density {
+            continue;
+        }
+        if height < WATER_LEVEL + 0.6 || steepness > MAX_STEEPNESS {
             continue;
         }
         // Nothing grows or lies on a road or its embankment. Checked at the
         // point and a couple of metres either way, since a boulder (the
-        // largest thing placed here) reaches that far from its centre.
+        // largest low thing placed here) reaches that far from its centre.
         let overlay = terrain.field().overlay();
-        const CLEARANCE: f32 = 2.0;
+        const CLEARANCE: f32 = 2.5;
         let on_road = [
             (0.0, 0.0),
             (CLEARANCE, 0.0),
@@ -2067,54 +2241,113 @@ fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> MeshBuilder
         }
 
         let base = Vec3::new(x, height, z);
-        let spin = Quat::from_rotation_y(rng.range(0.0, std::f32::consts::TAU));
-        let roll = Quat::from_rotation_x(rng.range(-0.25, 0.25));
+        let spin = Quat::from_rotation_y(own.range(0.0, std::f32::consts::TAU));
+        let roll = Quat::from_rotation_x(own.range(-0.25, 0.25));
 
-        // Rock on steep or high ground, greenery on the flat and low.
-        let rocky = steepness > 0.22 || rng.next_f32() < 0.30;
-        if rocky {
-            // Boulder: three overlapping tilted blocks, so it does not read as
-            // a crate the way a single box does.
-            let size = rng.range(0.8, 2.1);
-            let grey = rng.range(0.34, 0.48);
-            let stone = Vec3::new(grey, grey * 0.98, grey * 0.93);
-            for i in 0..3 {
-                let scale = 1.0 - i as f32 * 0.24;
+        // Rock on steep ground whatever the biome; reeds only by water.
+        let mut prop = pick_prop(&mut own, table);
+        if steepness > 0.25 {
+            prop = Prop::Boulder;
+        }
+        if matches!(prop, Prop::Reeds) && height > WATER_LEVEL + 4.0 {
+            prop = Prop::GrassClump;
+        }
+        match prop {
+            Prop::Boulder => {
+                // Three overlapping tilted blocks, so it does not read as a
+                // crate the way a single box does. Tinted by the biome's own
+                // ground: red in mesa country, pale in the desert.
+                let size = own.range(0.7, 2.3);
+                let grey = own.range(0.34, 0.48);
+                let tint = biomes::ARCHETYPES[archetype].color;
+                let stone = Vec3::new(grey, grey * 0.98, grey * 0.93).lerp(tint * 0.8, 0.35);
+                // A main stone, half sunk, and a smaller one leaning on it.
+                builder.blob(
+                    base + Vec3::Y * size * 0.2,
+                    size * 0.65,
+                    size * 0.9,
+                    0.35,
+                    own.next_u64() as u32,
+                    stone,
+                );
+                let beside = spin * Vec3::new(size * 0.6, 0.0, 0.0);
+                if own.next_f32() < 0.45 {
+                    builder.blob(
+                        base + beside + Vec3::Y * size * 0.05,
+                        size * 0.35,
+                        size * 0.5,
+                        0.4,
+                        own.next_u64() as u32,
+                        stone * 0.92,
+                    );
+                }
+                let _ = roll;
+            }
+            Prop::Tree => {
+                if let Some(species) = TREE_SPECIES[archetype].as_ref() {
+                    tree(&mut builder, &mut own, base, species);
+                }
+            }
+            Prop::Conifer => {
+                let scale = if archetype == biomes::ALPINE {
+                    0.6
+                } else {
+                    1.0
+                };
+                conifer(&mut builder, &mut own, base, scale);
+            }
+            Prop::Cactus => cactus(&mut builder, &mut own, base),
+            Prop::GrassClump => {
+                let straw = Vec3::new(0.62, 0.55, 0.30);
+                blades(&mut builder, &mut own, base, 9, (0.5, 1.0), 0.7, straw);
+            }
+            Prop::Reeds => {
+                let reed = Vec3::new(0.30, 0.40, 0.18);
+                blades(&mut builder, &mut own, base, 12, (1.2, 2.2), 0.5, reed);
+            }
+            Prop::DryBush => {
+                // A tangle of bare twigs with a few dusty leaves.
+                let twig = Vec3::new(0.36, 0.30, 0.22);
+                for _ in 0..5 {
+                    let dir = Vec3::new(
+                        own.range(-1.0, 1.0),
+                        own.range(0.5, 1.2),
+                        own.range(-1.0, 1.0),
+                    );
+                    builder.limb(base, base + dir * own.range(0.5, 1.0), 0.05, 0.015, twig);
+                }
+                let leaf = Vec3::new(0.42, 0.42, 0.26);
                 builder.box_at(
-                    base + Vec3::Y * size * (0.35 + i as f32 * 0.28),
-                    spin * Quat::from_rotation_y(i as f32 * 0.8) * roll,
+                    base + Vec3::Y * 0.45,
+                    spin * roll,
                     Vec3::ZERO,
-                    Vec3::splat(size * 0.5 * scale),
-                    stone * (0.9 + i as f32 * 0.08),
+                    Vec3::new(0.45, 0.25, 0.4),
+                    leaf * own.range(0.8, 1.1),
                     1.0,
                 );
             }
-        } else if let Some(species) = TREE_SPECIES[dominant_archetype(terrain, x, z)]
-            .as_ref()
-            .filter(|_| rng.next_f32() < TREE_CHANCE)
-        {
-            tree(&mut builder, &mut rng, base, species);
-        } else {
-            // Shrub: three offset lobes, which reads as foliage where a single
-            // block reads as a crate.
-            let size = rng.range(0.6, 1.5);
-            let green = rng.range(0.20, 0.32);
-            let leaf = Vec3::new(green * 0.55, green, green * 0.38);
-            for lobe in 0..3 {
-                let offset = Vec3::new(
-                    rng.range(-0.5, 0.5) * size,
-                    size * (0.35 + lobe as f32 * 0.22),
-                    rng.range(-0.5, 0.5) * size,
-                );
-                let lobe_size = size * (0.75 - lobe as f32 * 0.16);
-                builder.box_at(
-                    base + offset,
-                    spin * Quat::from_rotation_y(lobe as f32 * 1.1) * roll,
-                    Vec3::ZERO,
-                    Vec3::new(lobe_size * 0.6, lobe_size * 0.42, lobe_size * 0.6),
-                    leaf * (1.0 + lobe as f32 * 0.18),
-                    1.0,
-                );
+            Prop::Shrub => {
+                // Three offset lobes, which reads as foliage where a single
+                // block reads as a crate.
+                let size = own.range(0.6, 1.5);
+                let green = own.range(0.20, 0.32);
+                let leaf = Vec3::new(green * 0.55, green, green * 0.38);
+                for lobe in 0..3 {
+                    let offset = Vec3::new(
+                        own.range(-0.5, 0.5) * size,
+                        size * (0.3 + lobe as f32 * 0.2),
+                        own.range(-0.5, 0.5) * size,
+                    );
+                    let lobe_size = size * (0.8 - lobe as f32 * 0.16);
+                    builder.blob(
+                        base + offset,
+                        lobe_size * 0.6,
+                        lobe_size * 0.8,
+                        0.3,
+                        own.next_u64() as u32,
+                        leaf * (1.0 + lobe as f32 * 0.18),
+                    );
+                }
             }
         }
     }

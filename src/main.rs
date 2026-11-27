@@ -161,6 +161,8 @@ struct Game {
     /// what was just drawn is possible - capturing from inside `update`,
     /// before `draw` runs, would grab the previous frame instead.
     want_screenshot: bool,
+    /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
+    water_near: Option<((i32, i32), u64, bool)>,
 }
 
 /// One CPU-driven buggy. On a flag rally the autopilot aims it at the flag the
@@ -242,6 +244,7 @@ impl Game {
             noclip: false,
             mouse_freed: false,
             want_screenshot: false,
+            water_near: None,
         }
     }
 
@@ -845,6 +848,31 @@ impl Game {
     /// grain the ripples throw away anyway. The renderer clips everything below
     /// the waterline for the duration of the pass, so the lake bed does not fold
     /// up into the sky.
+    /// Whether any water lies within reach of `eye` - if not, nothing on
+    /// screen samples the reflection, and that whole pass (the world drawn a
+    /// second time) can be skipped. Sampled coarsely and cached until the
+    /// camera moves into another 64 m cell.
+    fn water_in_view(&mut self, eye: Vec3) -> bool {
+        const REACH: f32 = 1200.0;
+        const SAMPLES: i32 = 24;
+        let cell = ((eye.x / 64.0).floor() as i32, (eye.z / 64.0).floor() as i32);
+        if let Some((cached, seed, wet)) = self.water_near {
+            if cached == cell && seed == self.seed {
+                return wet;
+            }
+        }
+        let step = 2.0 * REACH / SAMPLES as f32;
+        let wet = (0..=SAMPLES).any(|i| {
+            (0..=SAMPLES).any(|j| {
+                let x = eye.x - REACH + i as f32 * step;
+                let z = eye.z - REACH + j as f32 * step;
+                self.terrain.height(x, z) < config::WATER_LEVEL
+            })
+        });
+        self.water_near = Some((cell, self.seed, wet));
+        wet
+    }
+
     fn reflection_pass(
         &mut self,
         camera3d: &Camera3D,
@@ -852,16 +880,23 @@ impl Game {
         sun: Vec3,
         sky: &gfx::SkyPalette,
     ) {
+        if !self.water_in_view(camera3d.position) {
+            return;
+        }
         let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else {
             return;
         };
+        let look = camera3d.target - camera3d.position;
+        let forward = Vec2::new(look.x, look.z);
         let fog_range = self.fog_range();
 
         self.renderer.draw_sky(eye, sun, sky);
 
         self.renderer
             .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
-        for mesh in self.chunks.meshes() {
+        // Only what is in front of the camera: the mirror flips height, not
+        // heading, so the same cone the main pass draws covers it.
+        for mesh in self.chunks.meshes_visible(eye, forward) {
             draw_mesh(mesh);
         }
         draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
@@ -2673,10 +2708,18 @@ async fn render_bench(seed: u64) {
         };
 
         let mut frame_times = Vec::with_capacity(sample_frames);
+        let (mut update_ms, mut draw_ms, mut present_ms) = (0.0f64, 0.0f64, 0.0f64);
         for frame in 0..(settle_frames + sample_frames) {
             let dt = get_frame_time().min(MAX_FRAME_TIME);
+            let t0 = std::time::Instant::now();
             game.update(dt);
+            let t1 = std::time::Instant::now();
             game.draw();
+            let t2 = std::time::Instant::now();
+            if frame >= settle_frames {
+                update_ms += (t1 - t0).as_secs_f64() * 1000.0;
+                draw_ms += (t2 - t1).as_secs_f64() * 1000.0;
+            }
             if frame == settle_frames + sample_frames - 1 {
                 save_screenshot(
                     &format!("bench_{}", waypoint.label.replace(' ', "_")),
@@ -2684,11 +2727,20 @@ async fn render_bench(seed: u64) {
                     game.free_cam.forward(),
                 );
             }
+            let t3 = std::time::Instant::now();
             next_frame().await;
             if frame >= settle_frames {
+                present_ms += t3.elapsed().as_secs_f64() * 1000.0;
                 frame_times.push(get_frame_time());
             }
         }
+        let n = sample_frames as f64;
+        println!(
+            "    cpu: update {:.2} ms, draw {:.2} ms, present {:.2} ms",
+            update_ms / n,
+            draw_ms / n,
+            present_ms / n
+        );
 
         let avg = frame_times.iter().sum::<f32>() / frame_times.len() as f32;
         let max = frame_times.iter().cloned().fold(0.0f32, f32::max);

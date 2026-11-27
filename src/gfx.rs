@@ -98,7 +98,7 @@ const NO_CLIP: f32 = -1.0e9;
 /// The world is rendered at this multiple of the window size and downsampled on
 /// the way to the screen. Supersampling costs fill rate and nothing else, and it
 /// is the cheapest way to clean up the hard edges a low-poly world is full of.
-const SUPERSAMPLE: f32 = 1.5;
+const SUPERSAMPLE: f32 = 1.0;
 
 /// The bloom chain runs at a fraction of the screen size. Blurring at reduced
 /// resolution is both cheaper and wider for the same tap count.

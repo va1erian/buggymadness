@@ -204,6 +204,56 @@ impl MeshBuilder {
     /// visible; and it takes independent radii for each end rather than
     /// `cylinder`'s constant one, since a tapered profile is what makes a
     /// branch read as a branch rather than a scaled-down wheel.
+    /// A faceted lump: two rings of `SIDES` points between a bottom and a top
+    /// apex, each point pushed in or out by `jitter` (`0..1`, from a hash of
+    /// `seed`), so no two read the same. Foliage lobes and stones both: a
+    /// rounded silhouette for 4 * SIDES triangles, where a box reads as a
+    /// crate.
+    pub fn blob(
+        &mut self,
+        centre: Vec3,
+        radius: f32,
+        height: f32,
+        jitter: f32,
+        seed: u32,
+        base: Vec3,
+    ) {
+        const SIDES: usize = 6;
+        let wobble = |i: usize, k: u32| {
+            let mut h = (i as u32).wrapping_mul(0x9E37_79B1)
+                ^ seed.wrapping_mul(0x85EB_CA77)
+                ^ k.wrapping_mul(0xC2B2_AE3D);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2767_79B1);
+            h ^= h >> 13;
+            1.0 + ((h >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 2.0 * jitter
+        };
+        let ring = |level: f32, scale: f32, k: u32| -> Vec<Vec3> {
+            (0..SIDES)
+                .map(|i| {
+                    let angle = (i as f32 + 0.5 * k as f32) / SIDES as f32 * std::f32::consts::TAU;
+                    let r = radius * scale * wobble(i, k);
+                    centre
+                        + Vec3::new(
+                            angle.cos() * r,
+                            level * height * wobble(i, k + 7),
+                            angle.sin() * r,
+                        )
+                })
+                .collect()
+        };
+        let lower = ring(-0.18, 0.95, 1);
+        let upper = ring(0.22, 0.85, 2);
+        let bottom = centre - Vec3::Y * height * 0.5;
+        let top = centre + Vec3::Y * height * 0.5 * wobble(0, 11);
+        for i in 0..SIDES {
+            let j = (i + 1) % SIDES;
+            self.triangle(bottom, lower[j], lower[i], base * 0.85, 1.0);
+            self.quad(lower[i], lower[j], upper[j], upper[i], base, 1.0);
+            self.triangle(upper[i], upper[j], top, base * 1.08, 1.0);
+        }
+    }
+
     pub fn limb(&mut self, from: Vec3, to: Vec3, radius_from: f32, radius_to: f32, base: Vec3) {
         const SIDES: usize = 6;
 
