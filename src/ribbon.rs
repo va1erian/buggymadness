@@ -35,13 +35,25 @@ use crate::clip::{self, Convex, Polygon};
 /// Distance below which two points are the same vertex, and within which a
 /// vertex counts as lying on an edge. A few millimetres: far above the `f32`
 /// rounding of chunk-local coordinates (~1e-5), far below anything visible.
-const WELD_TOLERANCE: f32 = 5e-3;
+const WELD_TOLERANCE: f32 = 1e-3;
+/// How far off a grid line a clipped point may be and still be moved onto
+/// it: only float noise. A real outline corner a few millimetres off a line
+/// stays where it is (the T-junction repair puts it into the neighbouring
+/// cell's edge); snapping it would slide it sideways off the outline, by up
+/// to the snap distance over the sine of the crossing angle, and open a
+/// sliver crack between it and the outline's true crossing of the line.
+const SNAP_TOLERANCE: f32 = 2e-4;
 /// Spatial-hash bucket for welding; must be at least [`WELD_TOLERANCE`].
 const WELD_BUCKET: f32 = 2e-2;
 /// Spatial-hash bucket for finding vertices near an edge.
 const EDGE_BUCKET: f32 = 2.0;
 /// Triangles under this doubled area (m^2) are welding slivers - dropped.
 const MIN_TRIANGLE_DOUBLE_AREA: f32 = 1e-6;
+/// Doubled area, in square metres, below which a welded polygon counts as a
+/// sliver whose points take no part in T-junction repair - far above the
+/// float noise two chunks' independent clips differ by, far below anything
+/// that could leave a visible gap.
+const MIN_LIVE_DOUBLE_AREA: f64 = 1e-5;
 
 /// Debug switch (`--no-ribbon`): when off, the chunk mesher falls back to
 /// drawing roads as ordinary corridor-subdivided terrain, for A/B comparison.
@@ -378,13 +390,14 @@ impl Soup {
     pub fn build(self, refine_terrain: bool) -> Built {
         let mut welder = Welder::default();
         let mut polygons: Vec<(Kind, Vec<u32>, bool)> = Vec::with_capacity(self.polygons.len());
+        // Positions that belong to a polygon with real area once welded. A
+        // sliver that collapses in the weld is decided by float noise - the
+        // neighbouring chunk, clipping the same cell from its own origin, may
+        // drop it before it ever gets here - so its points must not be
+        // inserted into anyone's edges, or the two chunks disagree on the
+        // seam and the ground opens a pinhole.
+        let mut live: Vec<bool> = Vec::new();
         for (kind, poly) in &self.polygons {
-            if *kind == Kind::Ghost {
-                for &p in poly {
-                    welder.id(p);
-                }
-                continue;
-            }
             let mut ids: Vec<u32> = Vec::with_capacity(poly.len());
             for &p in poly {
                 let id = welder.id(p);
@@ -395,13 +408,25 @@ impl Soup {
             while ids.len() > 1 && ids.first() == ids.last() {
                 ids.pop();
             }
-            if ids.len() >= 3 {
+            if ids.len() < 3 {
+                continue;
+            }
+            let welded: Vec<Vec2> = ids.iter().map(|&id| welder.points[id as usize]).collect();
+            if crate::clip::double_area(&welded).abs() < MIN_LIVE_DOUBLE_AREA {
+                continue;
+            }
+            live.resize(welder.points.len(), false);
+            for &id in &ids {
+                live[id as usize] = true;
+            }
+            if *kind != Kind::Ghost {
                 polygons.push((*kind, ids, false));
             }
         }
+        live.resize(welder.points.len(), false);
 
-        // T-junction repair against every position.
-        let edge_index = EdgeIndex::new(&welder.points);
+        // T-junction repair against every live position.
+        let edge_index = EdgeIndex::new(&welder.points, &live);
         for (_, ids, inserted) in &mut polygons {
             let mut repaired = Vec::with_capacity(ids.len() + 2);
             for i in 0..ids.len() {
@@ -543,9 +568,12 @@ impl EdgeIndex {
         (v / EDGE_BUCKET).floor() as i32
     }
 
-    fn new(points: &[Vec2]) -> Self {
+    fn new(points: &[Vec2], live: &[bool]) -> Self {
         let mut buckets: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (id, p) in points.iter().enumerate() {
+            if !live[id] {
+                continue;
+            }
             buckets
                 .entry((Self::cell(p.x), Self::cell(p.y)))
                 .or_default()
@@ -725,15 +753,19 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
         } else {
             Vec::new()
         };
-        // The same two triangles the ordinary grid uses.
+        // The whole cell, not the two triangles the ordinary grid splits it
+        // into: the diagonal is internal to the cell (no neighbour shares
+        // it), and an outline running nearly parallel to it made its
+        // crossing ill-conditioned - the two triangles then disagreed on it
+        // by millimetres and opened a sliver crack between them.
         let (tl, tr) = (cmin, Vec2::new(cmax.x, cmin.y));
         let (bl, br) = (Vec2::new(cmin.x, cmax.y), cmax);
         let mut out: Vec<Polygon> = Vec::new();
-        for triangle in [[tl, bl, tr], [tr, bl, br]] {
+        for cell in [[tl, bl, br, tr]] {
             let pieces = if near.is_empty() {
-                vec![triangle.to_vec()]
+                vec![cell.to_vec()]
             } else {
-                clip::partition(&triangle, &near).outside
+                clip::partition(&cell, &near).outside
             };
             for mut piece in pieces {
                 for p in &mut piece {
@@ -861,7 +893,7 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
 fn snap_to_grid_lines(p: Vec2, cell: f32) -> Vec2 {
     let snap = |v: f32| {
         let line = (v / cell).round() * cell;
-        if (v - line).abs() <= WELD_TOLERANCE {
+        if (v - line).abs() <= SNAP_TOLERANCE {
             line
         } else {
             v

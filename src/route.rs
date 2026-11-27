@@ -393,6 +393,11 @@ impl<'a> Graph<'a> {
 /// Picks a route out of `terrain`'s road network, or `None` when the roads
 /// give nothing worth racing on (no network at all, or only stubs).
 pub fn plan(terrain: &Terrain) -> Option<Route> {
+    if let Some(circuit) = terrain.race_circuit() {
+        if let Some(route) = Route::new(circuit.to_vec(), true) {
+            return Some(route);
+        }
+    }
     let graph = Graph::from_terrain(terrain);
     if let Some(lap) = graph.best_lap() {
         return Some(lap);

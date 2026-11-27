@@ -22,9 +22,11 @@ mod debugview;
 mod effects;
 mod gfx;
 mod hud;
+mod map;
 mod mesh;
 mod noise;
 mod pregen;
+mod racesim;
 mod records;
 mod render;
 mod ribbon;
@@ -1318,6 +1320,12 @@ struct Options {
     /// With `--spawn-at`: prime the chunks, save one screenshot from there
     /// and exit, so a reported spot can be re-shot without a keypress.
     shot: bool,
+    /// Save a top-down PNG map of the world and course, then exit.
+    map: bool,
+    /// Drive the road race headless with the autopilot on this many seeds.
+    race_sim: Option<u64>,
+    /// Screenshot the road race from a driver's eye all round the lap.
+    race_tour: bool,
 }
 
 fn parse_args() -> Options {
@@ -1339,6 +1347,9 @@ fn parse_args() -> Options {
         settlement_stats: false,
         spawn_at: None,
         shot: false,
+        map: false,
+        race_sim: None,
+        race_tour: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1358,6 +1369,11 @@ fn parse_args() -> Options {
             "--road-flight" => options.road_flight = true,
             "--no-ribbon" => options.no_ribbon = true,
             "--shot" => options.shot = true,
+            "--map" => options.map = true,
+            "--race-tour" => options.race_tour = true,
+            "--race-sim" => {
+                options.race_sim = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(10));
+            }
             "--road-stats" => options.road_stats = true,
             "--settlement-stats" => options.settlement_stats = true,
             "--spawn-at" => {
@@ -2218,6 +2234,67 @@ async fn road_flight(seed: u64) {
 
 /// Saves the [`road_tour_waypoints`] screenshots, then exits - the road
 /// counterpart to [`biome_tour`], for looking at corridor geometry by eye.
+/// Driver's-eye and overhead views spaced evenly round the road race's lap.
+fn race_tour_waypoints(course: &Course, terrain: &Terrain, count: usize) -> Vec<Waypoint> {
+    let Some(route) = &course.route else {
+        return Vec::new();
+    };
+    let ground = |p: Vec2| terrain.height(p.x, p.y);
+    let mut waypoints = Vec::new();
+    for k in 0..count {
+        let s = course.start_s + route.length() * k as f32 / count as f32;
+        let (eye, _) = route.at(s - 9.0);
+        let (ahead, _) = route.at(s + 22.0);
+        waypoints.push(Waypoint {
+            label: format!("race_{k:02}_low"),
+            eye: Vec3::new(eye.x, ground(eye) + 3.2, eye.y),
+            look_at: Vec3::new(ahead.x, ground(ahead) + 0.8, ahead.y),
+        });
+        if k % 3 == 0 {
+            let (here, dir) = route.at(s);
+            let side = Vec2::new(-dir.y, dir.x);
+            let high = here - dir * 40.0 + side * 35.0;
+            waypoints.push(Waypoint {
+                label: format!("race_{k:02}_high"),
+                eye: Vec3::new(high.x, ground(here).max(ground(high)) + 32.0, high.y),
+                look_at: Vec3::new(here.x, ground(here), here.y),
+            });
+        }
+    }
+    waypoints
+}
+
+async fn race_tour(seed: u64) {
+    gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
+    let font = load_display_font().await;
+    let mut game = Game::new(seed, font);
+    game.mode = Mode::Road;
+    game.start_race(seed);
+    game.noclip = true;
+    let count = std::env::var("RACE_TOUR_SHOTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12);
+    let waypoints = race_tour_waypoints(&game.course, &game.terrain, count);
+    println!("race-tour: seed {seed}, {} waypoints", waypoints.len());
+    for waypoint in &waypoints {
+        game.free_cam.position = waypoint.eye;
+        game.free_cam.look_towards(waypoint.look_at);
+        game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
+        game.chunks_far
+            .prime(&game.terrain, waypoint.eye, game.sun());
+        for frame in 0..40 {
+            let dt = get_frame_time().min(MAX_FRAME_TIME);
+            game.update(dt);
+            game.draw();
+            if frame == 39 {
+                save_screenshot(&waypoint.label, waypoint.eye, game.free_cam.forward());
+            }
+            next_frame().await;
+        }
+    }
+}
+
 async fn road_tour(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
     let font = load_display_font().await;
@@ -2405,6 +2482,23 @@ async fn main() {
         return;
     }
 
+    if let Some(count) = options.race_sim {
+        racesim::run(options.seed.unwrap_or(1), count);
+        return;
+    }
+
+    if options.map {
+        map::run(
+            seed,
+            if options.road_race {
+                Mode::Road
+            } else {
+                Mode::Flags
+            },
+        );
+        return;
+    }
+
     if options.pregen_bench {
         pregen::run(seed);
         return;
@@ -2428,6 +2522,11 @@ async fn main() {
 
     if options.biome_tour {
         biome_tour(seed).await;
+        return;
+    }
+
+    if options.race_tour {
+        race_tour(seed).await;
         return;
     }
 
@@ -2546,20 +2645,14 @@ mod road_race_tests {
         (course.next, course.flags.len(), recoveries, clock)
     }
 
-    /// The autopilot has to complete a road race lap, on seeds whose laps are
-    /// clean.
-    ///
-    /// Not every seed's lap is: where two road edges meet at a junction each
-    /// grades itself independently, and the ground can step by a couple of
-    /// metres across the carriageway (seed 90210 has one at (164, -1712)), which
-    /// stops the buggy dead. That is a road generation defect, not something
-    /// the autopilot can drive round, so these seeds are ones whose laps are
-    /// free of it. Every one finishes in about a minute on both Windows and
-    /// Linux, with room to spare in the 150 s allowed.
+    /// The autopilot has to complete a road race lap. Every seed now races on
+    /// a purpose-built circuit (see `world::circuit`), so these are just three
+    /// different ones; a lap of 3-4 km takes the autopilot about three
+    /// minutes.
     #[test]
     fn the_autopilot_can_lap_the_road() {
         for seed in [42, 4, 8] {
-            let (taken, total, recoveries, clock) = drive_lap(seed, 150.0);
+            let (taken, total, recoveries, clock) = drive_lap(seed, 300.0);
             assert_eq!(
                 taken, total,
                 "seed {seed}: only {taken}/{total} checkpoints in {clock:.0}s"

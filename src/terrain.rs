@@ -197,6 +197,34 @@ pub struct Terrain {
     /// height at every ribbon vertex is still [`Terrain::height`], so
     /// physics and rendering read one surface.
     road_ribbons: Vec<Ribbon>,
+    /// The race circuit's centreline, a closed loop whose last point repeats
+    /// its first - also the first entry of `road_centrelines`. `None` if no
+    /// circuit could be laid out on this seed.
+    race_circuit: Option<Vec<Vec2>>,
+}
+
+/// How close a network road may come to the race circuit, in metres, before
+/// it is left out: far enough that the two embankments never meet.
+const CIRCUIT_CLEARANCE: f32 = 70.0;
+
+/// Whether any point along `polyline` comes within `distance` of any point
+/// along `other`.
+fn comes_near(polyline: &[Vec2], other: &[Vec2], distance: f32) -> bool {
+    let densify = |line: &[Vec2]| -> Vec<Vec2> {
+        let mut out = Vec::new();
+        for pair in line.windows(2) {
+            let steps = (pair[0].distance(pair[1]) / 8.0).ceil().max(1.0) as usize;
+            for k in 0..steps {
+                out.push(pair[0].lerp(pair[1], k as f32 / steps as f32));
+            }
+        }
+        out.extend(line.last());
+        out
+    };
+    let (a, b) = (densify(polyline), densify(other));
+    let d2 = distance * distance;
+    a.iter()
+        .any(|p| b.iter().any(|q| p.distance_squared(*q) < d2))
 }
 
 /// Widest a ribbon column may be, in metres.
@@ -221,6 +249,7 @@ impl Terrain {
             road_centrelines: Vec::new(),
             road_links: Vec::new(),
             road_ribbons: Vec::new(),
+            race_circuit: None,
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -234,12 +263,34 @@ impl Terrain {
         // doc for why the network and the corridor stamp are computed
         // against the *pristine* terrain (no overlay yet) rather than
         // reading and writing the same field at once.
-        let network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
-        let stamped = crate::world::road_geometry::stamp_network_full(
+        let mut network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
+        // The race circuit is laid out on purpose (see `world::circuit`); the
+        // network's own roads give way to it wherever they would come near,
+        // so the circuit never shares ground with a junction or a crossing.
+        let circuit = crate::world::circuit::generate(&terrain);
+        if let Some(circuit) = &circuit {
+            network
+                .edges
+                .retain(|edge| !comes_near(&edge.polyline, circuit, CIRCUIT_CLEARANCE));
+        }
+        let mut stamped = crate::world::road_geometry::stamp_network_full(
             &terrain,
             &network,
             &crate::world::roads::GRADED,
         );
+        if let Some(circuit) = &circuit {
+            // Stamped last so it wins any tie in the overlay, and listed
+            // first so its ribbon wins any overlap in the mesher.
+            let surface = crate::world::road_geometry::stamp_circuit(
+                &terrain,
+                circuit,
+                &crate::world::circuit::RACE,
+                &mut stamped.overlay,
+            );
+            terrain.race_circuit = Some(surface.stations.clone());
+            stamped.stations.insert(0, surface.stations);
+            stamped.sections.insert(0, surface.sections);
+        }
         *terrain.field.overlay_mut() = stamped.overlay;
         terrain.road_ribbons = stamped
             .sections
@@ -258,6 +309,17 @@ impl Terrain {
             .collect();
         terrain.road_centrelines = stamped.stations;
         terrain.road_links = network.edges.iter().map(|e| (e.a, e.b)).collect();
+        if let Some(stations) = &terrain.race_circuit {
+            // The circuit is no edge between sites; a link from nowhere to
+            // nowhere keeps the network's lap finder off it.
+            terrain.road_links.insert(0, (usize::MAX, usize::MAX));
+            network.edges.push(crate::world::roads::RoadEdge {
+                a: usize::MAX,
+                b: usize::MAX,
+                cost: 0.0,
+                polyline: stations.clone(),
+            });
+        }
 
         // Settlements (#34) and their pad levelling (#36) run as a fourth
         // pass, after the road overlay above is already installed: a
@@ -326,6 +388,10 @@ impl Terrain {
     /// The site pair each road edge joins, index-aligned with
     /// [`Self::road_centrelines`]; the first point of a centreline is the
     /// position of its `.0` site and the last that of its `.1`.
+    pub fn race_circuit(&self) -> Option<&[Vec2]> {
+        self.race_circuit.as_deref()
+    }
+
     pub fn road_links(&self) -> &[(usize, usize)] {
         &self.road_links
     }
@@ -707,6 +773,9 @@ mod tests {
         let mut terrain = Terrain::new(2024);
         zero_residual(&mut terrain);
         zero_biome(&mut terrain);
+        // Roads (the race circuit especially) override height through the
+        // overlay, which is not what this test is about.
+        *terrain.field_mut().overlay_mut() = crate::world::Overlay::new();
         for (x, z) in sample_points() {
             assert_eq!(
                 terrain.height(x, z),

@@ -113,7 +113,7 @@ pub struct Course {
     /// The road the race is run on, for a road race.
     pub route: Option<Route>,
     /// Where the start line sits along `route`, in metres.
-    start_s: f32,
+    pub start_s: f32,
 }
 
 /// Arc lengths along `route` of every checkpoint, in order, for a race that

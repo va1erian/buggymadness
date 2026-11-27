@@ -67,16 +67,16 @@ use crate::terrain::Terrain;
 /// Cells across one edge of the routing search grid. Matches
 /// [`crate::world`]'s own biome grid resolution - see the module doc's
 /// "Search grid" section for why this is coarser than the 4 m coarse layers.
-const ROUTE_RESOLUTION: usize = 256;
+pub(crate) const ROUTE_RESOLUTION: usize = 256;
 /// Spacing of the routing search grid, in metres.
-const ROUTE_SPACING: f32 = 16.0;
+pub(crate) const ROUTE_SPACING: f32 = 16.0;
 /// Cells kept clear of the grid's own edge when scanning for sites, so a
 /// candidate is never picked from ground already deep in
 /// [`crate::world::edge_fade`]'s taper, where the analytic terrain and the
 /// biome/flow data it would be costed against are pulling in different
 /// directions. `20` cells is 320 m, comfortably past `EDGE_FADE`'s own
 /// 300 m band.
-const EDGE_MARGIN_CELLS: usize = 20;
+pub(crate) const EDGE_MARGIN_CELLS: usize = 20;
 
 fn route_half_extent() -> f32 {
     (ROUTE_RESOLUTION - 1) as f32 * ROUTE_SPACING / 2.0
@@ -86,7 +86,7 @@ fn route_half_extent() -> f32 {
 /// half_extent` mapping every [`crate::world::Grid`] uses, kept independent
 /// of that type since the routing grid stores no per-cell data of its own,
 /// only positions to query [`Terrain`] at.
-fn cell_world(ix: usize, iz: usize) -> Vec2 {
+pub(crate) fn cell_world(ix: usize, iz: usize) -> Vec2 {
     let half = route_half_extent();
     Vec2::new(
         ix as f32 * ROUTE_SPACING - half,
@@ -371,21 +371,21 @@ pub(crate) struct RoadProfile {
     /// Weight on `grade^2` in [`edge_cost`] - a graded road is built to stay
     /// gentle, so its cost turns up fast as grade climbs; a track already
     /// tolerates rougher going, so this matters less to it.
-    slope_weight: f32,
+    pub(crate) slope_weight: f32,
     /// Weight on absolute height change, standing in for the cut-and-fill
     /// earthwork a graded profile pays for in full and a track mostly
     /// avoids by just following the ground instead of reshaping it.
-    cutfill_weight: f32,
+    pub(crate) cutfill_weight: f32,
     /// Flat cost added to a step that touches water - standing in for a
     /// bridge or ford until #32/#33 give either a real structure. Higher
     /// for [`TRACK`]: nothing case for a track to ford deep, cold water the
     /// way a graded road's future bridge could span it.
-    water_penalty: f32,
+    pub(crate) water_penalty: f32,
     /// Weight (times step length) on the wetland archetype's blended
     /// weight at the step's midpoint - marsh is expensive going for either
     /// profile, worse for a graded road's earthwork than for a track that
     /// can pick a drier line through it.
-    biome_weight: f32,
+    pub(crate) biome_weight: f32,
     /// Half the drivable width of this profile's road, in metres - a graded
     /// road built to carry the buggy at speed vs. a track barely wider than
     /// the tyres that wore it in. Read by `crate::world::road_geometry`'s
@@ -528,6 +528,20 @@ fn astar(
     start: (usize, usize),
     goal: (usize, usize),
 ) -> Option<(Vec<(usize, usize)>, f32)> {
+    astar_with(terrain, profile, start, goal, &|_| 0.0)
+}
+
+/// [`astar`] with an extra cost per metre stepped, read at each step's
+/// destination - how [`crate::world::circuit`] keeps a lap's later legs off
+/// the ground its earlier legs already took. `extra` must be non-negative
+/// so the heuristic stays admissible.
+pub(crate) fn astar_with(
+    terrain: &Terrain,
+    profile: &RoadProfile,
+    start: (usize, usize),
+    goal: (usize, usize),
+    extra: &dyn Fn(Vec2) -> f32,
+) -> Option<(Vec<(usize, usize)>, f32)> {
     let n = ROUTE_RESOLUTION;
     let start_i = cell_index(start.0, start.1);
     let goal_i = cell_index(goal.0, goal.1);
@@ -577,6 +591,7 @@ fn astar(
             let Some(step) = edge_cost(terrain, profile, here, there) else {
                 continue;
             };
+            let step = step + extra(there) * here.distance(there);
             let tentative = g + step;
             if tentative < g_score[neighbour_index] {
                 g_score[neighbour_index] = tentative;
@@ -602,7 +617,7 @@ fn astar(
 /// diagonal zig-zag along an otherwise-straight run can produce
 /// (`ROUTE_SPACING / 2`, about 8 m), so a staircase that is really just a
 /// straight line collapses to one, while a genuine turn does not.
-const SIMPLIFY_EPSILON: f32 = 6.0;
+pub(crate) const SIMPLIFY_EPSILON: f32 = 6.0;
 
 fn perpendicular_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
@@ -618,7 +633,31 @@ fn perpendicular_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
 /// Ramer-Douglas-Peucker simplification of a raw grid-staircase path into a
 /// polyline that keeps only the points a straight run between its
 /// neighbours can't already stand in for.
-fn simplify(points: &[Vec2], epsilon: f32) -> Vec<Vec2> {
+/// [`simplify`] for a closed loop (the last point joins back to the first,
+/// and is not repeated): split at the first point and the point farthest
+/// from it, simplify each half, and join them.
+pub(crate) fn simplify_closed(points: &[Vec2], epsilon: f32) -> Vec<Vec2> {
+    if points.len() < 4 {
+        return points.to_vec();
+    }
+    let far = (0..points.len())
+        .max_by(|&a, &b| {
+            points[a]
+                .distance_squared(points[0])
+                .total_cmp(&points[b].distance_squared(points[0]))
+        })
+        .unwrap_or(0);
+    let mut first = simplify(&points[..=far], epsilon);
+    let mut second_half: Vec<Vec2> = points[far..].to_vec();
+    second_half.push(points[0]);
+    let second = simplify(&second_half, epsilon);
+    first.pop();
+    first.extend(second);
+    first.pop(); // the loop's first point again
+    first
+}
+
+pub(crate) fn simplify(points: &[Vec2], epsilon: f32) -> Vec<Vec2> {
     if points.len() < 3 {
         return points.to_vec();
     }
