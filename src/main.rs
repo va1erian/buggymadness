@@ -161,6 +161,8 @@ struct Game {
     /// what was just drawn is possible - capturing from inside `update`,
     /// before `draw` runs, would grab the previous frame instead.
     want_screenshot: bool,
+    /// The road race's route, sampled for the HUD's minimap; empty otherwise.
+    minimap_line: Vec<Vec2>,
     /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
     water_near: Option<((i32, i32), u64, bool)>,
 }
@@ -245,6 +247,7 @@ impl Game {
             mouse_freed: false,
             want_screenshot: false,
             water_near: None,
+            minimap_line: Vec::new(),
         }
     }
 
@@ -266,6 +269,14 @@ impl Game {
         self.sync_cpu_drivers();
         self.paint_track();
         self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
+        self.minimap_line = match &self.course.route {
+            Some(route) => (0..)
+                .map(|i| i as f32 * 12.0)
+                .take_while(|&s| s <= route.length())
+                .map(|s| route.at(s).0)
+                .collect(),
+            None => Vec::new(),
+        };
 
         self.screen = Screen::Racing;
         self.clock = 0.0;
@@ -585,6 +596,21 @@ impl Game {
 
         self.sync_cpu_drivers();
 
+        // On a road race a crash puts a car back on the track, not at the
+        // last place it happened to be upright (which can be off the road).
+        let player_spot = self.course.track_spot(
+            Vec2::new(self.vehicle.pos.x, self.vehicle.pos.z),
+            self.course.next,
+        );
+        self.vehicle.respawn_at = player_spot;
+        for driver in &mut self.cpu_drivers {
+            let spot = self.course.track_spot(
+                Vec2::new(driver.vehicle.pos.x, driver.vehicle.pos.z),
+                driver.next,
+            );
+            driver.vehicle.respawn_at = spot;
+        }
+
         // The countdown holds the controls until the clock starts, so every run
         // on a seed begins from the same standing start.
         let racing = self.countdown <= 0.0;
@@ -693,13 +719,16 @@ impl Game {
                 } else {
                     self.course.next
                 };
+                // Past the finish of a lap, carry on round at a cruise
+                // rather than coasting off the road.
+                let (hunting, pace) = cool_down(&self.course, hunting, driver.pace);
                 let cpu_controls = if racing {
                     autopilot_towards(
                         &driver.vehicle,
                         &self.course,
                         &self.terrain,
                         hunting,
-                        driver.pace,
+                        pace,
                         &traffic,
                     )
                 } else {
@@ -708,7 +737,7 @@ impl Game {
                 driver
                     .vehicle
                     .step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
-                if own_progress && self.course.reached(driver.next, driver.vehicle.pos) {
+                if own_progress && self.course.reached(hunting, driver.vehicle.pos) {
                     driver.next += 1;
                     if driver.next == self.course.flags.len() && driver.finished.is_none() {
                         driver.finished = Some(self.clock);
@@ -1014,7 +1043,23 @@ impl Game {
     }
 
     fn draw_race_hud(&self, camera3d: &Camera3D) {
+        let minimap = (!self.minimap_line.is_empty()).then(|| hud::Minimap {
+            line: &self.minimap_line,
+            player: Vec2::new(self.vehicle.pos.x, self.vehicle.pos.z),
+            rivals: self
+                .cpu_drivers
+                .iter()
+                .map(|d| {
+                    (
+                        Vec2::new(d.vehicle.pos.x, d.vehicle.pos.z),
+                        Color::new(d.colour.x, d.colour.y, d.colour.z, 1.0),
+                    )
+                })
+                .collect(),
+            target: self.course.target().map(|f| Vec2::new(f.pos.x, f.pos.z)),
+        });
         let info = HudInfo {
+            minimap,
             position: self.race_position().filter(|&(_, field)| field > 1),
             clock: self.clock,
             speed_kmh: self.vehicle.speed() * 3.6,
@@ -1182,6 +1227,25 @@ impl Default for Pace {
             braking: 8.0,
             lane: 0.0,
         }
+    }
+}
+
+/// For a driver that has taken every checkpoint of a lap: the checkpoint to
+/// carry on round towards and an easy pace. Anything else is unchanged.
+pub fn cool_down(course: &Course, next: usize, pace: Pace) -> (usize, Pace) {
+    let len = course.flags.len();
+    let lap = course.route.as_ref().is_some_and(|r| r.is_closed());
+    if lap && len > 0 && next >= len {
+        (
+            next % len,
+            Pace {
+                corner: 5.0,
+                braking: 4.0,
+                ..pace
+            },
+        )
+    } else {
+        (next, pace)
     }
 }
 
@@ -1368,7 +1432,11 @@ pub fn autopilot_towards(
     let guide = course
         .route_guide(pos, next, lookahead, 0.0)
         .and_then(|centre| {
-            let (offset, allowed) = line_through_traffic(vehicle, &centre, pace.lane, traffic);
+            // A preferred lane is for the straights: through a bend every
+            // driver comes back towards the middle of the road.
+            let bend: f32 = centre.turns[..3].iter().sum();
+            let lane = pace.lane * (1.0 - (bend * 2.5).min(1.0));
+            let (offset, allowed) = line_through_traffic(vehicle, &centre, lane, traffic);
             lift = allowed;
             course.route_guide(pos, next, lookahead, offset)
         });

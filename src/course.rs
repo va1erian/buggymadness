@@ -288,6 +288,22 @@ impl Course {
         })
     }
 
+    /// Where a driver hunting checkpoint `next` from `pos` should be put back
+    /// down after a crash on a road race: on the centreline a few metres back
+    /// from where it got to, facing along the road. `None` off a road race.
+    pub fn track_spot(&self, pos: Vec2, next: usize) -> Option<(Vec2, f32)> {
+        let route = self.route.as_ref()?;
+        let next = next.min(self.flags.len().saturating_sub(1));
+        let lo = if next == 0 {
+            self.start_s - GRID_SLACK
+        } else {
+            self.flags[next - 1].route_s
+        };
+        let s = route.nearest(pos, lo, self.flags.get(next)?.route_s) - 6.0;
+        let (at, dir) = route.at(s.max(lo));
+        Some((at, crate::vehicle::heading_towards(dir.x, dir.y)))
+    }
+
     /// Lays out a circuit for `seed` on `terrain`.
     ///
     /// Flags are spaced around a jittered ring so the route always comes back to

@@ -45,6 +45,8 @@ pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Opt
     let mut speed_sum = 0.0;
     let mut steps = 0usize;
     while clock < limit && !course.finished() {
+        vehicle.respawn_at =
+            course.track_spot(Vec2::new(vehicle.pos.x, vehicle.pos.z), course.next);
         let controls = crate::autopilot_towards(&vehicle, &course, terrain, course.next, pace, &[]);
         vehicle.step(terrain, &tuning, controls, PHYSICS_DT);
         if vehicle.recovered {
@@ -172,25 +174,25 @@ pub fn field(seed: u64, cpus: usize) {
                 .filter(|&(j, _)| j != i)
                 .map(|(_, &f)| f)
                 .collect();
-            let controls = if car.finished.is_some() {
-                crate::vehicle::Controls::default()
-            } else {
-                crate::autopilot_towards(
-                    &car.vehicle,
-                    &course,
-                    &terrain,
-                    car.next,
-                    car.pace,
-                    &traffic,
-                )
-            };
+            car.vehicle.respawn_at =
+                course.track_spot(Vec2::new(car.vehicle.pos.x, car.vehicle.pos.z), car.next);
+            let (hunting, pace) = crate::cool_down(&course, car.next, car.pace);
+            let controls =
+                crate::autopilot_towards(&car.vehicle, &course, &terrain, hunting, pace, &traffic);
+            let before = car.vehicle.pos;
             car.vehicle.step(&terrain, &tuning, controls, PHYSICS_DT);
             if car.vehicle.recovered {
                 car.rescues += 1;
+                if std::env::var("RESCUE_LOG").is_ok() {
+                    println!(
+                        "    car {i} rescued at {clock:.1} s from ({:.0}, {:.1}, {:.0}), checkpoint {}",
+                        before.x, before.y, before.z, car.next
+                    );
+                }
             }
-            if car.finished.is_none() && course.reached(car.next, car.vehicle.pos) {
+            if course.reached(hunting, car.vehicle.pos) {
                 car.next += 1;
-                if car.next == course.flags.len() {
+                if car.next == course.flags.len() && car.finished.is_none() {
                     car.finished = Some(clock);
                 }
             }

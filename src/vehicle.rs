@@ -28,7 +28,7 @@
 //! looking along +Z gets world +X on the *left* of the screen, which renders the
 //! whole world mirrored and reverses every steering input.
 
-use macroquad::math::{Quat, Vec3};
+use macroquad::math::{Quat, Vec2, Vec3};
 
 use crate::config::*;
 use crate::terrain::Terrain;
@@ -184,6 +184,10 @@ pub struct Vehicle {
     pub submersion: f32,
     /// Seconds spent mostly submerged, for the drowning recovery.
     submerged_for: f32,
+    /// Where a recovery should put the buggy instead of its last safe spot:
+    /// on a road race, back on the track (see `Course::track_spot`), kept up
+    /// to date by whoever drives it.
+    pub respawn_at: Option<(Vec2, f32)>,
     /// Boost charge remaining, 0 to 1.
     pub boost: f32,
     /// True while the boost is actually delivering power.
@@ -241,6 +245,7 @@ impl Vehicle {
             safe_spot: None,
             submersion: 0.0,
             submerged_for: 0.0,
+            respawn_at: None,
             boost: 1.0,
             boosting: false,
             since_boost: Tuning::default().boost_recharge_delay,
@@ -308,6 +313,10 @@ impl Vehicle {
     /// water unrecoverable: the nearest shore to a pool you crashed into is the
     /// bank that fed you in, and you slide straight back down it.
     pub fn reset(&mut self, terrain: &Terrain) {
+        if let Some(spot) = self.respawn_at {
+            self.place(terrain, spot.0, spot.1);
+            return;
+        }
         let (position, heading) = match self.safe_spot {
             Some((position, heading)) => (position, heading),
             None => {
@@ -326,9 +335,14 @@ impl Vehicle {
             }
         };
 
+        self.place(terrain, Vec2::new(position.x, position.z), heading);
+    }
+
+    /// Puts the buggy down at rest at `position`, facing `heading`.
+    pub fn place(&mut self, terrain: &Terrain, position: Vec2, heading: f32) {
         self.pos.x = position.x;
-        self.pos.z = position.z;
-        self.pos.y = terrain.height(position.x, position.z) + 1.6;
+        self.pos.z = position.y;
+        self.pos.y = terrain.height(position.x, position.y) + 1.6;
 
         self.rot = Quat::from_rotation_y(heading);
         self.vel = Vec3::ZERO;
