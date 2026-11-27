@@ -864,7 +864,15 @@ fn build_chunk(
         let tint = if grid == 0 { 1.0 } else { 0.96 };
         let patch = terrain.patchiness(x, z);
         let mut albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
-        let mut material = road_geometry::NOT_ROAD_MATERIAL;
+        // Off the road the material code carries how sandy the ground is
+        // (the dune archetype's weight), for the shader's wind ripples: see
+        // `road_geometry::ground_material`.
+        let sand = terrain
+            .field()
+            .biome()
+            .sample_archetype_weight(biomes::DUNE as u8, x, z)
+            .unwrap_or(0.0);
+        let mut material = road_geometry::ground_material(sand);
         // A road corridor's stamp overrides the ground's own colour the
         // same way it already overrides height - see
         // `world::road_geometry::albedo_tint`. Checked directly against
@@ -886,7 +894,11 @@ fn build_chunk(
         let mut shading_normal = normal;
         if let Some((surface, weight)) = road {
             if let Some(road_tint) = road_geometry::albedo_tint(surface) {
-                albedo = road_tint;
+                // The worked earth of the embankment gives way to the
+                // ground's own cover towards its outer edge, so the verge
+                // does not end in a hard band of bare earth.
+                let worked = smoothstep(0.25, 0.9, weight);
+                albedo = albedo.lerp(road_tint, worked);
             }
             // Packed into the vertex's own alpha channel for
             // `world_fragment` to unpack - see
@@ -1038,6 +1050,13 @@ fn build_chunk(
             &mut vertex_at,
             terrain,
             corridor,
+            terrain
+                .road_ribbons_in(
+                    Vec2::new(origin_x, origin_z),
+                    Vec2::new(origin_x + spec.tile_size, origin_z + spec.tile_size),
+                )
+                .into_iter()
+                .find(|r| r.is_race()),
             (origin_x, origin_z),
             (cell, spec.cells),
         );
@@ -1072,16 +1091,23 @@ const MAX_VERTICES: usize = 60_000;
 /// where the ground beneath was water - never the cut/fill classes the
 /// stamp records: those describe the *embankment*, and drawn along the road
 /// itself they read as bands of rock and earth striping the carriageway.
+#[allow(clippy::too_many_arguments)]
 fn emit_corridor(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u16>,
     vertex_at: &mut impl FnMut(f32, f32, Option<(u8, f32)>) -> Vertex,
     terrain: &Terrain,
     corridor: &ribbon::Corridor,
+    race: Option<&ribbon::Ribbon>,
     (origin_x, origin_z): (f32, f32),
     (cell, cells): (f32, usize),
 ) {
     let stride = cells + 1;
+    let origin = Vec2::new(origin_x, origin_z);
+    // Race ribbon rows anywhere near this tile, for placing track vertices.
+    let race_rows = race
+        .map(|r| r.rows_near(origin, origin + Vec2::splat(cell * cells as f32), 20.0))
+        .unwrap_or_default();
     let index_of: Vec<u16> = corridor
         .built
         .vertices
@@ -1110,6 +1136,15 @@ fn emit_corridor(
                 };
                 (surface, 1.0)
             });
+            if let (Kind::Track(second_half), Some(race)) = (v.kind, race) {
+                let mut vertex = vertex_at(column, row, Some((road_geometry::ROAD_FLAT, 1.0)));
+                let world = origin + v.pos;
+                if let Some(at) = race.locate(world, &race_rows) {
+                    vertex = track_vertex(vertex, at, race.length(), second_half);
+                }
+                vertices.push(vertex);
+                return (vertices.len() - 1) as u16;
+            }
             vertices.push(vertex_at(column, row, forced));
             (vertices.len() - 1) as u16
         })
@@ -1124,6 +1159,45 @@ fn emit_corridor(
             index_of[*b as usize],
         ]);
     }
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Turns an ordinary road vertex into a race-track one: see the vertex
+/// conventions in [`crate::shaders`]. The texture coordinate - normally
+/// baked sky and sun - carries the point's lateral offset and arc length,
+/// so the shader can paint lines, kerbs and the start grid; the sun
+/// visibility moves into the normal's `w` (as `-1 - sun`, which also flags
+/// the vertex as track); sky openness is taken as open. The colour carries
+/// the road's signed curvature in green, for where kerbs go.
+fn track_vertex(
+    mut vertex: Vertex,
+    at: ribbon::TrackPoint,
+    length: f32,
+    second_half: bool,
+) -> Vertex {
+    let sun = vertex.uv.y;
+    // Keep each half of the lap's arc length continuous: see `Kind::Track`.
+    let s = if second_half && at.s < length * 0.25 {
+        at.s + length
+    } else if !second_half && at.s > length * 0.75 {
+        at.s - length
+    } else {
+        at.s
+    };
+    vertex.uv = Vec2::new(at.lateral, s);
+    vertex.normal.w = -1.0 - sun.clamp(0.0, 1.0);
+    let curvature = (0.5 + at.curvature * 12.0).clamp(0.0, 1.0);
+    vertex.color = [
+        vertex.color[0],
+        (curvature * 255.0).round() as u8,
+        vertex.color[2],
+        vertex.color[3],
+    ];
+    vertex
 }
 
 /// How many extra rounds of interior fanning [`subdivide_corridor_cell`]

@@ -216,6 +216,14 @@ pub(crate) fn albedo_tint(surface_class: u8) -> Option<Vec3> {
 /// for the property this relies on, checked exhaustively rather than by eye.
 pub(crate) const NOT_ROAD_MATERIAL: f32 = 1.0;
 
+/// The material code for open ground: [`NOT_ROAD_MATERIAL`], lowered by up
+/// to `0.09` with how sandy the ground is (`0..1`). Stays clear of the road
+/// codes' `0.0..0.9` range, so the shader's road test is unchanged; the
+/// shader reads the sand weight back as `(1.0 - code) / 0.09`.
+pub(crate) fn ground_material(sand: f32) -> f32 {
+    NOT_ROAD_MATERIAL - 0.09 * sand.clamp(0.0, 1.0)
+}
+
 /// Width, in packed value, of one road class's own band - see
 /// [`material_code`].
 const MATERIAL_BAND: f32 = 0.2;

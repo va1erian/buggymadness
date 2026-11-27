@@ -33,6 +33,7 @@ mod ribbon;
 mod route;
 mod shaders;
 mod terrain;
+mod texgen;
 mod tuning;
 mod vehicle;
 mod world;
@@ -248,6 +249,7 @@ impl Game {
         self.dust.clear();
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
+        self.paint_track();
 
         self.screen = Screen::Racing;
         self.clock = 0.0;
@@ -272,6 +274,22 @@ impl Game {
             let index = self.cpu_drivers.len();
             let driver = self.spawn_cpu_driver(index);
             self.cpu_drivers.push(driver);
+        }
+    }
+
+    /// Tells the renderer where the start line and grid boxes are, for a
+    /// road race; moves them out of the way otherwise.
+    fn paint_track(&mut self) {
+        if self.course.route.is_some() {
+            let rows = (self.cpu_drivers.len() as f32 / 2.0).ceil().max(1.0);
+            self.renderer.set_track(
+                self.course.start_s,
+                rows,
+                course::GRID_ROW,
+                course::GRID_LANE,
+            );
+        } else {
+            self.renderer.set_track(-1.0e6, 0.0, 1.0, 0.0);
         }
     }
 
@@ -1326,6 +1344,8 @@ struct Options {
     race_sim: Option<u64>,
     /// Screenshot the road race from a driver's eye all round the lap.
     race_tour: bool,
+    /// Save the baked detail textures as PNGs and exit.
+    textures: bool,
 }
 
 fn parse_args() -> Options {
@@ -1350,6 +1370,7 @@ fn parse_args() -> Options {
         map: false,
         race_sim: None,
         race_tour: false,
+        textures: false,
     };
     let mut args = std::env::args().skip(1);
     // Holds an argument consumed while probing for an optional value.
@@ -1371,6 +1392,7 @@ fn parse_args() -> Options {
             "--shot" => options.shot = true,
             "--map" => options.map = true,
             "--race-tour" => options.race_tour = true,
+            "--textures" => options.textures = true,
             "--race-sim" => {
                 options.race_sim = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(10));
             }
@@ -2479,6 +2501,11 @@ async fn main() {
                 Mode::Flags
             },
         );
+        return;
+    }
+
+    if options.textures {
+        texgen::export();
         return;
     }
 

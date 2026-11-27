@@ -106,6 +106,24 @@ pub struct Ribbon {
     columns: usize,
     min: Vec2,
     max: Vec2,
+    /// The race circuit: its carriageway is drawn as a race track
+    /// ([`Kind::Track`]), with markings that need [`Ribbon::locate`].
+    race: bool,
+    /// Arc length at each row's centre, along the chain of centres.
+    along: Vec<f32>,
+}
+
+/// Where a point sits on a race ribbon: see [`Ribbon::locate`].
+#[derive(Clone, Copy, Debug)]
+pub struct TrackPoint {
+    /// Arc length along the ribbon, in metres from its first row.
+    pub s: f32,
+    /// Signed distance from the centreline, positive towards the side the
+    /// row normals point.
+    pub lateral: f32,
+    /// Signed curvature (1 / radius, per metre), positive when the road
+    /// turns towards the side the normals point.
+    pub curvature: f32,
 }
 
 impl Ribbon {
@@ -202,13 +220,99 @@ impl Ribbon {
                 max = max.max(p);
             }
         }
+        let mut along = Vec::with_capacity(rows.len());
+        let mut total = 0.0;
+        for i in 0..rows.len() {
+            if i > 0 {
+                total += rows[i].centre.distance(rows[i - 1].centre);
+            }
+            along.push(total);
+        }
         Some(Self {
             rows,
             half_width,
             columns,
             min,
             max,
+            race: false,
+            along,
         })
+    }
+
+    /// Marks this ribbon as the race circuit.
+    pub fn into_race(mut self) -> Self {
+        self.race = true;
+        self
+    }
+
+    pub fn is_race(&self) -> bool {
+        self.race
+    }
+
+    /// Total length along the row centres, in metres.
+    pub fn length(&self) -> f32 {
+        *self.along.last().unwrap_or(&0.0)
+    }
+
+    /// Rows whose centre lies within `margin` of the rectangle `min..max`.
+    pub fn rows_near(&self, min: Vec2, max: Vec2, margin: f32) -> Vec<usize> {
+        (0..self.rows.len())
+            .filter(|&i| {
+                let c = self.rows[i].centre;
+                c.x >= min.x - margin
+                    && c.x <= max.x + margin
+                    && c.y >= min.y - margin
+                    && c.y <= max.y + margin
+            })
+            .collect()
+    }
+
+    /// The signed turn per metre at row `i`, from its neighbours' normals.
+    fn curvature_at(&self, i: usize) -> f32 {
+        let n = self.rows.len();
+        let (a, b) = (i.saturating_sub(3), (i + 3).min(n - 1));
+        let run = self.along[b] - self.along[a];
+        if run < 1e-3 {
+            return 0.0;
+        }
+        self.rows[a].normal.angle_between(self.rows[b].normal) / run
+    }
+
+    /// Projects world point `p` onto the strip between two consecutive rows,
+    /// searching only `candidates` (see [`Ribbon::rows_near`]).
+    pub fn locate(&self, p: Vec2, candidates: &[usize]) -> Option<TrackPoint> {
+        let mut best: Option<(f32, TrackPoint)> = None;
+        for &i in candidates {
+            if i + 1 >= self.rows.len() {
+                continue;
+            }
+            let (a, b) = (&self.rows[i], &self.rows[i + 1]);
+            let d = b.centre - a.centre;
+            let len2 = d.length_squared();
+            if len2 < 1e-9 {
+                continue;
+            }
+            let t = ((p - a.centre).dot(d) / len2).clamp(0.0, 1.0);
+            let centre = a.centre + d * t;
+            let normal = a.normal.lerp(b.normal, t).normalize_or_zero();
+            let offset = p - centre;
+            let lateral = offset.dot(normal);
+            // Distance along the road from the strip: zero inside it.
+            let off_strip = (offset - normal * lateral).length();
+            let score = off_strip * 4.0 + lateral.abs() * 0.01;
+            if best.as_ref().is_none_or(|(s, _)| score < *s) {
+                let curvature = self.curvature_at(i) * (1.0 - t) + self.curvature_at(i + 1) * t;
+                best = Some((
+                    score,
+                    TrackPoint {
+                        s: self.along[i] + (self.along[i + 1] - self.along[i]) * t,
+                        lateral,
+                        curvature,
+                    },
+                ));
+            }
+        }
+        best.map(|(_, point)| point)
     }
 
     /// World-space bounding box.
@@ -327,6 +431,11 @@ impl Grid {
 pub enum Kind {
     Terrain,
     Road,
+    /// The race circuit's carriageway: a road, drawn as a race track. The
+    /// flag says which half of the loop it is in (rows from halfway round
+    /// on), so the arc length a vertex carries never has to jump from the
+    /// lap's length back to zero inside one triangle.
+    Track(bool),
     /// The shoulder and embankment: shaded like terrain, tessellated like the
     /// road (see [`Ribbon`]).
     Bank,
@@ -852,8 +961,13 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
                     ribbon.point(row + 1, column + 1, grid.origin),
                     ribbon.point(row, column + 1, grid.origin),
                 ];
+                let kind = if ribbon.race {
+                    Kind::Track(row >= ribbon.row_count() / 2)
+                } else {
+                    Kind::Road
+                };
                 for piece in subtract(&cell, &earlier_road) {
-                    soup.add(Kind::Road, clip::clip_to_rect(&piece, tile_min, tile_max));
+                    soup.add(kind, clip::clip_to_rect(&piece, tile_min, tile_max));
                 }
             }
 

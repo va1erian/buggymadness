@@ -64,8 +64,8 @@ const CHECKPOINT_SPACING: f32 = 180.0;
 const GRID_DEPTH: f32 = 60.0;
 /// Gap between grid rows, and how far each column sits off the road's centre,
 /// in metres.
-const GRID_ROW: f32 = 7.0;
-const GRID_LANE: f32 = 3.5;
+pub const GRID_ROW: f32 = 7.0;
+pub const GRID_LANE: f32 = 3.5;
 /// How far outside the stretch between two checkpoints a driver's position on
 /// the route is still searched for, in metres. Just over the pickup radius: a
 /// driver that has taken a checkpoint can be that far short of its exact

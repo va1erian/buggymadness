@@ -51,8 +51,8 @@ lowp vec2 pack_depth(highp float depth) {
     return vec2(high, low);
 }
 
-highp float unpack_depth(lowp vec2 packed) {
-    return packed.x + packed.y / 255.0;
+highp float unpack_depth(lowp vec2 encoded) {
+    return encoded.x + encoded.y / 255.0;
 }
 "#;
 
@@ -78,13 +78,21 @@ varying lowp vec2 v_baked;
 varying lowp float v_emissive;
 varying highp float v_depth;
 varying highp vec4 v_light_space;
+varying highp vec2 v_track;
+varying lowp float v_is_track;
 
 void main() {
     highp vec4 world = Model * vec4(position, 1.0);
-    v_baked = texcoord;
+    // A race-track vertex flags itself with `normal.w <= -1` and carries
+    // its lateral offset and arc length in the texture coordinate instead
+    // of baked lighting; its sun visibility rides in `-1 - normal.w`.
+    float track = step(normal.w, -0.5);
+    v_is_track = track;
+    v_track = texcoord;
+    v_baked = mix(texcoord, vec2(1.0, -normal.w - 1.0), track);
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
-    v_emissive = normal.w;
+    v_emissive = max(normal.w, 0.0);
     v_color = color0 / 255.0;
 
     // Normal-offset bias: look the shadow up from a point pushed out along the
@@ -145,9 +153,15 @@ varying lowp vec2 v_baked;
 varying lowp float v_emissive;
 varying highp float v_depth;
 varying highp vec4 v_light_space;
+varying highp vec2 v_track;
+varying lowp float v_is_track;
 
 uniform sampler2D Texture;
 uniform sampler2D shadow_map;
+uniform sampler2D ground_tex;
+uniform sampler2D rock_tex;
+uniform float track_start;
+uniform vec3 track_grid;
 
 uniform vec3 sun_direction;
 uniform vec3 sun_color;
@@ -232,100 +246,127 @@ void main() {{
     // `0.0`/`1.0` off-road this never reads regardless.
     float road_weight = clamp(fract(material / 0.2) / 0.9, 0.0, 1.0);
 
-    // Procedural detail, faded out with distance so it never shimmers.
-    // Faded out well before the detail frequency approaches a pixel, since
-    // high-frequency noise on a receding slope aliases into moire stripes.
-    float detail_fade = detail_strength * (1.0 - clamp((v_depth - 14.0) / 58.0, 0.0, 1.0));
-    if (detail_fade > 0.002) {{
-        float albedo_mod;
-        vec3 hue;
-        float bump_e = 0.22;
-        float bump_scale = 0.40;
+    // Surface detail from the baked textures (see `texgen`): mipmapped, so
+    // it holds up at a distance without shimmering, and only the bump - which
+    // aliases into glitter on a receding slope - fades out early.
+    float detail_fade = detail_strength * (1.0 - clamp((v_depth - 90.0) / 260.0, 0.0, 1.0));
+    float bump_fade = detail_strength * (1.0 - clamp((v_depth - 12.0) / 70.0, 0.0, 1.0));
+    if (detail_strength > 0.002) {{
+        highp vec2 p = v_world.xz;
+        float te = 1.0 / 256.0;
+        // Broad stains everywhere, so no tile ever reads as a repeat.
+        vec4 stain = texture2D(rock_tex, p * (1.0 / 61.0) + vec2(0.13, 0.71));
+        float macro = mix(0.9, 1.1, stain.a);
+        vec2 bump = vec2(0.0);
 
-        if (on_road) {{
-            // A road corridor's own grain, switched on `road_class` (the
-            // mesher's `ROAD_*` classes - see `road_geometry::albedo_tint`
-            // for the same four-way split applied to colour) rather than
-            // drawn the same way as open ground: #33's own ask is that
-            // gravel, a rock cut, an earth fill and a bridge deck all feel
-            // like different surfaces, not just different tints of the same
-            // noise.
-            float fine = surface_noise(v_world.xz * 2.4) - 0.5;
-            float coarse = surface_noise(v_world.xz * 0.30) - 0.5;
-            // Deliberately anisotropic (stretched far more along one axis
-            // than the other): the mesh carries no lateral offset from the
-            // centreline to draw true wheel tracks against (see
-            // `road_geometry::material_code`'s own doc comment on why only
-            // the cross-section fade made it into the packed channel), so a
-            // streaky rather than isotropic field is what stands in for
-            // "grooves running with the road" without literally being one.
-            float rut = surface_noise(v_world.xz * vec2(0.85, 0.16)) - 0.5;
+        if (v_is_track > 0.5) {{
+            // The race circuit: asphalt, edge lines, kerbs on the bends, the
+            // start line and the grid - painted from the vertex's own
+            // lateral offset and arc length.
+            float lat = v_track.x;
+            float s = v_track.y;
+            float alat = abs(lat);
+            vec2 au = p * (1.0 / 2.4);
+            vec4 agg = texture2D(rock_tex, au);
+            vec4 aggx = texture2D(rock_tex, au + vec2(te, 0.0));
+            vec4 aggz = texture2D(rock_tex, au + vec2(0.0, te));
+            vec3 c = vec3(0.17, 0.17, 0.18) * (0.78 + 0.5 * agg.g) * macro;
+            // Rubber laid down along the racing line, dust towards the edges.
+            c *= 1.0 - 0.14 * (1.0 - smoothstep(1.5, 6.0, alat));
+            c = mix(c, c * vec3(1.25, 1.2, 1.1), smoothstep(6.0, 8.8, alat) * 0.5);
 
-            // Per-class speckle (fine grain) and patch (coarse blotch)
-            // weights - gravel is a fine, even speckle; a cut rock face is
-            // coarse and high-contrast; an earth fill is soft; a bridge
-            // deck is close to bare.
-            float speckle = 0.11;
-            float blotch = 0.05;
-            if (road_class > 0.5 && road_class < 1.5) {{
-                speckle = 0.05;
-                blotch = 0.18;
-            }} else if (road_class > 1.5 && road_class < 2.5) {{
-                speckle = 0.06;
-                blotch = 0.08;
-            }} else if (road_class > 2.5) {{
-                speckle = 0.02;
-                blotch = 0.02;
+            float edge = smoothstep(7.42, 7.48, alat) * (1.0 - smoothstep(7.78, 7.84, alat));
+            c = mix(c, vec3(0.82, 0.82, 0.80), edge);
+
+            float curvature = (v_color.g - 0.5) / 12.0;
+            float bend = smoothstep(1.0 / 105.0, 1.0 / 80.0, abs(curvature));
+            float kerb = smoothstep(7.95, 8.0, alat) * (1.0 - smoothstep(8.94, 8.99, alat));
+            float stripe = step(0.5, fract(s / 2.4));
+            vec3 kerb_colour = mix(vec3(0.72, 0.07, 0.05), vec3(0.86, 0.86, 0.84), stripe);
+            c = mix(c, kerb_colour, kerb * bend);
+
+            // Start and finish line.
+            float ds = s - track_start;
+            float chequer = mod(floor(ds / 0.75) + floor((lat + 9.0) / 0.75), 2.0);
+            float on_line = step(abs(ds), 1.5) * step(alat, 7.45);
+            c = mix(c, mix(vec3(0.06), vec3(0.9), chequer), on_line);
+
+            // Grid boxes behind it: a front bar and two side marks per slot.
+            float back = (track_start - s) / track_grid.y;
+            if (back > 0.5 && back < track_grid.x + 0.5) {{
+                float slot = floor(back + 0.5);
+                float local = (slot - back) * track_grid.y;
+                float lane = abs(alat - track_grid.z);
+                float bar = step(abs(local - 1.9), 0.11) * step(lane, 1.25);
+                float sides = step(abs(lane - 1.25), 0.07) * step(0.4, local) * step(local, 2.0);
+                c = mix(c, vec3(0.85), max(bar, sides));
             }}
-
-            // Wheel ruts: the drivable interior (`road_weight` near 1)
-            // darkens towards the compacted-looking streaks above. Verge
-            // scuff: as `road_weight` fades towards the embankment's outer
-            // edge, the grain blends towards the same coarse, low-contrast
-            // pattern open ground uses off-road and picks up a slight dusty
-            // hue shift - a transition that reads as "mistake" (the issue's
-            // own word for it), not a hard material swap.
-            float interior = smoothstep(0.5, 1.0, road_weight);
+            albedo = c;
+            bump = vec2(aggx.g - agg.g, aggz.g - agg.g) * (256.0 / 2.4) * 0.05;
+        }} else if (on_road) {{
+            // A gravel road: pebbles and grain, the verge blending out into
+            // the ground's own look.
+            vec2 gu = p * (1.0 / 3.2);
+            vec4 g = texture2D(ground_tex, gu);
+            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
             float verge = 1.0 - smoothstep(0.0, 0.6, road_weight);
-
-            albedo_mod = fine * speckle + coarse * blotch * (0.5 + verge * 0.5)
-                       - rut * 0.10 * interior;
-            hue = mix(vec3(1.0), vec3(0.93, 0.90, 0.82), verge * 0.55);
-            // Noticeably gentler than open ground's own 0.40: a road's
-            // subdivided corridor cells (see `subdivide_corridor_cell`) are
-            // already smaller than the ordinary grid's, so the same bump
-            // strength that reads as fine grain on a big, flat hillside cell
-            // instead glints as a field of flat-shaded facets under a high
-            // sun here - confirmed by screenshot (`--road-shot`) before this
-            // was turned down. A bridge deck (class 3) stays closer to flat
-            // still.
-            bump_scale = mix(0.16, 0.05, step(2.5, road_class));
+            float stones = smoothstep(0.15, 0.7, g.b);
+            albedo *= mix(0.84, 1.12, g.r * 0.5 + stones * 0.5) * macro;
+            albedo = mix(albedo, albedo * vec3(0.93, 0.90, 0.82), verge * 0.55);
+            // Cut faces show strata, fills show stony earth.
+            if (road_class > 0.5 && road_class < 1.5) {{
+                vec2 ru = abs(normal.x) > abs(normal.z) ? v_world.zy : v_world.xy;
+                vec4 r = texture2D(rock_tex, ru * vec2(1.0 / 14.0, 1.0 / 6.0));
+                albedo *= mix(1.0, 0.62 + 0.75 * r.r, verge);
+            }}
+            vec4 w = vec4(0.35, 0.0, 0.65, 0.0);
+            bump = vec2(dot(gx - g, w), dot(gz - g, w)) * (256.0 / 3.2) * 0.05;
         }} else {{
-            // Two scales, both subtle. Detail here is meant to give the
-            // ground a grain that survives being looked at closely, not to
-            // draw a pattern: push either of these much harder and the
-            // hillsides read as camouflage.
-            float patches = surface_noise(v_world.xz * 0.055) - 0.5;
-            float grain = surface_noise(v_world.xz * 1.55) - 0.5;
-            albedo_mod = patches * 0.16 + grain * 0.09;
-            // A slight hue shift with the patches, so it is not only
-            // brightness.
-            hue = mix(vec3(1.0), vec3(1.05, 1.01, 0.93), clamp(patches + 0.5, 0.0, 1.0));
+            vec2 gu = p * (1.0 / 6.0);
+            vec4 g = texture2D(ground_tex, gu);
+            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 g2 = texture2D(ground_tex, p * (1.0 / 27.0) + vec2(0.31, 0.77));
+
+            float greenness = clamp((albedo.g - max(albedo.r * 0.92, albedo.b)) * 6.0, 0.0, 1.0);
+            float sand = clamp((1.0 - material) / 0.09, 0.0, 1.0);
+            float rock = smoothstep(0.24, 0.44, 1.0 - normal.y);
+            float soil = (1.0 - greenness) * (1.0 - sand);
+
+            // Grass: tufts, with sunlit tips.
+            vec3 grass = albedo * mix(0.70, 1.20, g.g) * mix(0.9, 1.08, g2.r);
+            grass = mix(grass, grass * vec3(1.18, 1.12, 0.78), g.g * g.g * 0.35);
+            // Bare ground: grain, scattered stones, dried-mud cracks.
+            vec3 dirt = albedo * mix(0.80, 1.14, g.r);
+            dirt = mix(dirt, dirt * (0.72 + 0.62 * g.b), smoothstep(0.25, 0.75, g.b) * 0.55);
+            // Cracks only where the ground is dry and bare: brown rather
+            // than olive.
+            float dry = clamp((albedo.r - albedo.g) * 8.0, 0.0, 1.0);
+            dirt *= 1.0 - g2.a * 0.22 * dry;
+            // Sand: wind ripples.
+            vec4 ripples = texture2D(rock_tex, vec2(p.x + p.y * 0.35, p.y - p.x * 0.35) * (1.0 / 7.0));
+            vec3 sandy = albedo * mix(0.86, 1.08, ripples.b) * mix(0.95, 1.04, g.r);
+
+            vec3 c = grass * greenness * (1.0 - sand) + dirt * soil + sandy * sand;
+            // Steep ground: rock strata, projected from the side.
+            vec2 ru = abs(normal.x) > abs(normal.z) ? v_world.zy : v_world.xy;
+            vec4 r = texture2D(rock_tex, ru * vec2(1.0 / 16.0, 1.0 / 7.0));
+            vec3 stone = albedo * (0.58 + 0.8 * r.r) * mix(0.9, 1.05, g.r);
+            albedo = mix(c, stone, rock) * macro;
+
+            vec4 w = vec4(0.35, 0.6, 0.25, -0.35) * (1.0 - sand) * (1.0 - rock)
+                   + vec4(0.25, 0.0, 0.0, 0.0) * sand;
+            bump = vec2(dot(gx - g, w), dot(gz - g, w)) * (256.0 / 6.0) * 0.06;
         }}
 
-        albedo *= 1.0 + albedo_mod * detail_fade;
-        albedo *= mix(vec3(1.0), hue, detail_fade);
-
-        // Perturb the normal from the fine field, which is what makes the
-        // surface catch the light unevenly instead of reading as a smooth
-        // sheet - the same field whichever branch above just used for
-        // albedo, so the bumps a road's grain implies are the same ones
-        // that actually catch the light.
-        float dx = surface_noise((v_world.xz + vec2(bump_e, 0.0)) * 1.55)
-                 - surface_noise((v_world.xz - vec2(bump_e, 0.0)) * 1.55);
-        float dz = surface_noise((v_world.xz + vec2(0.0, bump_e)) * 1.55)
-                 - surface_noise((v_world.xz - vec2(0.0, bump_e)) * 1.55);
-        normal = normalize(normal + vec3(-dx, 0.0, -dz) * bump_scale * detail_fade);
+        vec3 base = v_is_track > 0.5 ? vec3(0.15, 0.15, 0.16) : v_color.rgb;
+        albedo = mix(base, albedo, clamp(detail_fade / max(detail_strength, 0.001), 0.0, 1.0));
+        if (v_is_track < 0.5 && !on_road && detail_strength < 0.5) {{
+            // Weakly detailed meshes (the buggy) keep their own paint.
+            albedo = mix(v_color.rgb, albedo, detail_strength);
+        }}
+        normal = normalize(normal + vec3(-bump.x, 0.0, -bump.y) * bump_fade);
     }}
 
     vec3 view = normalize(camera_position - v_world);

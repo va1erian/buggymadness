@@ -227,6 +227,12 @@ pub struct Renderer {
     bloom: [RenderTarget; 2],
     /// Size the offscreen targets were built for, so they can follow a resize.
     target_size: (u32, u32),
+    /// The baked detail textures the world shader samples - see [`crate::texgen`].
+    detail: crate::texgen::DetailTextures,
+    /// Race track markings: the start line's arc length, then the grid's
+    /// row count, row spacing and lane offset. See [`Renderer::set_track`].
+    track_start: f32,
+    track_grid: Vec3,
 }
 
 impl Renderer {
@@ -267,6 +273,9 @@ impl Renderer {
             scene,
             bloom,
             target_size: size,
+            detail: crate::texgen::DetailTextures::bake(),
+            track_start: -1.0e6,
+            track_grid: Vec3::ZERO,
         }
     }
 
@@ -540,6 +549,15 @@ impl Renderer {
     /// procedural surface noise is applied, both varying by what is being drawn:
     /// the ground wants grain and a matte finish, the buggy wants gloss and
     /// clean paint.
+    /// Where the race track's start line and grid are painted: the start
+    /// line at arc length `start`, and `rows` grid rows of two slots each,
+    /// `spacing` metres apart behind it, `lane` metres either side of the
+    /// centre.
+    pub fn set_track(&mut self, start: f32, rows: f32, spacing: f32, lane: f32) {
+        self.track_start = start;
+        self.track_grid = Vec3::new(rows, spacing, lane);
+    }
+
     pub fn bind_world(
         &self,
         camera_position: Vec3,
@@ -570,6 +588,10 @@ impl Renderer {
             2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5,
         );
         world.set_texture("shadow_map", self.shadow_map.texture.clone());
+        world.set_texture("ground_tex", self.detail.ground.clone());
+        world.set_texture("rock_tex", self.detail.rock.clone());
+        world.set_uniform("track_start", self.track_start);
+        world.set_uniform("track_grid", self.track_grid);
         gl_use_material(world);
     }
 
@@ -745,8 +767,14 @@ fn build_world_material() -> Option<Material> {
         &crate::shaders::world_fragment(),
         MaterialParams {
             pipeline_params: pipeline(true),
-            textures: vec!["shadow_map".to_string()],
+            textures: vec![
+                "shadow_map".to_string(),
+                "ground_tex".to_string(),
+                "rock_tex".to_string(),
+            ],
             uniforms: vec![
+                UniformDesc::new("track_start", UniformType::Float1),
+                UniformDesc::new("track_grid", UniformType::Float3),
                 UniformDesc::new("light_matrix", UniformType::Mat4),
                 UniformDesc::new("sun_direction", UniformType::Float3),
                 UniformDesc::new("sun_color", UniformType::Float3),

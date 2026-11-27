@@ -307,6 +307,11 @@ impl Terrain {
                 )
             })
             .collect();
+        if terrain.race_circuit.is_some() {
+            if let Some(first) = terrain.road_ribbons.first_mut() {
+                *first = first.clone().into_race();
+            }
+        }
         terrain.road_centrelines = stamped.stations;
         terrain.road_links = network.edges.iter().map(|e| (e.a, e.b)).collect();
         if let Some(stations) = &terrain.race_circuit {
