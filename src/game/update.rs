@@ -1,14 +1,12 @@
 //! Per-frame game logic: the title screen, the race, physics and results.
 
-use gilrs::Button;
-
 use crate::camera::FreeCamera;
 
 use super::*;
 use crate::ai::{autopilot, autopilot_towards, collide_cars, cool_down};
 use crate::config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
 use crate::course::Progress;
-use crate::input::read_controls;
+use crate::input::{Action, MenuAction};
 use crate::noise::Rng;
 use crate::perf;
 use crate::vehicle::{Controls, Vehicle};
@@ -23,11 +21,21 @@ impl Game {
         if dt > 0.0 {
             self.fps += (1.0 / dt - self.fps) * (1.0 - (-3.0 * dt).exp());
         }
+        self.input.begin_frame();
+        self.handle_pad_events();
+        if self.screen != Screen::Title {
+            // macroquad queues typed characters until they are read, so
+            // digits typed mid-race would otherwise land in the seed later.
+            while get_char_pressed().is_some() {}
+            self.seed_repeat = Default::default();
+        }
         match self.screen {
-            Screen::Title => self.update_title(),
+            Screen::Title => self.update_title(dt),
             Screen::Loading => self.update_loading(),
+            Screen::Preview => self.update_preview(dt),
             Screen::Racing => self.update_race(dt),
             Screen::Results => self.update_results(),
+            Screen::Options => self.update_options(),
         }
 
         // The camera and the dust keep living even when the race does not. Both
@@ -37,30 +45,59 @@ impl Game {
         // rattling the results screen.
         self.dust.age(dt);
         self.camera.update(&self.vehicle, &self.terrain, dt);
-    }
 
-    fn update_title(&mut self) {
-        while let Some(character) = get_char_pressed() {
-            // A seed is a plain decimal number; 12 digits is far more variety
-            // than anyone will ever need and keeps it readable on screen.
-            if character.is_ascii_digit() && self.seed_input.len() < 12 {
-                self.seed_input.push(character);
+        // Banners tick down on every screen, so a gamepad notice on a menu
+        // clears just as one mid-race does.
+        if let Some((_, remaining)) = &mut self.message {
+            *remaining -= dt;
+            if *remaining <= 0.0 {
+                self.message = None;
             }
         }
-        if is_key_pressed(KeyCode::Backspace) {
-            self.seed_input.pop();
+    }
+
+    /// The fly-over before a race: commit to the seed, pick another, or go
+    /// back to the title.
+    fn update_preview(&mut self, dt: f32) {
+        if self.input.menu(MenuAction::Confirm) {
+            self.prime_start();
+            self.begin_race(false);
+            return;
         }
-        if is_key_pressed(KeyCode::Tab) {
-            self.seed_input = (Rng::from_clock().next_u64() % 1_000_000_000).to_string();
+        if self.input.menu(MenuAction::Back) {
+            // The title draws the world from the start line too.
+            self.prime_start();
+            self.seed_input = self.seed.to_string();
+            self.preview = None;
+            self.screen = Screen::Title;
+            return;
         }
-        if is_key_pressed(KeyCode::M) {
-            self.mode = self.mode.next();
-        }
-        if is_key_pressed(KeyCode::Enter) {
-            let seed = self.seed_input.parse().unwrap_or(0);
+        if self.input.menu(MenuAction::Alternate) {
+            let seed = Rng::from_clock().next_u64() % 1_000_000_000;
             self.seed_input = seed.to_string();
-            self.start_race(seed);
+            self.start_race(seed, true);
+            return;
         }
+        let Some(preview) = &mut self.preview else {
+            self.screen = Screen::Title;
+            return;
+        };
+        preview.update(&self.terrain, dt);
+        let eye = preview.camera3d(1.0).position;
+        self.stream_around(eye);
+    }
+
+    /// Streams both chunk rings in round `centre`, wherever the view is.
+    fn stream_around(&mut self, centre: Vec3) {
+        perf::time("stream", || {
+            let sun = self.sun();
+            self.chunks.set_spec(self.near_spec());
+            self.chunks.set_morph_target(Some(self.far_spec()));
+            self.chunks.update_streaming(&self.terrain, centre, sun);
+            self.chunks_far.set_spec(self.far_spec());
+            self.chunks_far.update_streaming(&self.terrain, centre, sun);
+        });
+        self.renderer.set_morph(centre, self.chunks.half_extent());
     }
 
     fn update_race(&mut self, dt: f32) {
@@ -80,40 +117,18 @@ impl Game {
             }
         }
 
-        // Drain gilrs's event queue so its per-gamepad state stays current;
-        // `ButtonPressed` doubles as the edge-triggered pause toggle below,
-        // matching `is_key_pressed`'s just-this-frame semantics.
-        let mut start_pressed = false;
-        if let Some(gilrs) = &mut self.gilrs {
-            while let Some(event) = gilrs.next_event() {
-                if let gilrs::EventType::ButtonPressed(Button::Start, _) = event.event {
-                    start_pressed = true;
-                }
-            }
-        }
-
-        if is_key_pressed(KeyCode::Escape) || start_pressed {
-            self.paused = !self.paused;
-            // Pausing while noclip has the cursor grabbed for mouse-look would
-            // otherwise trap it in the window - release it so a screenshot
-            // tool (or anything else outside the window) is reachable, and
-            // re-grab on resume.
-            if self.noclip && !self.mouse_freed {
-                set_cursor_grab(!self.paused);
-                show_mouse(self.paused);
-            }
-        }
         if self.paused {
-            if is_key_pressed(KeyCode::M) {
-                self.screen = Screen::Title;
-            }
-            if is_key_pressed(KeyCode::R) {
-                self.start_race(self.seed);
-            }
+            self.update_pause();
+            return;
+        }
+        // Escape always pauses, whatever the bindings say, so no rebind can
+        // leave the player unable to reach the menu.
+        if is_key_pressed(KeyCode::Escape) || self.input.pressed(&self.bindings, Action::Pause) {
+            self.set_paused(true);
             return;
         }
 
-        if is_key_pressed(KeyCode::C) {
+        if self.input.pressed(&self.bindings, Action::Camera) {
             self.camera.mode = self.camera.mode.next();
         }
         if is_key_pressed(KeyCode::F1) {
@@ -152,7 +167,7 @@ impl Game {
         if self.field_view.active && is_key_pressed(KeyCode::Tab) {
             self.field_view.cycle_layer();
         }
-        if is_key_pressed(KeyCode::R) {
+        if self.input.pressed(&self.bindings, Action::Respawn) {
             self.vehicle.reset(&self.terrain);
             self.camera.snap(&self.vehicle);
             self.banner("RESPAWN", 1.0);
@@ -182,7 +197,7 @@ impl Game {
             (_, _, true) => Controls::default(),
             (false, _, false) => Controls::default(),
             (true, true, false) => autopilot(&self.vehicle, &self.course, &self.terrain),
-            (true, false, false) => read_controls(self.gilrs.as_ref()),
+            (true, false, false) => self.input.controls(&self.bindings),
         };
         if !racing {
             self.countdown -= dt;
@@ -226,25 +241,7 @@ impl Game {
         } else {
             self.camera.position()
         };
-        perf::time("stream", || {
-            let sun = self.sun();
-            self.chunks.set_spec(self.near_spec());
-            self.chunks.set_morph_target(Some(self.far_spec()));
-            self.chunks
-                .update_streaming(&self.terrain, stream_centre, sun);
-            self.chunks_far.set_spec(self.far_spec());
-            self.chunks_far
-                .update_streaming(&self.terrain, stream_centre, sun);
-        });
-        self.renderer
-            .set_morph(stream_centre, self.chunks.half_extent());
-
-        if let Some((_, remaining)) = &mut self.message {
-            *remaining -= dt;
-            if *remaining <= 0.0 {
-                self.message = None;
-            }
-        }
+        self.stream_around(stream_centre);
     }
 
     /// Runs the simulation on its own fixed timestep, independent of the frame
@@ -318,8 +315,9 @@ impl Game {
 
         // Only real hits shake the camera; scraping along the ground at walking
         // pace should not.
-        if impact > 5.0 {
+        if impact > pause::BIG_IMPACT {
             self.camera.add_shake(impact);
+            self.rumble_for(impact);
         }
         // If the frame was so long that the cap kicked in, drop the backlog:
         // catching up over the following frames would only make things worse.
@@ -345,17 +343,17 @@ impl Game {
     }
 
     fn update_results(&mut self) {
-        if is_key_pressed(KeyCode::Enter) {
-            self.start_race(self.seed);
+        if self.input.menu(MenuAction::Confirm) {
+            self.start_race(self.seed, false);
         }
-        if is_key_pressed(KeyCode::Tab) {
+        if self.input.menu(MenuAction::Alternate) {
             // A new seed loads in the background, so `self.seed` only
             // changes once it has; the title screen wants the new one now.
             let seed = Rng::from_clock().next_u64() % 1_000_000_000;
             self.seed_input = seed.to_string();
-            self.start_race(seed);
+            self.start_race(seed, true);
         }
-        if is_key_pressed(KeyCode::M) || is_key_pressed(KeyCode::Escape) {
+        if is_key_pressed(KeyCode::M) || self.input.menu(MenuAction::Back) {
             self.seed_input = self.seed.to_string();
             self.screen = Screen::Title;
         }

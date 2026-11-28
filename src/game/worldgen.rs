@@ -1,9 +1,5 @@
 //! Generating a world for a race, on this thread or one of its own.
 
-use macroquad::text::Font;
-
-use gilrs::Gilrs;
-
 use crate::camera::{ChaseCamera, FreeCamera};
 use std::sync::Arc;
 
@@ -12,6 +8,8 @@ use crate::chunks::{ChunkCache, ChunkSpec};
 use crate::course::{Course, Mode};
 use crate::debugview::FieldView;
 use crate::effects::Dust;
+use crate::hud::Fonts;
+use crate::input::{Bindings, Input};
 use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
@@ -108,14 +106,14 @@ impl Game {
     /// Builds a game around a world generated here, on this thread - for the
     /// tools, which have nothing to show while they wait. The game itself
     /// generates on a thread of its own: see [`spawn_world`].
-    pub(crate) fn new(seed: u64, font: Option<Font>) -> Self {
+    pub(crate) fn new(seed: u64, fonts: Fonts) -> Self {
         let tuning = Tuning::load();
         let (near, far) = ring_caches(&tuning, seed);
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-        Self::from_world(build_world(seed, None, near, far, sun), tuning, font)
+        Self::from_world(build_world(seed, None, near, far, sun), tuning, fonts)
     }
 
-    pub(crate) fn from_world(world: World, tuning: Tuning, font: Option<Font>) -> Self {
+    pub(crate) fn from_world(world: World, tuning: Tuning, fonts: Fonts) -> Self {
         let World {
             seed,
             terrain,
@@ -150,8 +148,10 @@ impl Game {
             accumulator: 0.0,
             airtime: 0.0,
             paused: false,
+            pause_selected: 0,
             message: None,
             seed_input: seed.to_string(),
+            seed_repeat: Default::default(),
             finish_time: 0.0,
             final_position: None,
             new_record: false,
@@ -163,8 +163,12 @@ impl Game {
             last_controls: Controls::default(),
             demo: false,
             cpu_drivers: Vec::new(),
-            font,
-            gilrs: Gilrs::new().ok(),
+            fonts,
+            input: Input::new(),
+            bindings: Bindings::load(),
+            options: options::OptionsMenu::default(),
+            preview: None,
+            preview_after_load: false,
             free_cam,
             noclip: false,
             mouse_freed: false,
@@ -178,23 +182,32 @@ impl Game {
     /// Starts a race on `seed`. The same world as the one already loaded
     /// starts at once; a new one is generated on a background thread while
     /// the loading screen shows, and the race begins when it is ready (see
-    /// [`Self::update_loading`]).
-    pub(crate) fn start_race(&mut self, seed: u64) {
+    /// [`Self::update_loading`]). With `preview`, the fly-over of the course
+    /// shows first, and the race waits for the player to commit to it.
+    pub(crate) fn start_race(&mut self, seed: u64, preview: bool) {
         if seed == self.seed {
             self.course = Course::generate_for(self.mode, seed, &self.terrain);
             self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
-            let (start, sun) = (self.course.start, self.sun());
-            self.chunks.set_spec(self.near_spec());
-            self.chunks.set_morph_target(Some(self.far_spec()));
-            self.chunks.prime(&self.terrain, start, sun);
-            self.chunks_far.set_spec(self.far_spec());
-            self.chunks_far.prime(&self.terrain, start, sun);
-            self.begin_race();
+            self.prime_start();
+            self.begin_race(preview);
             return;
         }
+        self.preview_after_load = preview;
         let (near, far) = ring_caches(&self.tuning, seed);
         self.loading = Some(spawn_world(seed, Some(self.mode), near, far, self.sun()));
         self.screen = Screen::Loading;
+    }
+
+    /// Builds both chunk rings round the start line before anything is drawn
+    /// from there - after a new course on the same terrain, or after the
+    /// preview's fly-over has streamed them away round the rest of the lap.
+    pub(crate) fn prime_start(&mut self) {
+        let (start, sun) = (self.course.start, self.sun());
+        self.chunks.set_spec(self.near_spec());
+        self.chunks.set_morph_target(Some(self.far_spec()));
+        self.chunks.prime(&self.terrain, start, sun);
+        self.chunks_far.set_spec(self.far_spec());
+        self.chunks_far.prime(&self.terrain, start, sun);
     }
 
     /// Waits on the world being generated, and starts the race once it is.
@@ -224,11 +237,13 @@ impl Game {
         self.chunks_far = world.far;
         self.chunks_far.enable_gpu();
         self.water_near = None;
-        self.begin_race();
+        self.begin_race(self.preview_after_load);
     }
 
-    /// Puts the buggy on the start line of the course already generated.
-    fn begin_race(&mut self) {
+    /// Puts the buggy on the start line of the course already generated -
+    /// and, with `preview`, the camera on the course's fly-over instead of
+    /// straight into the countdown.
+    pub(crate) fn begin_race(&mut self, preview: bool) {
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
         self.dust.clear();
@@ -244,7 +259,12 @@ impl Game {
             None => Vec::new(),
         };
 
-        self.screen = Screen::Racing;
+        self.preview = preview.then(|| preview::Preview::new(&self.course, &self.terrain));
+        self.screen = if preview {
+            Screen::Preview
+        } else {
+            Screen::Racing
+        };
         self.clock = 0.0;
         self.countdown = COUNTDOWN;
         self.accumulator = 0.0;
@@ -253,7 +273,7 @@ impl Game {
         self.message = None;
         self.new_record = false;
 
-        if self.mode != self.course.mode {
+        if self.mode != self.course.mode && !preview {
             self.banner("NO RACEABLE ROAD ON THIS SEED - FLAG RALLY", 4.0);
         }
     }

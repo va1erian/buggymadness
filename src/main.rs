@@ -57,7 +57,7 @@ use crate::course::Mode;
 use crate::noise::Rng;
 use crate::tuning::Tuning;
 use cli::parse_args;
-use game::{load_display_font, ring_caches, spawn_world, Game};
+use game::{load_fonts, ring_caches, spawn_world, Game};
 use tools::{
     biome_tour, geom_stats, inspect, race_tour, render_bench, road_flight, road_stats, road_tour,
     save_screenshot, settlement_stats,
@@ -213,30 +213,30 @@ async fn main() {
     // silently truncates every chunk. Size it for the largest mesh we submit.
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
 
-    let font = load_display_font().await;
+    let fonts = load_fonts().await;
     // The first world is generated on a thread of its own like any other,
     // so the window opens straight away onto the loading screen.
     let tuning = Tuning::load();
     let (near, far) = ring_caches(&tuning, seed);
     let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
     let loading = spawn_world(seed, None, near, far, sun);
-    hud::warm_font(font.as_ref());
+    hud::warm_font(&fonts);
     while !loading.handle.is_finished() {
         let (stage, fraction) = loading::current();
-        hud::draw_loading(seed, stage, fraction, get_time() as f32, font.as_ref());
+        hud::draw_loading(seed, stage, fraction, get_time() as f32, &fonts);
         next_frame().await;
     }
     let world = loading.handle.join().expect("world generation panicked");
-    let mut game = Game::from_world(world, tuning, font);
+    let mut game = Game::from_world(world, tuning, fonts);
     if options.road_race {
         game.mode = Mode::Road;
     }
     if options.demo {
         game.demo = true;
-        game.start_race(seed);
+        game.start_race(seed, false);
     }
     if let Some([x, y, z, yaw_deg, pitch_deg]) = options.spawn_at {
-        game.start_race(seed);
+        game.start_race(seed, false);
         game.noclip = true;
         game.free_cam.position = Vec3::new(x, y, z);
         // Same yaw/pitch -> direction convention `FreeCamera::forward` and
