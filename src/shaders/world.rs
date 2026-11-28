@@ -113,6 +113,7 @@ uniform float clip_height;
 
 {PACK}
 {NOISE}
+{AERIAL}
 
 /// Percentage-closer filtering over a widely spaced 3x3 grid of taps.
 ///
@@ -333,6 +334,19 @@ void main() {{
         normal = normalize(normal + vec3(-bump.x, 0.0, -bump.y) * bump_fade);
     }}
 
+    // Far-field variation. Past the detail textures' reach a slope is one
+    // flat vertex colour per 16 m far-ring cell, which on a mountainside
+    // kilometres long reads as plastic. Two very broad samples of the same
+    // stain texture break it into patches of lighter and darker ground,
+    // fading in exactly where the close-up detail has faded out.
+    if (v_is_track < 0.5 && !on_road && detail_strength > 0.5) {{
+        float far_t = clamp((v_depth - 150.0) / 500.0, 0.0, 1.0);
+        vec4 big = texture2D(rock_tex, v_world.xz * (1.0 / 730.0) + vec2(0.37, 0.11));
+        vec4 mid = texture2D(rock_tex, v_world.xz * (1.0 / 190.0) + vec2(0.61, 0.83));
+        float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, mid.g);
+        albedo *= mix(1.0, patches, far_t);
+    }}
+
     vec3 view = normalize(camera_position - v_world);
 
     // Hemisphere ambient: sky above, warm bounce off the ground below, scaled
@@ -356,12 +370,10 @@ void main() {{
     // Emissive surfaces ignore all of that and show their own colour.
     lit = mix(lit, v_color.rgb, v_emissive);
 
-    // Aerial perspective. The haze warms towards the sun, which is what makes
-    // distant hills look like they are lit by the same sky as the near ones.
-    float fog = clamp((v_depth - fog_range.x) / (fog_range.y - fog_range.x), 0.0, 1.0);
-    fog = fog * fog * (3.0 - 2.0 * fog);
-    float towards_sun = pow(max(dot(-view, sun_direction), 0.0), 6.0);
-    vec3 haze = mix(fog_color.rgb, sun_color, towards_sun * 0.45);
+    vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
+                                     fog_range, fog_color.rgb, sun_direction, sun_color);
+    vec3 haze = aerial.rgb;
+    float fog = aerial.a;
 
     // A lit surface's own `v_color.a` is data now - the packed road material
     // code decoded above - not a real alpha, so the output here is forced to

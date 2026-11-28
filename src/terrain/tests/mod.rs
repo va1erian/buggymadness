@@ -44,6 +44,12 @@ fn zero_biome(terrain: &mut Terrain) {
             terrain.field_mut().biome_mut().set_at(ix, iz, [0; 4]);
         }
     }
+    let resolution = terrain.field().massif().resolution();
+    for iz in 0..resolution {
+        for ix in 0..resolution {
+            terrain.field_mut().massif_mut().set_at(ix, iz, 0);
+        }
+    }
 }
 
 #[test]
@@ -73,22 +79,17 @@ fn a_zeroed_residual_and_biome_leaves_height_exactly_analytic() {
 
 #[test]
 fn height_only_departs_from_analytic_by_the_alpine_ridge_term_once_residual_is_zeroed() {
-    // Isolates the ridge term specifically: with the residual (erosion's
-    // contribution) zeroed but the biome grid left exactly as
-    // `Terrain::new` generated it, whatever height still departs from the
-    // pure analytic sum can only be the alpine ridge term - bounded by its
-    // own amplitude, and exactly zero wherever the alpine archetype has no
-    // weight.
+    // Isolates the massif term specifically: with the residual (erosion's
+    // contribution) and the overlay zeroed but the mountain mask left
+    // exactly as `Terrain::new` generated it, whatever height still departs
+    // from the pure analytic sum can only be the massif term - bounded by
+    // the world's mountain height, and exactly zero wherever the mask is.
     let mut terrain = Terrain::new(2024);
     zero_residual(&mut terrain);
-    let ridge_amplitude =
-        crate::world::biomes::ARCHETYPES[crate::world::biomes::ALPINE].ridge_amplitude;
+    *terrain.field_mut().overlay_mut() = crate::world::Overlay::new();
+    let ridge_amplitude = terrain.scale().mountain_height;
     for (x, z) in sample_points() {
-        let alpine_weight = terrain
-            .field()
-            .biome()
-            .sample_archetype_weight(crate::world::biomes::ALPINE as u8, x, z)
-            .unwrap_or(0.0);
+        let alpine_weight = terrain.field().massif_at(x, z);
         let diff = (terrain.height(x, z) - terrain.analytic_height(x, z)).abs();
         if alpine_weight <= 0.0 {
             assert!(

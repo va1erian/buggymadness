@@ -1,5 +1,7 @@
 //! Command line option parsing.
 
+use crate::world::WorldScale;
+
 /// Command line options.
 pub(crate) struct Options {
     pub(crate) seed: Option<u64>,
@@ -55,6 +57,10 @@ pub(crate) struct Options {
     pub(crate) race_tour: bool,
     /// Save the baked detail textures as PNGs and exit.
     pub(crate) textures: bool,
+    /// Feature scale for every world this run generates, from `--world
+    /// <preset>` and/or `--world-scale key=value,...`, overriding the
+    /// tuning panel's "World" group. `None` leaves the panel in charge.
+    pub(crate) world_scale: Option<WorldScale>,
 }
 
 pub(crate) fn parse_args() -> Options {
@@ -79,8 +85,11 @@ pub(crate) fn parse_args() -> Options {
         race_sim: None,
         race_tour: false,
         textures: false,
+        world_scale: None,
     };
     let mut args = std::env::args().skip(1);
+    let mut world_preset: Option<WorldScale> = None;
+    let mut world_overrides: Vec<String> = Vec::new();
     // Holds an argument consumed while probing for an optional value.
     let mut leftover: Option<String> = None;
 
@@ -122,6 +131,19 @@ pub(crate) fn parse_args() -> Options {
                     }
                 }
             }
+            "--world" => {
+                let name = args.next().unwrap_or_default();
+                match WorldScale::preset(&name) {
+                    Some(preset) => world_preset = Some(preset),
+                    None => eprintln!(
+                        "--world: unknown preset `{name}`, expected one of {}",
+                        preset_names()
+                    ),
+                }
+            }
+            // Collected and applied after the preset, so the two combine in
+            // either order on the command line.
+            "--world-scale" => world_overrides.push(args.next().unwrap_or_default()),
             "--seconds" => {
                 options.bench_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0);
             }
@@ -132,7 +154,26 @@ pub(crate) fn parse_args() -> Options {
             }
         }
     }
+    if world_preset.is_some() || !world_overrides.is_empty() {
+        let mut scale = world_preset.unwrap_or_default();
+        for spec in &world_overrides {
+            match scale.apply_overrides(spec) {
+                Ok(applied) => scale = applied,
+                Err(error) => eprintln!("--world-scale: {error}"),
+            }
+        }
+        options.world_scale = Some(scale);
+    }
     options
+}
+
+/// The `--world` presets' names, for an error message.
+fn preset_names() -> String {
+    WorldScale::PRESETS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Parses `--spawn-at`'s `x,y,z,yaw,pitch` argument, `None` on anything that

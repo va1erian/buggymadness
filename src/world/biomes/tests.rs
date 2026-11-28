@@ -23,7 +23,7 @@ fn every_encoded_weight_pair_sums_to_255() {
     for iz in 0..resolution {
         for ix in 0..resolution {
             let (x, z) = field.biome().world_pos(ix, iz);
-            let cell = biome_cell(x, z, 7 ^ 0x8106_ADE5_B10E_5EED);
+            let cell = biome_cell(x, z, &Provinces::new(field.scale(), 7));
             let sum = cell[1] as u16 + cell[3] as u16;
             assert_eq!(
                 sum, 255,
@@ -48,7 +48,7 @@ fn a_straight_line_across_the_arena_passes_through_different_country() {
         // Read the dominant archetype directly off the nearest grid cell.
         if let Some((ix, iz)) = field.biome().index_at(0.0, z) {
             let (cx, cz) = field.biome().world_pos(ix, iz);
-            let raw = biome_cell(cx, cz, 99 ^ 0x8106_ADE5_B10E_5EED);
+            let raw = biome_cell(cx, cz, &Provinces::new(field.scale(), 99));
             dominant.insert(raw[0]);
         }
         z += 30.0;

@@ -117,6 +117,7 @@ uniform float reflection_reach;
 
 {WAVES}
 {NOISE}
+{AERIAL}
 
 // The fine ripple, as a slope in world space.
 //
@@ -258,9 +259,10 @@ void main() {{
     float foam = smoothstep(0.62, 1.0, shallowness * (0.45 + froth * 0.90));
     colour = mix(colour, vec3(0.90, 0.95, 0.97), foam * 0.75);
 
-    float fog = clamp((v_depth - fog_range.x) / (fog_range.y - fog_range.x), 0.0, 1.0);
-    fog = fog * fog * (3.0 - 2.0 * fog);
-    colour = mix(colour, fog_color.rgb, fog);
+    vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
+                                     fog_range, fog_color.rgb, sun_direction, sun_color);
+    float fog = aerial.a;
+    colour = mix(colour, aerial.rgb, fog);
 
     // Fade out over shallows so the shoreline is a wet edge, not a cut line.
     // Foam is opaque: spray sits on the water rather than in it. Same reason

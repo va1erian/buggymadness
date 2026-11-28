@@ -178,7 +178,7 @@ pub fn generate(field: &mut WorldField, seed: u64) {
     let resolution = field.height_residual().resolution();
     let spacing = field.height_residual().spacing();
     let half = field.height_residual().half_extent();
-    let params = AnalyticParams::derive(seed);
+    let params = AnalyticParams::derive(seed, field.scale());
 
     // The analytic shape is expensive (several fBm/value-noise evaluations
     // per sample) but never changes during this pass, so it is evaluated once

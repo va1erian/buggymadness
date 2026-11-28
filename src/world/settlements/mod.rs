@@ -272,25 +272,33 @@ pub(crate) fn footprints(towns: &[Town]) -> Vec<[Vec2; 4]> {
 /// Reads each building's ground-floor level and plinth depth off the
 /// finished ground, once the pads are stamped into `terrain`.
 pub(crate) fn settle(terrain: &Terrain, towns: &mut [Town]) {
+    /// Samples across the footprint, each way, for the floor level: a
+    /// terraced pad's middle piece can stand higher than its corners.
+    const GRID: usize = 4;
     for building in towns.iter_mut().flat_map(|t| t.buildings.iter_mut()) {
-        let inner = Building {
-            half: (building.half - Vec2::splat(0.3)).max(Vec2::splat(0.2)),
-            ..building.clone()
-        };
+        let across = perp(building.along);
+        let inner = (building.half - Vec2::splat(0.3)).max(Vec2::splat(0.2));
+        let mut base = f32::MIN;
+        for i in 0..=GRID {
+            for j in 0..=GRID {
+                let u = (i as f32 / GRID as f32 * 2.0 - 1.0) * inner.x;
+                let v = (j as f32 / GRID as f32 * 2.0 - 1.0) * inner.y;
+                let p = building.centre + building.along * u + across * v;
+                base = base.max(terrain.height(p.x, p.y));
+            }
+        }
         let outer = Building {
             half: building.half + Vec2::splat(0.8),
             ..building.clone()
         };
-        let heights: Vec<f32> = inner
+        let lowest = outer
             .corners()
             .iter()
-            .chain(outer.corners().iter())
-            .chain(std::iter::once(&building.centre))
+            .chain(building.corners().iter())
             .map(|p| terrain.height(p.x, p.y))
-            .collect();
-        let inside = &heights[..4];
-        building.base = inside.iter().cloned().fold(f32::MIN, f32::max);
-        building.foot = heights.iter().cloned().fold(f32::MAX, f32::min) - 0.6;
+            .fold(base, f32::min);
+        building.base = base;
+        building.foot = lowest - 0.6;
     }
 }
 

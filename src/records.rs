@@ -1,22 +1,33 @@
-//! Fastest time per seed, persisted between sessions.
+//! Fastest time per seed and world, persisted between sessions.
 //!
-//! The file is a plain `road:<seed><tab>seconds` table next to the
+//! The file is a plain `road:<seed>@<world><tab>seconds` table next to the
 //! executable's working directory. Human-readable and trivially editable on
-//! purpose - it is a lap time table, not a save game worth protecting. Lines
-//! without the `road:` prefix are times from the flag rally the game used to
-//! have; they are no longer read, but are written back untouched so an old
-//! file loses nothing.
+//! purpose - it is a lap time table, not a save game worth protecting. The
+//! `@<world>` suffix is [`WorldScale::fingerprint`], since the same seed at
+//! another world scale is another course; a `road:` line without one dates
+//! from before the world grew, was set on terrain that no longer exists, and is
+//! kept in the file but never matched. Lines without the `road:` prefix are
+//! times from the flag rally the game used to have; they are no longer read,
+//! but are written back untouched so an old file loses nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use crate::world::WorldScale;
+
 const FILE_NAME: &str = "records.txt";
 /// Written before the seed of a race time.
 const ROAD_PREFIX: &str = "road:";
+/// Separates a seed from its world fingerprint.
+const WORLD_SEPARATOR: char = '@';
+
+/// One table row's identity: seed, and the world scale's fingerprint (`None`
+/// for a legacy line from before world scales existed).
+type Key = (u64, Option<u32>);
 
 pub struct Records {
-    best: BTreeMap<u64, f32>,
+    best: BTreeMap<Key, f32>,
     /// Flag rally lines from an older file, kept verbatim.
     legacy: Vec<String>,
     path: PathBuf,
@@ -41,8 +52,15 @@ impl Records {
                     }
                     continue;
                 };
+                let (seed, world) = match seed.split_once(WORLD_SEPARATOR) {
+                    Some((seed, world)) => match u32::from_str_radix(world, 16) {
+                        Ok(world) => (seed, Some(world)),
+                        Err(_) => continue,
+                    },
+                    None => (seed, None),
+                };
                 if let (Ok(seed), Ok(time)) = (seed.parse::<u64>(), time.parse::<f32>()) {
-                    best.insert(seed, time);
+                    best.insert((seed, world), time);
                 }
             }
         }
@@ -50,25 +68,27 @@ impl Records {
         Self { best, legacy, path }
     }
 
-    pub fn best(&self, seed: u64) -> Option<f32> {
-        self.best.get(&seed).copied()
+    pub fn best(&self, seed: u64, scale: &WorldScale) -> Option<f32> {
+        self.best.get(&(seed, Some(scale.fingerprint()))).copied()
     }
 
-    /// Records `time` for `seed` if it beats the stored one. Returns true when
-    /// a new record was set.
-    pub fn submit(&mut self, seed: u64, time: f32) -> bool {
-        let improved = self.best.get(&seed).is_none_or(|&best| time < best);
+    /// Records `time` for `seed`, on a world of `scale`, if it beats the stored
+    /// one. Returns true when a new record was set.
+    pub fn submit(&mut self, seed: u64, scale: &WorldScale, time: f32) -> bool {
+        let key = (seed, Some(scale.fingerprint()));
+        let improved = self.best.get(&key).is_none_or(|&best| time < best);
         if improved {
-            self.best.insert(seed, time);
+            self.best.insert(key, time);
             self.save();
         }
         improved
     }
 
     fn save(&self) {
-        let mut text = String::from("# buggymadness fastest times: road:seed<tab>seconds\n");
-        for (seed, time) in &self.best {
-            text.push_str(&format!("{ROAD_PREFIX}{seed}\t{time:.3}\n"));
+        let mut text = String::from("# buggymadness fastest times: road:seed@world<tab>seconds\n");
+        for (&(seed, world), time) in &self.best {
+            let world = world.map_or(String::new(), |w| format!("{WORLD_SEPARATOR}{w:08x}"));
+            text.push_str(&format!("{ROAD_PREFIX}{seed}{world}\t{time:.3}\n"));
         }
         for line in &self.legacy {
             text.push_str(line);

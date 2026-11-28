@@ -276,7 +276,8 @@ impl Game {
                 let blink = (get_time() * 2.0) as i64 % 2 == 0;
                 hud::draw_title(
                     &self.seed_input,
-                    self.records.best(self.parsed_seed()),
+                    self.records
+                        .best(self.parsed_seed(), &self.tuning.world_scale()),
                     blink,
                     &help::title(device, &self.bindings),
                     fonts,
@@ -291,7 +292,7 @@ impl Game {
                 hud::draw_results(
                     self.final_position,
                     self.finish_time,
-                    self.records.best(self.seed),
+                    self.records.best(self.seed, self.terrain.scale()),
                     self.new_record,
                     &splits,
                     &help::results(device),
@@ -332,7 +333,7 @@ impl Game {
             flags_total: self.course.flags.len(),
             target_noun: crate::course::TARGET_NOUN,
             seed: self.seed,
-            best: self.records.best(self.seed),
+            best: self.records.best(self.seed, self.terrain.scale()),
             target: self.course.target().map(|flag| flag.pos),
             buggy: self.vehicle.pos,
             camera: camera3d,
@@ -399,7 +400,7 @@ impl Game {
             length_m: preview.length(),
             stops: self.course.flags.len(),
             target_noun: crate::course::TARGET_NOUN,
-            best: self.records.best(self.seed),
+            best: self.records.best(self.seed, self.terrain.scale()),
             minimap: hud::Minimap {
                 line: preview.line(),
                 player: preview.position(),

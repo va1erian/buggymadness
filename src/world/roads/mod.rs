@@ -62,8 +62,10 @@ use macroquad::math::Vec2;
 
 use super::biomes;
 use super::erosion::{FLOW_LOG_SCALE, RIVER_THRESHOLD};
+use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
 
+mod cells;
 mod profile;
 mod search;
 mod simplification;
@@ -72,6 +74,7 @@ mod sites;
 mod tests;
 mod topology;
 
+pub(crate) use cells::RouteCells;
 pub(crate) use profile::*;
 pub(crate) use search::*;
 pub(crate) use simplification::*;
@@ -108,7 +111,7 @@ pub(crate) fn cell_world(ix: usize, iz: usize) -> Vec2 {
     )
 }
 
-fn cell_index(ix: usize, iz: usize) -> usize {
+pub(crate) fn cell_index(ix: usize, iz: usize) -> usize {
     iz * ROUTE_RESOLUTION + ix
 }
 
@@ -131,6 +134,43 @@ pub(crate) struct RoadEdge {
 pub(crate) struct RoadNetwork {
     pub sites: Vec<Site>,
     pub edges: Vec<RoadEdge>,
+}
+
+/// Deepest cut or highest fill a built road may need anywhere along it, in
+/// metres. Past this the road is a canyon through a mountain's flank, not
+/// a road along it - and a notch far narrower than the far terrain ring's
+/// cells, which it cannot follow (see `chunks::ChunkSpec::LOD1`'s seam
+/// bias).
+const MAX_EARTHWORK: f32 = 16.0;
+
+/// Whether a road along `polyline` can be built as `profile` builds it:
+/// judged on the very centreline [`crate::world::road_geometry`] will
+/// relax it into, not the A* path. A* holds every step to the grade, but up
+/// a mountainside it does so with switchbacks the relaxation straightens,
+/// leaving the ends further apart in height than any profile can join (the
+/// grade solver can then only split the difference with a cliff at each
+/// end); and across a massif's spur the graded profile can run tens of
+/// metres under the ground.
+fn can_be_built(terrain: &Terrain, profile: &RoadProfile, polyline: &[Vec2]) -> bool {
+    let edge = RoadEdge {
+        a: 0,
+        b: 0,
+        cost: 0.0,
+        polyline: polyline.to_vec(),
+    };
+    let stations = crate::world::road_geometry::relaxed_centreline(terrain, &edge, profile);
+    let grade = profile
+        .max_grade
+        .min(crate::world::road_geometry::NETWORK_MAX_GRADE);
+    let graded = stations.windows(2).all(|pair| {
+        let run = pair[0].pos.distance(pair[1].pos);
+        (pair[1].height - pair[0].height).abs() <= grade * run * 1.02 + 1e-3
+    });
+    graded
+        && stations.iter().all(|station| {
+            let ground = terrain.height(station.pos.x, station.pos.y);
+            (station.height - ground).abs() <= MAX_EARTHWORK
+        })
 }
 
 /// Builds the road network for `terrain` under `profile`.
@@ -165,15 +205,20 @@ pub(crate) fn generate(terrain: &Terrain, profile: &RoadProfile) -> RoadNetwork 
         polyline: Vec<Vec2>,
     }
 
+    let cells = RouteCells::build(terrain);
     let mut scored: Vec<Scored> = Vec::new();
     for (a, b) in candidates {
-        if let Some((path, cost)) = astar(terrain, profile, sites[a].cell, sites[b].cell) {
+        if let Some((path, cost)) = astar(&cells, profile, sites[a].cell, sites[b].cell) {
             let raw: Vec<Vec2> = path.iter().map(|&(ix, iz)| cell_world(ix, iz)).collect();
+            let polyline = simplify(&raw, SIMPLIFY_EPSILON);
+            if !can_be_built(terrain, profile, &polyline) {
+                continue;
+            }
             scored.push(Scored {
                 a,
                 b,
                 cost,
-                polyline: simplify(&raw, SIMPLIFY_EPSILON),
+                polyline,
             });
         }
     }

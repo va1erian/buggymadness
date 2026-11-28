@@ -119,6 +119,9 @@ pub extern "C" fn quad_main() {
 #[macroquad::main(window_conf)]
 async fn main() {
     let options = parse_args();
+    if let Some(scale) = options.world_scale {
+        world::WorldScale::set_override(scale);
+    }
     let seed = options
         .seed
         .unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
@@ -220,7 +223,7 @@ async fn main() {
     let tuning = Tuning::load();
     let (near, far) = ring_caches(&tuning, seed);
     let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-    let loading = spawn_world(seed, near, far, sun);
+    let loading = spawn_world(seed, tuning.world_scale(), near, far, sun);
     hud::warm_font(&fonts);
     while !loading.handle.is_finished() {
         let (stage, fraction) = loading::current();

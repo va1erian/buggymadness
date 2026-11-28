@@ -22,15 +22,20 @@ fn steepest(terrain: &Terrain) -> (f32, Vec2) {
 /// The circuit is generated on every seed, tours several biome
 /// provinces, and never climbs steeper than its design grade - read back
 /// from the stamped terrain, which is what the buggy actually drives on.
+///
+/// Provinces are kilometres across at the default world scale
+/// (`world::WorldScale::GRAND`), so a three-kilometre lap can no longer
+/// be relied on to cross three different *kinds* of country: it must cross
+/// at least two, through at least three provinces.
 #[test]
 fn every_circuit_is_a_gentle_multi_biome_loop() {
     for seed in [1u64, 37, 1000] {
         let terrain = Terrain::new(seed);
         let circuit = terrain.race_circuit().expect("every seed has a circuit");
-        let (biomes, _) = biome_tour(&terrain, circuit, 120.0);
+        let (biomes, provinces) = biome_tour(&terrain, circuit, 120.0);
         assert!(
-            biomes >= 3,
-            "seed {seed}: the circuit only visits {biomes} biomes"
+            biomes >= 2 && provinces >= 3,
+            "seed {seed}: the circuit only visits {biomes} biomes in {provinces} provinces"
         );
         let (grade, at) = steepest(&terrain);
         assert!(

@@ -39,7 +39,7 @@ use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_DEEP_DEPTH, WATER_LEVEL};
 use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
 use crate::ribbon::Ribbon;
 use crate::world::circuit::DirtSectors;
-use crate::world::{biomes, edge_fade, WorldField};
+use crate::world::{biomes, edge_fade, WorldField, WorldScale};
 
 mod shading;
 mod surface;
@@ -53,6 +53,12 @@ const SHADOW_REACH: f32 = 220.0;
 /// ground - which does most of the occluding - is sampled far more finely than
 /// the distant hills.
 const SHADOW_STEPS: u32 = 18;
+
+/// The most a long march (see [`Terrain::long_shadow_reach`]) ever looks
+/// out, in metres - past this a ridge is lost in the haze anyway.
+const LONG_SHADOW_MAX: f32 = 3_000.0;
+/// Steps of the long march, spread geometrically from [`SHADOW_REACH`] out.
+const LONG_SHADOW_STEPS: u32 = 10;
 
 /// Radius sampled when estimating how open the sky is above a point.
 const OCCLUSION_REACH: f32 = 26.0;
@@ -75,16 +81,35 @@ pub(crate) struct AnalyticParams {
     roughness: f32,
     /// Strength of the domain warp, in metres.
     warp: f32,
+    /// Frequency of the domain warp's own noise, in cycles per metre.
+    warp_frequency: f32,
+    /// Frequency of the continental basins, in cycles per metre.
+    basin_frequency: f32,
+    /// Amplitude of the continental basins, in metres.
+    basin_amplitude: f32,
+    /// How much of the hills a basin floor smooths away, `0..1`. Zero at the
+    /// classic basin size; a wide basin flattens its floor so it holds one
+    /// big lake instead of a scatter of ponds between hill tops.
+    lowland_flattening: f32,
 }
 
 impl AnalyticParams {
-    pub(crate) fn derive(seed: u64) -> Self {
+    /// This seed's hills, at `scale`'s sizes. The seed rolls the same four
+    /// numbers at every scale, so a seed keeps its character as it grows;
+    /// `hill_size` then stretches height, wavelength and warp together.
+    pub(crate) fn derive(seed: u64, scale: &WorldScale) -> Self {
         let mut rng = Rng::new(seed ^ 0x7E44_A1F0);
+        let hills = scale.hill_size;
         Self {
-            hill_amplitude: rng.range(22.0, 38.0),
-            hill_scale: rng.range(80.0, 145.0),
+            hill_amplitude: rng.range(22.0, 38.0) * hills,
+            hill_scale: rng.range(80.0, 145.0) * hills,
             roughness: rng.range(0.42, 0.56),
-            warp: rng.range(10.0, 34.0),
+            warp: rng.range(10.0, 34.0) * hills,
+            warp_frequency: 0.0065 / hills,
+            basin_frequency: 0.0022 / scale.basin_size,
+            // Half the peak-to-trough relief: fBm stays roughly in [-1, 1].
+            basin_amplitude: scale.basin_relief,
+            lowland_flattening: 0.75 * ((scale.basin_size - 1.0) / 2.0).clamp(0.0, 1.0),
         }
     }
 }
@@ -95,14 +120,22 @@ impl AnalyticParams {
 /// method only `Terrain` can call.
 pub(crate) fn analytic_height(params: &AnalyticParams, seed: u64, x: f32, z: f32) -> f32 {
     // Layer 1: continental basins. Slow, large, and responsible for lakes.
-    let basin = fbm(x * 0.0022, z * 0.0022, seed ^ 0xB4_51_11, 3, 0.5) * 34.0;
+    let bf = params.basin_frequency;
+    let basin = fbm(x * bf, z * bf, seed ^ 0xB4_51_11, 3, 0.5) * params.basin_amplitude;
 
     // Layer 2: domain-warped hills. Offsetting the sample position by another
     // noise field bends the ridges into organic, non-blobby shapes.
-    let wx = value_noise(x * 0.0065, z * 0.0065, seed ^ 0x11_A7) * params.warp;
-    let wz = value_noise(x * 0.0065 + 4.7, z * 0.0065 - 2.3, seed ^ 0x11_A8) * params.warp;
+    let wf = params.warp_frequency;
+    let wx = value_noise(x * wf, z * wf, seed ^ 0x11_A7) * params.warp;
+    let wz = value_noise(x * wf + 4.7, z * wf - 2.3, seed ^ 0x11_A8) * params.warp;
     let f = 1.0 / params.hill_scale;
     let hills = fbm((x + wx) * f, (z + wz) * f, seed, 5, params.roughness) * params.hill_amplitude;
+    // Low ground is flatter ground: deep in a basin the hills die down, so
+    // the floor floods as one lake, and they come back up over the shore.
+    let depth = basin / params.basin_amplitude.max(1.0);
+    let t = ((depth + 0.45) / 0.45).clamp(0.0, 1.0);
+    let upland = t * t * (3.0 - 2.0 * t);
+    let hills = hills * (1.0 - params.lowland_flattening * (1.0 - upland));
 
     // Layer 3: surface chatter, damped on steep ground so cliffs stay clean.
     let chatter = value_noise(x * 0.11, z * 0.11, seed ^ 0x5C_0F) * 0.22;
@@ -110,45 +143,51 @@ pub(crate) fn analytic_height(params: &AnalyticParams, seed: u64, x: f32, z: f32
     basin + hills + chatter
 }
 
-/// Sharp ridged-multifractal crest lines, faded in by how strongly the
-/// alpine archetype claims this point - see the "Ridged terrain" section
-/// of [`crate::world::biomes`] for why this lives here rather than in
+/// Mountain massifs: ridged-multifractal crest lines on a broad uplift,
+/// [`WorldScale::mountain_height`] tall at full strength, raised wherever the
+/// mountain mask ([`WorldField::massif_at`]) says alpine country lies - see
+/// the "Mountain massifs" section of [`crate::world::biomes`] for why the
+/// mask, not the raw alpine weight, and why this lives here rather than in
 /// [`analytic_height`] or the height residual grid.
 ///
 /// A free function for the same reason [`analytic_height`] is one: the
 /// roads pregen pass (`crate::world::roads`) needs this exact term when
 /// costing a route's grade against the ground it will actually be built on,
 /// and it only has a `WorldField` and a seed to work with, not a `Terrain`.
+/// `params` is unused today but kept so every height term takes the same
+/// inputs.
 pub(crate) fn alpine_ridge_term(
     field: &WorldField,
-    params: &AnalyticParams,
+    _params: &AnalyticParams,
     seed: u64,
     x: f32,
     z: f32,
 ) -> f32 {
-    let alpine = &biomes::ARCHETYPES[biomes::ALPINE];
-    if alpine.ridge_amplitude <= 0.0 {
+    /// Share of a massif's height that is the smooth uplift every point of
+    /// it gets; the rest is the ridges, so peaks stand above a high plateau
+    /// rather than rising straight out of the valley floor.
+    const UPLIFT: f32 = 0.35;
+    let height = field.scale().mountain_height;
+    if height <= 0.0 {
         return 0.0;
     }
-    let biome = field.biome();
-    let weight = biome
-        .sample_archetype_weight(biomes::ALPINE as u8, x, z)
-        .unwrap_or(0.0);
-    if weight <= 0.0 {
+    let mask = field.massif_at(x, z);
+    if mask <= 0.0 {
         return 0.0;
     }
-    // Without this, the term hard-cuts to zero the instant
-    // sample_archetype_weight runs off the biome grid's edge - invisible
-    // as long as nothing ever rendered that far out, but the far
-    // terrain ring (`chunks::ChunkSpec::LOD1`) now routinely does. See
-    // `crate::world::edge_fade`'s doc comment.
-    let fade = edge_fade(biome.half_extent(), x, z);
-    if fade <= 0.0 {
-        return 0.0;
-    }
-    let f = 1.0 / params.hill_scale;
-    let ridge = ridged_multifractal(x * f, z * f, seed ^ 0xA1_9E_D6_E5, 4, 0.55);
-    ridge * alpine.ridge_amplitude * weight * fade
+    // Ridged value noise creases along its lattice axes; turning the
+    // lattice off the world's axes and warping it bends those creases into
+    // crest lines that wander like real ones.
+    const COS: f32 = 0.8;
+    const SIN: f32 = 0.6;
+    let f = 1.0 / field.scale().mountain_width;
+    let (u, v) = ((x * COS - z * SIN) * f, (x * SIN + z * COS) * f);
+    // Three octaves and a single-octave warp: this runs inside every height
+    // sample on a mountain, and the hills already supply the fine detail.
+    let wu = value_noise(u * 1.7, v * 1.7, seed ^ 0x3A_11) * 0.4;
+    let wv = value_noise(u * 1.7 + 5.2, v * 1.7 - 1.3, seed ^ 0x3A_12) * 0.4;
+    let ridge = ridged_multifractal(u + wu, v + wv, seed ^ 0xA1_9E_D6_E5, 3, 0.5) * 0.5 + 0.5;
+    height * mask * (UPLIFT + (1.0 - UPLIFT) * ridge)
 }
 
 /// Ground height at a world position from the analytic base, the baked
@@ -250,14 +289,19 @@ impl Terrain {
     /// [`crate::world::biomes`]) fill in the biome and surface layers. The two
     /// write to disjoint grids, so the order between them does not matter.
     pub fn new(seed: u64) -> Self {
-        let mut field = WorldField::empty(seed);
+        Self::with_scale(seed, WorldScale::active())
+    }
+
+    /// [`Self::new`], at a given feature scale rather than the active one.
+    pub fn with_scale(seed: u64, scale: WorldScale) -> Self {
+        let mut field = WorldField::with_scale(seed, scale);
         crate::loading::stage(crate::loading::TERRAIN);
         crate::world::erosion::generate(&mut field, seed);
         crate::loading::stage(crate::loading::BIOMES);
         biomes::generate(&mut field, seed);
         let mut terrain = Self {
             seed,
-            params: AnalyticParams::derive(seed),
+            params: AnalyticParams::derive(seed, field.scale()),
             field,
             road_centrelines: Vec::new(),
             road_links: Vec::new(),
@@ -400,6 +444,11 @@ impl Terrain {
         } else {
             base
         }
+    }
+
+    /// How big this world's natural features are.
+    pub fn scale(&self) -> &WorldScale {
+        self.field.scale()
     }
 
     /// The baked residual field, for a generation pass to read.

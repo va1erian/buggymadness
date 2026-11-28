@@ -367,7 +367,9 @@ impl Game {
         self.finish_time = self.clock;
         self.final_position = None;
         self.final_position = self.race_position().filter(|&(_, field)| field > 1);
-        self.new_record = self.records.submit(self.seed, self.clock);
+        self.new_record = self
+            .records
+            .submit(self.seed, self.terrain.scale(), self.clock);
         self.screen = Screen::Results;
     }
 

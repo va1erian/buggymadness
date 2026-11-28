@@ -18,8 +18,8 @@ const ROAD_CLEARANCE: f32 = KERB + 2.5;
 const MAX_RELIEF: f32 = 7.0;
 /// Gap kept between two buildings' walls, at least, in metres.
 const WALL_GAP: f32 = 0.25;
-/// How far inside the arena's edge every building stays, in metres.
-const ARENA_LIMIT: f32 = 1990.0;
+/// How far in from the arena's edge every building stays, in metres.
+const ARENA_MARGIN: f32 = 60.0;
 
 /// A road centreline and its bounding box, for quick rejection.
 struct Road<'a> {
@@ -74,9 +74,10 @@ fn fits(terrain: &Terrain, building: &Building, roads: &[Road], placed: &[Buildi
         points.push((corners[k] + corners[(k + 1) % 4]) * 0.5);
     }
     points.push(building.centre);
+    let limit = terrain.field().height_residual().half_extent() - ARENA_MARGIN;
     if points
         .iter()
-        .any(|p| p.x.abs() > ARENA_LIMIT || p.y.abs() > ARENA_LIMIT)
+        .any(|p| p.x.abs() > limit || p.y.abs() > limit)
     {
         return false;
     }

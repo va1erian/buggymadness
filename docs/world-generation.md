@@ -49,6 +49,30 @@ everywhere else - without it, a road with real grade to climb read back as
 a visible staircase, each 0.5 m stamped step surviving into the rendered
 surface once the terrain mesher's own coarser tessellation sampled it.
 
+## World scale
+
+How big all of this is comes from `WorldScale` ([`src/world/scale.rs`](../src/world/scale.rs)),
+baked in when a world is generated: province size, mountain height and ridge
+spacing, basin relief and width, hill size and the snow line. `grand` is the
+default; `classic` is the original, minigolf-sized world; `epic` turns
+everything up. Change it in the tuning panel's "World" group (`F2`, applies to
+the next new world) or from the command line:
+
+```sh
+buggymadness --world epic
+buggymadness --world grand --world-scale mountain=900,mountain-width=2400,lake-size=5
+```
+
+Alpine provinces raise **massifs** from a mountain mask: the alpine weight
+box-blurred over a third of a province, so a peak several hundred metres tall
+rises out of foothills instead of standing at the province border as a wall.
+The mask covers a 12 km square, as far as the far terrain ring reaches. Wide
+basins flatten their own floors, so a deep one floods as one big lake rather
+than a scatter of ponds between hilltops. Roads and the race circuit pay a
+cost per metre of massif and go round through the valleys. A candidate road
+whose relaxed profile cannot hold its grade, or needs more than 16 m of cut or
+fill, is never built.
+
 ## Road network
 
 `Terrain::new` runs two more passes after erosion and biomes finish, both
