@@ -123,9 +123,28 @@ impl Terrain {
         }
 
         // Altitude ramp: grass -> dry scrub -> snow on the highest peaks.
-        let dryness = ((height - 6.0) / 26.0 + patch * 0.22 + moisture_term).clamp(0.0, 1.0);
+        // Stretched with the basins, so deeper ones keep green uplands, and
+        // the snow line comes from the world's scale, its fade widening
+        // with it so a tall massif gets a ragged snowfield, not a tide mark.
+        let scale = self.scale();
+        let stretch = scale.lowland_stretch();
+        let dryness = ((height - 6.0 * stretch) / (26.0 * stretch) + patch * 0.22 + moisture_term)
+            .clamp(0.0, 1.0);
         let mut base = grass.lerp(dry, dryness);
-        let snow = ((height - 40.0) / 16.0).clamp(0.0, 1.0);
+        // Above the tree line and below the snow, bare alpine rock: without
+        // it a tall massif's flanks read as one endless tan of dry scrub.
+        // Darker and cooler than the slope rock below, and blotchy, so a
+        // mountainside kilometres long still has light and dark ground.
+        const ALPINE_ROCK: Vec3 = Vec3::new(0.33, 0.32, 0.31);
+        let rock_from = scale.snow_line * 0.3;
+        let rock_band = ((height - rock_from) / (scale.snow_line * 0.3).max(8.0) + patch * 0.25)
+            .clamp(0.0, 1.0);
+        let alpine = ALPINE_ROCK * (0.85 + 0.3 * (patch * 0.5 + 0.5));
+        base = base.lerp(alpine, rock_band * 0.85);
+        let snow_fade = (scale.snow_line * 0.25).max(16.0);
+        let snow = ((height - scale.snow_line + patch * snow_fade) / snow_fade).clamp(0.0, 1.0);
+        // Snow will not lie on a steep face: crags stay dark through it.
+        let snow = snow * (1.0 - ((steepness - 0.12) / 0.2).clamp(0.0, 1.0));
         base = base.lerp(SNOW, snow);
 
         // Slope ramp: anything steeper than ~35 degrees is exposed rock.

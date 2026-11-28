@@ -48,17 +48,17 @@
 //! the way a real Whittaker diagram groups biomes by climate rather than
 //! scattering them uniformly.
 //!
-//! ## Ridged terrain
+//! ## Mountain massifs
 //!
 //! The alpine archetype is the one place this pass reaches into height: see
-//! [`crate::terrain::Terrain::height`], which adds
-//! [`crate::noise::ridged_multifractal`] on top of the ordinary analytic
-//! terrain, scaled by [`Archetype::ridge_amplitude`] and by how strongly the
-//! alpine archetype claims that point (via
-//! [`super::Grid::sample_archetype_weight`]). That keeps the sharp crest
-//! lines confined to alpine country and fading smoothly at its borders,
-//! rather than either a global replacement for the rolling hills or a hard
-//! on/off switch at the province edge.
+//! [`crate::terrain::alpine_ridge_term`], which adds a ridged-multifractal
+//! massif on top of the ordinary analytic terrain, up to
+//! [`WorldScale::mountain_height`] tall, wherever the mountain mask
+//! ([`massif`]) says alpine country lies. The mask is the alpine weight
+//! blurred over a good fraction of a province, so a massif climbs out of
+//! foothills towards the province's core instead of standing at its border
+//! as a wall - a 400 m peak cannot fade over the 80-odd metres a border
+//! blend spans without a cliff.
 //!
 //! It's implemented as an addition inside `Terrain::height` rather than
 //! folded into `Terrain::analytic_height` or written into the height residual
@@ -66,20 +66,22 @@
 //! documented as the "no residual" baseline the game shipped with, and it has
 //! no access to `WorldField` at all - keeping it that way means it stays a
 //! pure function of `(x, z, seed)` with nothing else to reason about, which
-//! several other methods (and a test) depend on. And unlike erosion's height
-//! correction, which genuinely needs to be baked once at a fixed set of grid
-//! points and read back, the ridge term is just as cheap to evaluate live -
-//! it is a pure function of world position, seed and the (already necessary)
-//! biome-weight lookup - so there is nothing baking it into the residual grid
-//! would buy that a direct call doesn't already have.
+//! several other methods (and a test) depend on. And the ridges themselves
+//! are cheap to evaluate live from the mask, so only the mask - which needs
+//! its neighbourhood to blur - is baked.
 
 use macroquad::math::Vec2;
 
 use crate::noise::{fbm, hash01};
 
-use super::WorldField;
+use super::{WorldField, WorldScale};
 
-/// Side length of one Worley cell, in metres.
+mod massif;
+
+pub(crate) use massif::{MASK_ONE, MASSIF_RESOLUTION, MASSIF_SPACING};
+
+/// Side length of one Worley cell at [`WorldScale::biome_size`] 1, in metres
+/// - see [`Provinces`] for the size a world actually uses.
 ///
 /// Large enough that a province reads as a real region you drive through for
 /// a while - a few hundred metres - rather than a scattering of confetti.
@@ -94,12 +96,13 @@ const CELL_SIZE: f32 = 240.0;
 /// neighbours - [`nearest_two`] never needs to search further out.
 const JITTER: f32 = 0.42;
 
-/// Width of the border blend band, in metres - the difference between the
+/// Width of the border blend band at `biome_size` 1, in metres - the difference between the
 /// second- and first-nearest Worley distances below which two archetypes mix
 /// rather than one committing outright.
 const BORDER_BAND: f32 = 80.0;
 
-/// Frequency of the temperature and moisture fields, in cycles per metre.
+/// Frequency of the temperature and moisture fields at `biome_size` 1, in
+/// cycles per metre.
 ///
 /// `1 / 2600` - a period far larger than a single Worley cell, so climate
 /// varies over several provinces at once rather than cell by cell. This is
@@ -118,6 +121,40 @@ const JITTER_Z_SALT: u64 = 0x2E58_D06C_4455_6677;
 const PICK_SALT: u64 = 0x51A5_7EED_8899_AABB;
 const TEMPERATURE_SALT: u64 = 0x7154_0F3E_CCDD_EEFF;
 const MOISTURE_SALT: u64 = 0x33AA_99CC_1020_3040;
+
+/// Offsets this pass's hashes from anything else that hashes the raw seed
+/// (terrain shaping, course layout, ...).
+const PROVINCE_SEED_SALT: u64 = 0x8106_ADE5_B10E_5EED;
+
+/// The province geometry one world uses: [`CELL_SIZE`], [`BORDER_BAND`] and
+/// [`CLIMATE_FREQUENCY`] stretched by its [`WorldScale::biome_size`], all
+/// together, so a bigger province keeps the same proportion of border to
+/// interior and climate still spans several provinces at once.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Provinces {
+    cell_size: f32,
+    border_band: f32,
+    climate_frequency: f32,
+    /// The world seed, already salted onto this pass's own stream.
+    seed: u64,
+}
+
+impl Provinces {
+    pub(crate) fn new(scale: &WorldScale, seed: u64) -> Self {
+        let size = scale.biome_size;
+        Self {
+            cell_size: CELL_SIZE * size,
+            border_band: BORDER_BAND * size,
+            climate_frequency: CLIMATE_FREQUENCY / size,
+            seed: seed ^ PROVINCE_SEED_SALT,
+        }
+    }
+
+    /// Side length of one province cell, in metres.
+    pub(crate) fn cell_size(&self) -> f32 {
+        self.cell_size
+    }
+}
 
 /// One biome archetype: a distinct kind of country the map can be made of.
 #[derive(Debug, Clone, Copy)]
@@ -139,21 +176,11 @@ pub(crate) struct Archetype {
     /// archetype is dominant. `0` is reserved for "no override" by
     /// `WorldField`'s own convention, so archetype classes start at `1`.
     pub surface_class: u8,
-    /// Peak-to-trough scale of the ridged-multifractal crest term blended in
-    /// where this archetype dominates, in metres. `0.0` for every archetype
-    /// except alpine, which is the only one this issue wires a base-noise
-    /// treatment into - see the module doc comment's "Ridged terrain"
-    /// section. The other obvious per-archetype knobs (hill scale, roughness,
-    /// domain warp strength) are left off this table rather than added as
-    /// inert data: nothing needs them until a later issue gives biomes their
-    /// own hill character, and adding fields nothing reads yet just to match
-    /// a checklist is how tables rot.
-    pub ridge_amplitude: f32,
 }
 
-/// Index of the alpine archetype within [`ARCHETYPES`]. Its ridged crest term
-/// is the one archetype-specific effect wired into [`crate::terrain::Terrain`]
-/// so far, so callers need a stable way to name it without hard-coding `0`.
+/// Index of the alpine archetype within [`ARCHETYPES`]. Its mountain massifs
+/// (see [`massif`]) are the one archetype-specific effect wired into
+/// [`crate::terrain::Terrain`]'s height so far, so callers need a stable way to name it without hard-coding `0`.
 pub(crate) const ALPINE: usize = 0;
 /// Index of the wetland archetype within [`ARCHETYPES`] - the other
 /// archetype callers outside this module name directly, this time so the
@@ -177,7 +204,6 @@ pub(crate) const ARCHETYPES: [Archetype; 6] = [
         climate: (-0.6, -0.1),
         color: macroquad::math::Vec3::new(0.55, 0.55, 0.58),
         surface_class: 1,
-        ridge_amplitude: 26.0,
     },
     Archetype {
         name: "mesa",
@@ -185,7 +211,6 @@ pub(crate) const ARCHETYPES: [Archetype; 6] = [
         climate: (0.35, -0.55),
         color: macroquad::math::Vec3::new(0.62, 0.35, 0.24),
         surface_class: 2,
-        ridge_amplitude: 0.0,
     },
     Archetype {
         name: "savannah",
@@ -193,7 +218,6 @@ pub(crate) const ARCHETYPES: [Archetype; 6] = [
         climate: (0.55, -0.05),
         color: macroquad::math::Vec3::new(0.68, 0.58, 0.28),
         surface_class: 3,
-        ridge_amplitude: 0.0,
     },
     Archetype {
         name: "boreal",
@@ -201,7 +225,6 @@ pub(crate) const ARCHETYPES: [Archetype; 6] = [
         climate: (-0.75, 0.45),
         color: macroquad::math::Vec3::new(0.16, 0.30, 0.20),
         surface_class: 4,
-        ridge_amplitude: 0.0,
     },
     Archetype {
         name: "dune",
@@ -209,7 +232,6 @@ pub(crate) const ARCHETYPES: [Archetype; 6] = [
         climate: (0.8, -0.85),
         color: macroquad::math::Vec3::new(0.80, 0.68, 0.45),
         surface_class: 5,
-        ridge_amplitude: 0.0,
     },
     Archetype {
         name: "wetland",
@@ -217,7 +239,6 @@ pub(crate) const ARCHETYPES: [Archetype; 6] = [
         climate: (0.25, 0.85),
         color: macroquad::math::Vec3::new(0.30, 0.42, 0.28),
         surface_class: 6,
-        ridge_amplitude: 0.0,
     },
 ];
 
@@ -236,15 +257,13 @@ struct Feature {
 /// dependence on evaluation order - so it can be called as many times as
 /// convenient (once per neighbour per query position) without any risk of
 /// drifting between calls.
-fn feature_point(cx: i32, cz: i32, seed: u64) -> Vec2 {
+fn feature_point(cx: i32, cz: i32, provinces: &Provinces) -> Vec2 {
+    let (seed, cell) = (provinces.seed, provinces.cell_size);
     let jx = hash01(cx, cz, seed ^ JITTER_X_SALT) - 0.5;
     let jz = hash01(cx, cz, seed ^ JITTER_Z_SALT) - 0.5;
-    let center_x = (cx as f32 + 0.5) * CELL_SIZE;
-    let center_z = (cz as f32 + 0.5) * CELL_SIZE;
-    Vec2::new(
-        center_x + jx * JITTER * CELL_SIZE,
-        center_z + jz * JITTER * CELL_SIZE,
-    )
+    let center_x = (cx as f32 + 0.5) * cell;
+    let center_z = (cz as f32 + 0.5) * cell;
+    Vec2::new(center_x + jx * JITTER * cell, center_z + jz * JITTER * cell)
 }
 
 /// The nearest (F1) and second-nearest (F2) Worley feature points to a world
@@ -254,9 +273,9 @@ fn feature_point(cx: i32, cz: i32, seed: u64) -> Vec2 {
 /// set - every one of the 9 candidates is checked and only the closest two are
 /// kept - so the result depends only on `(x, z, seed)`, never on the order the
 /// 9 neighbours happen to be visited in.
-fn nearest_two(x: f32, z: f32, seed: u64) -> (Feature, Feature) {
-    let base_cx = (x / CELL_SIZE).floor() as i32;
-    let base_cz = (z / CELL_SIZE).floor() as i32;
+fn nearest_two(x: f32, z: f32, provinces: &Provinces) -> (Feature, Feature) {
+    let base_cx = (x / provinces.cell_size).floor() as i32;
+    let base_cz = (z / provinces.cell_size).floor() as i32;
 
     let mut best = Feature {
         cx: base_cx,
@@ -269,7 +288,7 @@ fn nearest_two(x: f32, z: f32, seed: u64) -> (Feature, Feature) {
         for dx in -1..=1 {
             let cx = base_cx + dx;
             let cz = base_cz + dz;
-            let point = feature_point(cx, cz, seed);
+            let point = feature_point(cx, cz, provinces);
             let ddx = point.x - x;
             let ddz = point.y - z;
             let dist = (ddx * ddx + ddz * ddz).sqrt();
@@ -335,18 +354,19 @@ fn pick_archetype(weights: [f32; ARCHETYPES.len()], u: f32) -> usize {
 /// A pure function of `(cx, cz, seed)`: the feature point's jitter, the
 /// climate sample at that point, and the weighted pick all come from the same
 /// two coordinates, so calling this twice for the same cell always agrees.
-fn archetype_for_cell(cx: i32, cz: i32, seed: u64) -> usize {
-    let point = feature_point(cx, cz, seed);
+fn archetype_for_cell(cx: i32, cz: i32, provinces: &Provinces) -> usize {
+    let (seed, frequency) = (provinces.seed, provinces.climate_frequency);
+    let point = feature_point(cx, cz, provinces);
     let temperature = fbm(
-        point.x * CLIMATE_FREQUENCY,
-        point.y * CLIMATE_FREQUENCY,
+        point.x * frequency,
+        point.y * frequency,
         seed ^ TEMPERATURE_SALT,
         3,
         0.5,
     );
     let moisture = fbm(
-        point.x * CLIMATE_FREQUENCY,
-        point.y * CLIMATE_FREQUENCY,
+        point.x * frequency,
+        point.y * frequency,
         seed ^ MOISTURE_SALT,
         3,
         0.5,
@@ -358,22 +378,23 @@ fn archetype_for_cell(cx: i32, cz: i32, seed: u64) -> usize {
 
 /// The `[u8; 4]` biome cell for a world position - see the module doc comment
 /// for the encoding.
-fn biome_cell(x: f32, z: f32, seed: u64) -> [u8; 4] {
-    let (f1, f2) = nearest_two(x, z, seed);
-    let primary = archetype_for_cell(f1.cx, f1.cz, seed) as u8;
-    let secondary = archetype_for_cell(f2.cx, f2.cz, seed) as u8;
+fn biome_cell(x: f32, z: f32, provinces: &Provinces) -> [u8; 4] {
+    let (f1, f2) = nearest_two(x, z, provinces);
+    let primary = archetype_for_cell(f1.cx, f1.cz, provinces) as u8;
+    let secondary = archetype_for_cell(f2.cx, f2.cz, provinces) as u8;
 
     let gap = (f2.dist - f1.dist).max(0.0);
     // 0 deep inside a province (fully committed to `primary`), ramping to 1
     // right on the border (an even 50/50 split with `secondary`).
-    let border = 1.0 - (gap / BORDER_BAND).clamp(0.0, 1.0);
+    let border = 1.0 - (gap / provinces.border_band).clamp(0.0, 1.0);
     let secondary_weight = (border * 0.5 * 255.0).round().clamp(0.0, 255.0) as u8;
     let primary_weight = 255 - secondary_weight;
 
     [primary, primary_weight, secondary, secondary_weight]
 }
 
-/// Populates `field`'s biome and surface grids from Worley provinces.
+/// Populates `field`'s biome, surface and mountain-mask grids from Worley
+/// provinces sized by the field's own [`WorldScale`].
 ///
 /// Call once, right after [`WorldField::empty`] - see
 /// [`crate::terrain::Terrain::new`]. Every cell is written independently as a
@@ -382,15 +403,13 @@ fn biome_cell(x: f32, z: f32, seed: u64) -> [u8; 4] {
 /// against the same seed always produces byte-identical grids (see the
 /// `generation_is_deterministic` test).
 pub(crate) fn generate(field: &mut WorldField, seed: u64) {
-    // Offset so this pass's hashes don't share a stream with anything else
-    // that happens to hash the raw seed (terrain shaping, course layout, ...).
-    let seed = seed ^ 0x8106_ADE5_B10E_5EED;
+    let provinces = Provinces::new(field.scale(), seed);
 
     let biome_resolution = field.biome().resolution();
     for iz in 0..biome_resolution {
         for ix in 0..biome_resolution {
             let (x, z) = field.biome().world_pos(ix, iz);
-            let cell = biome_cell(x, z, seed);
+            let cell = biome_cell(x, z, &provinces);
             field.biome_mut().set_at(ix, iz, cell);
         }
     }
@@ -404,13 +423,15 @@ pub(crate) fn generate(field: &mut WorldField, seed: u64) {
     for iz in 0..surface_resolution {
         for ix in 0..surface_resolution {
             let (x, z) = field.surface().world_pos(ix, iz);
-            let (f1, _f2) = nearest_two(x, z, seed);
-            let archetype = archetype_for_cell(f1.cx, f1.cz, seed);
+            let (f1, _f2) = nearest_two(x, z, &provinces);
+            let archetype = archetype_for_cell(f1.cx, f1.cz, &provinces);
             field
                 .surface_mut()
                 .set_at(ix, iz, ARCHETYPES[archetype].surface_class);
         }
     }
+
+    massif::generate(field, &provinces);
 }
 
 #[cfg(test)]

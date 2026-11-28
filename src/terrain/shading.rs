@@ -38,6 +38,14 @@ impl Terrain {
     /// point, so callers baking lighting onto a prop's own vertices sample
     /// here at each vertex's actual world height instead.
     pub fn sun_visibility_at(&self, x: f32, z: f32, height: f32, sun: Vec3) -> f32 {
+        self.sun_visibility_near_at(x, z, height, sun)
+            .min(self.sun_visibility_far_at(x, z, height, sun))
+    }
+
+    /// The near half of [`Self::sun_visibility_at`]: ridges within
+    /// [`SHADOW_REACH`], which is what a prop's own few metres of height
+    /// can actually rise clear of.
+    pub fn sun_visibility_near_at(&self, x: f32, z: f32, height: f32, sun: Vec3) -> f32 {
         let horizontal = Vec2::new(sun.x, sun.z);
         if horizontal.length_squared() < 1e-6 {
             return 1.0; // Sun directly overhead: nothing can occlude it.
@@ -53,11 +61,46 @@ impl Terrain {
             let sample = self.height(x + step_dir.x * distance, z + step_dir.y * distance);
             highest = highest.max((sample - height) / distance);
         }
-
         // Soften the transition over a band of slope, so the shadow edge is a
         // penumbra rather than a hard line.
-        let excess = highest - sun_slope;
-        1.0 - (excess / 0.14).clamp(0.0, 1.0)
+        1.0 - ((highest - sun_slope) / 0.14).clamp(0.0, 1.0)
+    }
+
+    /// The far half of [`Self::sun_visibility_at`]: a massif throws its
+    /// shadow kilometres across the valley below, far past anything the
+    /// near march sees. Varies only over hundreds of metres, so a caller
+    /// lighting many points close together can share one sample. Its
+    /// penumbra is narrower in slope because the same angular softness
+    /// spans far less slope at that range.
+    pub fn sun_visibility_far_at(&self, x: f32, z: f32, height: f32, sun: Vec3) -> f32 {
+        let horizontal = Vec2::new(sun.x, sun.z);
+        if horizontal.length_squared() < 1e-6 {
+            return 1.0;
+        }
+        let step_dir = horizontal.normalize();
+        let sun_slope = sun.y / horizontal.length();
+        let reach = self.long_shadow_reach(sun_slope);
+        if reach <= SHADOW_REACH {
+            return 1.0;
+        }
+        let mut highest = f32::NEG_INFINITY;
+        for step in 1..=LONG_SHADOW_STEPS {
+            let t = step as f32 / LONG_SHADOW_STEPS as f32;
+            let distance = SHADOW_REACH + (reach - SHADOW_REACH) * t * t;
+            let sample = self.height(x + step_dir.x * distance, z + step_dir.y * distance);
+            highest = highest.max((sample - height) / distance);
+        }
+        1.0 - ((highest - sun_slope) / 0.05).clamp(0.0, 1.0)
+    }
+
+    /// How far a ridge can be and still shade a point, for a sun climbing
+    /// `sun_slope` metres per metre: the world's tallest relief over that
+    /// slope, capped. A classic world's 30 m crests never reach past the
+    /// near march, so it costs them nothing.
+    fn long_shadow_reach(&self, sun_slope: f32) -> f32 {
+        let scale = self.scale();
+        let relief = scale.mountain_height + scale.basin_relief + 30.0 * scale.hill_size;
+        (relief / sun_slope.max(0.05)).min(LONG_SHADOW_MAX)
     }
 
     /// Rough estimate of how much sky a point can see, from 0 (deep in a gully)
@@ -70,6 +113,12 @@ impl Terrain {
     /// than one sitting on the ground - see [`Self::sun_visibility_at`] for
     /// why a static prop's own vertices want this instead.
     pub fn sky_openness_at(&self, x: f32, z: f32, height: f32) -> f32 {
+        self.sky_openness_near_at(x, z, height) * self.sky_openness_broad_at(x, z, height)
+    }
+
+    /// The near half of [`Self::sky_openness_at`]: creases and gullies
+    /// within [`OCCLUSION_REACH`].
+    pub fn sky_openness_near_at(&self, x: f32, z: f32, height: f32) -> f32 {
         const DIRECTIONS: usize = 4;
 
         let mut blocked = 0.0;
@@ -86,5 +135,33 @@ impl Terrain {
         }
 
         1.0 - blocked / DIRECTIONS as f32 * 0.85
+    }
+
+    /// The broad half of [`Self::sky_openness_at`]: a valley floor between
+    /// two massifs sees a slot of sky, however open its own few metres of
+    /// ground are. Spaced by the ridges' own wavelength so it finds the
+    /// valley walls; `1.0` in a world with no mountains worth the samples.
+    /// Varies only over hundreds of metres, like
+    /// [`Self::sun_visibility_far_at`].
+    pub fn sky_openness_broad_at(&self, x: f32, z: f32, height: f32) -> f32 {
+        const DIRECTIONS: usize = 4;
+        let scale = self.scale();
+        if scale.mountain_height < 60.0 {
+            return 1.0;
+        }
+        let reach = scale.mountain_width * 0.35;
+        let mut broad = 0.0;
+        for i in 0..DIRECTIONS {
+            let angle = i as f32 / DIRECTIONS as f32 * std::f32::consts::TAU + 1.2;
+            let (sin, cos) = angle.sin_cos();
+            let mut highest: f32 = 0.0;
+            for step in 1..=2 {
+                let distance = reach * step as f32 / 2.0;
+                let sample = self.height(x + sin * distance, z + cos * distance);
+                highest = highest.max((sample - height) / distance);
+            }
+            broad += (highest / 0.9).clamp(0.0, 1.0);
+        }
+        1.0 - broad / DIRECTIONS as f32 * 0.55
     }
 }

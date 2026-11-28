@@ -91,25 +91,23 @@ fn terrain_only_vertex_count(terrain: &Terrain, spec: ChunkSpec, id: ChunkId, su
 /// corridor-tessellation and material-code tests below both need,
 /// mirroring how [`a_chunk_id_with_scenery`] finds one with scenery.
 fn a_chunk_id_with_a_road(terrain: &Terrain, radius: i32) -> ChunkId {
+    // A road's own centreline, well inside the chunk - not merely an overlay
+    // stamp (settlement pads stamp the overlay too) nor a ribbon's bounding
+    // box, which a long winding road spreads over chunks it never touches.
+    // The race circuit (listed first) is meshed as a track of its own, not
+    // as a tessellated corridor, so only network roads count.
+    let skip = usize::from(terrain.race_circuit().is_some());
+    let network = &terrain.road_centrelines()[skip..];
     for r in 0..=radius {
         for dz in -r..=r {
             for dx in -r..=r {
-                let min_x = dx as f32 * CHUNK_SIZE;
-                let min_z = dz as f32 * CHUNK_SIZE;
-                let step = CHUNK_SIZE / 8.0;
-                for i in 0..8 {
-                    for j in 0..8 {
-                        let x = min_x + i as f32 * step;
-                        let z = min_z + j as f32 * step;
-                        if terrain
-                            .field()
-                            .overlay()
-                            .get(x, z)
-                            .is_some_and(|cell| cell.weight > 0.0)
-                        {
-                            return (dx, dz);
-                        }
-                    }
+                let min = Vec2::new(dx as f32, dz as f32) * CHUNK_SIZE;
+                let max = min + Vec2::splat(CHUNK_SIZE);
+                let crossed = network.iter().flatten().any(|p| {
+                    p.x > min.x + 8.0 && p.y > min.y + 8.0 && p.x < max.x - 8.0 && p.y < max.y - 8.0
+                });
+                if crossed {
+                    return (dx, dz);
                 }
             }
         }

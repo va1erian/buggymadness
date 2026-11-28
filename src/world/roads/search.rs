@@ -72,24 +72,24 @@ fn heuristic(from: Vec2, goal: Vec2) -> f32 {
 /// its total cost. `None` if `profile.max_grade` walls off every route
 /// between them.
 pub(super) fn astar(
-    terrain: &Terrain,
+    cells: &RouteCells,
     profile: &RoadProfile,
     start: (usize, usize),
     goal: (usize, usize),
 ) -> Option<(Vec<(usize, usize)>, f32)> {
-    astar_with(terrain, profile, start, goal, &|_| 0.0)
+    astar_with(cells, profile, start, goal, &|_, _| 0.0)
 }
 
 /// [`astar`] with an extra cost per metre stepped, read at each step's
-/// destination - how [`crate::world::circuit`] keeps a lap's later legs off
+/// destination (its cell index and world position) - how [`crate::world::circuit`] keeps a lap's later legs off
 /// the ground its earlier legs already took. `extra` must be non-negative
 /// so the heuristic stays admissible.
 pub(crate) fn astar_with(
-    terrain: &Terrain,
+    cells: &RouteCells,
     profile: &RoadProfile,
     start: (usize, usize),
     goal: (usize, usize),
-    extra: &dyn Fn(Vec2) -> f32,
+    extra: &dyn Fn(usize, Vec2) -> f32,
 ) -> Option<(Vec<(usize, usize)>, f32)> {
     let n = ROUTE_RESOLUTION;
     let start_i = cell_index(start.0, start.1);
@@ -137,10 +137,11 @@ pub(crate) fn astar_with(
                 continue;
             }
             let there = cell_world(nix, niz);
-            let Some(step) = edge_cost(terrain, profile, here, there) else {
+            let length = here.distance(there);
+            let Some(step) = edge_cost(cells, profile, index, neighbour_index, length) else {
                 continue;
             };
-            let step = step + extra(there) * here.distance(there);
+            let step = step + extra(neighbour_index, there) * length;
             let tentative = g + step;
             if tentative < g_score[neighbour_index] {
                 g_score[neighbour_index] = tentative;

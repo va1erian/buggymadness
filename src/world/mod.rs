@@ -28,6 +28,7 @@ mod grid;
 mod overlay;
 pub(crate) mod road_geometry;
 pub(crate) mod roads;
+mod scale;
 pub(crate) mod settlements;
 pub(crate) mod terrain_adapt;
 
@@ -38,6 +39,7 @@ pub use grid::Grid;
 // #32's road_geometry pass is OverlayCell's first real constructor - #36
 // (terrain adaptation) will be the second.
 pub use overlay::{Overlay, OverlayCell};
+pub use scale::WorldScale;
 
 /// Cells across one edge of the coarse height, flow and surface grids.
 ///
@@ -97,8 +99,14 @@ pub struct WorldField {
     /// Per-cell biome archetype weights once biome provinces (a later issue)
     /// write them.
     biome: Grid<[u8; 4]>,
+    /// Where mountain massifs stand, `0..=MASK_ONE`, over a much bigger
+    /// square than the other layers - see [`biomes`]' `massif` module.
+    massif: Grid<i16>,
     /// Sparse road and building-pad corrections. See [`Overlay`].
     overlay: Overlay,
+    /// How big this world's natural features are. Every pass reads it from
+    /// here, so a world can never be half one scale and half another.
+    scale: WorldScale,
 }
 
 impl WorldField {
@@ -109,14 +117,54 @@ impl WorldField {
     /// is unchanged from the pure analytic terrain until something populates
     /// it.
     pub fn empty(seed: u64) -> Self {
+        Self::with_scale(seed, WorldScale::default())
+    }
+
+    /// [`Self::empty`], for a world of the given feature scale.
+    pub fn with_scale(seed: u64, scale: WorldScale) -> Self {
         Self {
             seed,
             height_residual: Grid::filled(COARSE_RESOLUTION, COARSE_SPACING, 0i16),
             flow: Grid::filled(COARSE_RESOLUTION, COARSE_SPACING, 0u16),
             surface: Grid::filled(COARSE_RESOLUTION, COARSE_SPACING, 0u8),
             biome: Grid::filled(BIOME_RESOLUTION, BIOME_SPACING, [0u8; 4]),
+            massif: Grid::filled(biomes::MASSIF_RESOLUTION, biomes::MASSIF_SPACING, 0i16),
             overlay: Overlay::new(),
+            scale: scale.sanitised(),
         }
+    }
+
+    pub fn scale(&self) -> &WorldScale {
+        &self.scale
+    }
+
+    /// How strongly a mountain massif claims `(x, z)`, `0.0..=1.0`: a C1
+    /// sample of the mountain mask, faded out towards the mask's own edge.
+    pub fn massif_at(&self, x: f32, z: f32) -> f32 {
+        let Some(raw) = self.massif.sample_height_metres(x, z) else {
+            return 0.0;
+        };
+        // `sample_height_metres` reads centimetres; the mask stores
+        // `MASK_ONE` for full strength.
+        let mask = (raw * 100.0 / biomes::MASK_ONE).clamp(0.0, 1.0);
+        mask * edge_fade(self.massif.half_extent(), x, z)
+    }
+
+    /// [`Self::massif_at`] from the nearest mask cell alone, unfaded: a
+    /// single lookup, for a router weighing a cost per step rather than
+    /// ground the suspension feels.
+    pub fn massif_rough(&self, x: f32, z: f32) -> f32 {
+        self.massif
+            .sample_nearest(x, z)
+            .map_or(0.0, |raw| (raw as f32 / biomes::MASK_ONE).clamp(0.0, 1.0))
+    }
+
+    pub fn massif(&self) -> &Grid<i16> {
+        &self.massif
+    }
+
+    pub fn massif_mut(&mut self) -> &mut Grid<i16> {
+        &mut self.massif
     }
 
     pub fn seed(&self) -> u64 {
@@ -190,6 +238,7 @@ impl WorldField {
         self.flow.hash_into(&mut hasher);
         self.surface.hash_into(&mut hasher);
         self.biome.hash_into(&mut hasher);
+        self.massif.hash_into(&mut hasher);
         self.overlay.hash_into(&mut hasher);
         hasher.finish()
     }

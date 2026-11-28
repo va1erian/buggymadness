@@ -232,6 +232,22 @@ tuning! {
         water_heave_damping = 4_500.0, 0.0, 20_000.0, "heave damp";
     }
 
+    "World (next world)" {
+        /// How big the world's natural features are - see
+        /// `world::WorldScale`, whose `GRAND` preset these defaults match.
+        /// Baked in when a world is generated, so a change shows on the next
+        /// new seed, not the one being driven. `--world` and `--world-scale`
+        /// on the command line override every one of them.
+        world_biome_size = 2.5, 0.25, 8.0, "province size x";
+        world_mountain_height = 380.0, 0.0, 2_000.0, "mountain m";
+        world_mountain_width = 1_100.0, 100.0, 6_000.0, "ridge spacing m";
+        world_basin_relief = 95.0, 0.0, 400.0, "basin relief m";
+        world_basin_size = 3.0, 0.25, 10.0, "lake size x";
+        /// Height and wavelength together, so grades stay drivable.
+        world_hill_size = 1.4, 0.25, 4.0, "hill size x";
+        world_snow_line = 260.0, 0.0, 2_000.0, "snow line m";
+    }
+
     "LOD" {
         /// Near-ring (LOD0: full tessellation, shadows, scenery) tiles kept
         /// loaded in every direction, in `CHUNK_SIZE` (64 m) units - this is
@@ -281,7 +297,7 @@ tuning! {
         /// the near ring on mountains; too low and it can happen again,
         /// visible as low-res geometry flickering in and out of steep
         /// terrain right at the seam.
-        far_height_bias_steep = 20.0, 0.0, 60.0, "seam bias (steep)";
+        far_height_bias_steep = 26.0, 0.0, 60.0, "seam bias (steep)";
     }
 
     "Shadows" {
@@ -299,22 +315,40 @@ tuning! {
 
     "Fog" {
         /// Distance the haze starts creeping in, in metres.
-        fog_near = 250.0, 40.0, 400.0, "fog near m";
+        /// Pushed out with the world's scale: at 250 m the haze swallowed a
+        /// mountain range before the near ring had even ended.
+        fog_near = 700.0, 40.0, 3_000.0, "fog near m";
         /// Distance the world is fully hidden by, in metres. Kept inside the
         /// far ring's actual loaded radius by `config::clamp_fog_range`
         /// (`far_view_radius`, not the old fixed constant) so a tile
         /// streaming in at the edge of the world is already invisible rather
         /// than popping into view mid-frame. The slider's range covers the
         /// far ring's doubled default reach (`far_view_radius` = 12 tiles,
-        /// ~5.6 km); the default itself is nudged up from the original
-        /// LOD0-only-tuned 300 m so the extra distance is visible without
-        /// having to find this slider first, while staying well short of the
-        /// max so there is still headroom to push it out further.
-        fog_far = 400.0, 120.0, 6_000.0, "fog far m";
+        /// ~5.6 km); the default sits just inside it, so mountain ranges
+        /// kilometres away (see `world::WorldScale`) still stand on the
+        /// horizon instead of drowning in haze.
+        fog_far = 5_200.0, 120.0, 6_000.0, "fog far m";
     }
 }
 
 impl Tuning {
+    /// The world scale the next generated world should use: the panel's
+    /// "World" group, unless the command line set one.
+    pub fn world_scale(&self) -> crate::world::WorldScale {
+        crate::world::WorldScale::active_or(
+            crate::world::WorldScale {
+                biome_size: self.world_biome_size,
+                mountain_height: self.world_mountain_height,
+                mountain_width: self.world_mountain_width,
+                basin_relief: self.world_basin_relief,
+                basin_size: self.world_basin_size,
+                hill_size: self.world_hill_size,
+                snow_line: self.world_snow_line,
+            }
+            .sanitised(),
+        )
+    }
+
     /// Loads a saved set, falling back to the defaults for anything missing so
     /// a file written by an older build still works.
     pub fn load() -> Self {

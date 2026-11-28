@@ -141,11 +141,20 @@ pub(crate) const TRACK: RoadProfile = RoadProfile {
     max_curvature: max_curvature_for_design_speed(TRACK_DESIGN_SPEED, TRACK_HALF_WIDTH),
 };
 
-/// Cost of one routing-grid step from `a` to `b` under `profile`, or `None`
-/// if `profile.max_grade` rules the step out entirely.
-pub(super) fn edge_cost(terrain: &Terrain, profile: &RoadProfile, a: Vec2, b: Vec2) -> Option<f32> {
-    let length = a.distance(b);
-    let rise = (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs();
+/// Extra cost per metre of road at the heart of a mountain massif.
+const MOUNTAIN_WEIGHT: f32 = 3.0;
+
+/// Cost of one routing-grid step from cell `a` to its neighbour `b`,
+/// `length` metres apart, under `profile` - or `None` if
+/// `profile.max_grade` rules the step out entirely.
+pub(super) fn edge_cost(
+    cells: &RouteCells,
+    profile: &RoadProfile,
+    a: usize,
+    b: usize,
+    length: f32,
+) -> Option<f32> {
+    let rise = (cells.height(b) - cells.height(a)).abs();
     let grade = rise / length;
     if grade > profile.max_grade {
         return None;
@@ -155,19 +164,18 @@ pub(super) fn edge_cost(terrain: &Terrain, profile: &RoadProfile, a: Vec2, b: Ve
     cost += length * profile.slope_weight * grade * grade;
     cost += rise * profile.cutfill_weight;
 
-    if terrain.is_underwater(a.x, a.y) || terrain.is_underwater(b.x, b.y) {
+    if cells.wet(a) || cells.wet(b) {
         cost += profile.water_penalty;
     }
 
-    let mid = (a + b) * 0.5;
-    if let Some(wetland) =
-        terrain
-            .field()
-            .biome()
-            .sample_archetype_weight(biomes::WETLAND as u8, mid.x, mid.y)
-    {
-        cost += wetland * profile.biome_weight * length;
-    }
+    let wetland = (cells.wetland(a) + cells.wetland(b)) * 0.5;
+    cost += wetland * profile.biome_weight * length;
+    // Mountain country: the grade limit alone lets a road switchback up a
+    // massif, and the bends it needs there are tighter than any profile's
+    // curvature bound - so roads go round, through the valleys, as real
+    // ones do wherever they can.
+    let massif = (cells.massif(a) + cells.massif(b)) * 0.5;
+    cost += massif * MOUNTAIN_WEIGHT * length;
 
     Some(cost)
 }

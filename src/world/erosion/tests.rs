@@ -60,7 +60,7 @@ fn valleys_drain_more_than_ridges() {
     let spacing = 4.0;
     let half = (resolution - 1) as f32 * spacing / 2.0;
     let seed = 4242;
-    let params = AnalyticParams::derive(seed);
+    let params = AnalyticParams::derive(seed, &crate::world::WorldScale::default());
 
     let base = build_base_heights(&params, seed, resolution, spacing, half);
     let mut height = base.clone();
