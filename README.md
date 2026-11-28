@@ -61,7 +61,7 @@ analog triggers for throttle and brake, left bumper for handbrake, right
 bumper for boost, and `Start` to pause.
 
 On the title screen, type digits to set a seed, `Tab` for a random one, `M` to
-switch between the flag rally and the road race, `Enter` to drive. Fastest times
+switch between the road race (the default) and the flag rally, `Enter` to drive. Fastest times
 are stored per seed and mode in `records.txt` next to the executable.
 
 ### Road race

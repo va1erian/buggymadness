@@ -210,7 +210,7 @@ impl Game {
 
         Self {
             screen: Screen::Title,
-            mode: Mode::default(),
+            mode: Mode::Road,
             seed,
             terrain,
             course,

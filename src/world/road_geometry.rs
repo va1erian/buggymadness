@@ -421,65 +421,52 @@ fn relax_curvature(points: &mut [Vec2], max_curvature: f32) {
 ///    pairwise compliance, and only needs a modest sweep count now that it
 ///    starts from stage 1's much saner baseline instead of the raw data.
 fn relax_grade(heights: &mut [f32], positions: &[Vec2], max_grade: f32) {
+    // The same exact envelope construction as `relax_grade_closed`, along an
+    // open polyline: one sweep each way gives the lower envelope (hills cut)
+    // and the upper (valleys filled), both `max_grade`-Lipschitz, and their
+    // average is the profile. The two ends are pinned - they are junctions
+    // another edge meets at the same height - which only bends the rule where
+    // the ends themselves are too far apart in height for any profile to
+    // obey it.
     let n = heights.len();
     if n < 3 || positions.len() != n {
         return;
     }
-    let gap = |i: usize, j: usize| positions[i].distance(positions[j]);
-
-    // Cumulative arc length from the start, so "distance from the first
-    // endpoint to station i" is a real sum of the actual (uneven) gaps
-    // rather than `i * step`.
-    let mut from_start = vec![0.0f32; n];
-    for i in 1..n {
-        from_start[i] = from_start[i - 1] + gap(i - 1, i);
-    }
-    let total = from_start[n - 1];
+    let step = |i: usize, j: usize| max_grade * positions[i].distance(positions[j]);
     let (first, last) = (heights[0], heights[n - 1]);
-
-    for i in 1..n - 1 {
-        let from_first = from_start[i];
-        let from_last = total - from_start[i];
-        let upper = (first + max_grade * from_first).min(last + max_grade * from_last);
-        let lower = (first - max_grade * from_first).max(last - max_grade * from_last);
-        heights[i] = heights[i].clamp(lower, upper);
+    let mut lo = heights.to_vec();
+    let mut hi = heights.to_vec();
+    for i in 1..n {
+        lo[i] = lo[i].min(lo[i - 1] + step(i - 1, i));
+        hi[i] = hi[i].max(hi[i - 1] - step(i - 1, i));
     }
-
-    const SWEEPS: usize = 150;
-    for sweep in 0..SWEEPS {
-        let mut changed = false;
-        // Alternating sweep direction (a "red-black"-style relaxation)
-        // rather than always ascending: a single fixed direction is
-        // Gauss-Seidel over a chain, and a chain has a slow direction - a
-        // point can end up permanently "shadowed" by a neighbour that
-        // only ever gets updated after it in every sweep, settling into a
-        // stable-but-still-infeasible average instead of ever catching up
-        // to full compliance. Alternating which end each sweep starts from
-        // gives both directions a turn moving first.
-        let indices: Box<dyn Iterator<Item = usize>> = if sweep % 2 == 0 {
-            Box::new(1..n - 1)
+    for i in (0..n - 1).rev() {
+        lo[i] = lo[i].min(lo[i + 1] + step(i + 1, i));
+        hi[i] = hi[i].max(hi[i + 1] - step(i + 1, i));
+    }
+    // Then into the band the pinned ends allow: within `max_grade` of each
+    // end by distance along the road. The band's edges obey the grade
+    // themselves, so clamping into it keeps the profile obeying it too.
+    let mut from_first = vec![0.0f32; n];
+    for i in 1..n {
+        from_first[i] = from_first[i - 1] + positions[i].distance(positions[i - 1]);
+    }
+    let total = from_first[n - 1];
+    for i in 0..n {
+        let (d0, d1) = (from_first[i], total - from_first[i]);
+        let upper = (first + max_grade * d0).min(last + max_grade * d1);
+        let lower = (first - max_grade * d0).max(last - max_grade * d1);
+        let h = (lo[i] + hi[i]) * 0.5;
+        heights[i] = if lower <= upper {
+            h.clamp(lower, upper)
         } else {
-            Box::new((1..n - 1).rev())
+            // The ends are too far apart in height for any profile to obey
+            // the grade: split the difference.
+            (lower + upper) * 0.5
         };
-        for i in indices {
-            let (prev, next) = (heights[i - 1], heights[i + 1]);
-            let (rise_prev, rise_next) = (max_grade * gap(i - 1, i), max_grade * gap(i, i + 1));
-            let lower = (prev - rise_prev).max(next - rise_next);
-            let upper = (prev + rise_prev).min(next + rise_next);
-            let clamped = if lower <= upper {
-                heights[i].clamp(lower, upper)
-            } else {
-                (prev + next) * 0.5
-            };
-            if (clamped - heights[i]).abs() > 1e-4 {
-                heights[i] = clamped;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
     }
+    heights[0] = first;
+    heights[n - 1] = last;
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -534,14 +521,41 @@ fn relaxed_centreline(terrain: &Terrain, edge: &RoadEdge, profile: &RoadProfile)
     drop_near_duplicate_stations(&mut xz);
     drop_cusps(&mut xz);
 
-    let mut heights: Vec<f32> = xz.iter().map(|p| terrain.height(p.x, p.y)).collect();
-    relax_grade(&mut heights, &xz, profile.max_grade);
+    let raw: Vec<f32> = xz.iter().map(|p| terrain.height(p.x, p.y)).collect();
+    // Blur the ground's height along the road before limiting the grade, as
+    // the race circuit does, so the road rides the country's swells but not
+    // its bumps. The ends stay at the ground's own height - another edge
+    // meets each there - easing into the blur over the first stretch.
+    let blurred = smooth_along(&raw, NETWORK_HEIGHT_BLUR, 3);
+    let mut along = vec![0.0f32; xz.len()];
+    for i in 1..xz.len() {
+        along[i] = along[i - 1] + xz[i].distance(xz[i - 1]);
+    }
+    let total = *along.last().unwrap_or(&0.0);
+    let mut heights: Vec<f32> = (0..xz.len())
+        .map(|i| {
+            let from_end = along[i].min(total - along[i]);
+            let w = smoothstep((from_end / END_EASE).clamp(0.0, 1.0));
+            raw[i] + (blurred[i] - raw[i]) * w
+        })
+        .collect();
+    relax_grade(&mut heights, &xz, profile.max_grade.min(NETWORK_MAX_GRADE));
 
     xz.into_iter()
         .zip(heights)
         .map(|(pos, height)| Station { pos, height })
         .collect()
 }
+
+/// Radius, in stations, of the blur taken along a network road's height
+/// before its grade is limited.
+const NETWORK_HEIGHT_BLUR: usize = 6;
+/// Distance over which a network road's profile eases from the ground's own
+/// height at a junction into the blurred one, in metres.
+const END_EASE: f32 = 40.0;
+/// Steepest a built network road may climb, rise over run - gentler than
+/// the routing limit, since cut and fill can take up the difference.
+const NETWORK_MAX_GRADE: f32 = 0.2;
 
 /// Shortest gap [`drop_near_duplicate_stations`] leaves between two
 /// consecutive stations, in metres.
@@ -1567,29 +1581,12 @@ mod tests {
         );
     }
 
-    /// #32's grade acceptance criterion, checked as a statistical property
-    /// across real seeds rather than a per-segment guarantee - the same
-    /// shape as [`most_curvature_segments_comply_with_the_bound`] and for
-    /// a related reason: a route whose two fixed endpoints require an
-    /// *average* descent rate right at the bound over an appreciable
-    /// stretch can leave a real (if modest) fraction of its discretised
-    /// segments fractionally over it, even though `relax_grade` reliably
-    /// gets close (see `grade_relaxation_converges_on_an_extreme_step` for
-    /// its worst-case synthetic test) and
-    /// [`drop_near_duplicate_stations`] already removes the specific
-    /// pathology (near-duplicate stations left by curvature relaxation)
-    /// that produced the worst outliers found while landing these
-    /// thresholds - a seed with a violation rate over ~8% and a single
-    /// segment as far as 5.4x the bound, before that fix. Re-measured
-    /// after widening both profiles and rewriting the corridor stamp to
-    /// rasterise onto the overlay's own grid (see [`stamp_segment`]'s doc
-    /// comment) - neither change touches grade relaxation itself, and
-    /// measured behaviour held: 6.2% violation rate, worst 1.54x, on the
-    /// same seed spread this test runs. 10%/2x leaves real headroom over
-    /// that without being the loose 15%/3x margin a driveable road
-    /// shouldn't actually need. A handful of seeds, not the issue's full
-    /// 50 - see `crate::world::roads::tests` for the same tradeoff and its
-    /// reasoning.
+    /// #32's grade acceptance criterion across real seeds: no stretch of a
+    /// built road climbs steeper than its profile allows. It used to be a
+    /// statistical property - the old neighbour-clamping relaxation never
+    /// quite converged, and left about 6% of segments over the bound (worst
+    /// 1.5x) - but [`relax_grade`] is now an exact envelope construction, so
+    /// only rounding remains.
     #[test]
     fn most_grade_segments_comply_with_the_bound() {
         let mut total = 0usize;
@@ -1622,14 +1619,13 @@ mod tests {
         );
         let violation_rate = violations as f64 / total as f64;
         assert!(
-            violation_rate < 0.10,
-            "{violations}/{total} ({:.1}%) segments exceeded max_grade - expected well under 10%",
+            violation_rate < 0.005,
+            "{violations}/{total} ({:.1}%) segments exceeded max_grade",
             violation_rate * 100.0
         );
         assert!(
-            worst < 2.0,
-            "worst grade violation was {worst:.2}x max_grade - expected under 2x \
-             (a runaway case, not ordinary discretisation noise)"
+            worst < 1.05,
+            "worst grade violation was {worst:.2}x max_grade"
         );
     }
 

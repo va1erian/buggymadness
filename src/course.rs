@@ -22,7 +22,7 @@ pub enum Mode {
     /// Flags on a ring over open country.
     #[default]
     Flags,
-    /// Checkpoints along the road network.
+    /// A race against CPU drivers through checkpoint gates round the circuit.
     Road,
 }
 
@@ -44,7 +44,7 @@ impl Mode {
     pub fn tagline(self) -> &'static str {
         match self {
             Mode::Flags => "collect every flag, in order, as fast as you can",
-            Mode::Road => "hit every checkpoint, in order, along the road network",
+            Mode::Road => "race the field round the circuit, through every gate",
         }
     }
 

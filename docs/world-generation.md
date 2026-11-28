@@ -89,10 +89,15 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   model's real grip limit at an assumed cruising speed (not picked by eye,
   and since capped a second way - a *geometric* ceiling of roughly
   `1 / (half_width * 4)`, so a too-tight turn can't fold a wide corridor's
-  own embankment stamp over itself), and grade relaxation holding the
-  longitudinal profile to the same max_grade the A* search already
-  enforced - now using each segment's real spacing, since curvature
-  relaxation leaves stations unevenly spaced. A station that doubles the
+  own embankment stamp over itself), and a longitudinal profile that is the
+  ground's height blurred along the road (eased back to the ground's own
+  height at each end, where another edge meets it) and then held to a 20%
+  grade - gentler than the 30% the A* search allows, with cut and fill
+  taking up the difference. The grade limit is exact: the average of the
+  lower envelope `min_j(h_j + g d)` and the upper `max_j(h_j - g d)`, both
+  `g`-Lipschitz, clamped into the band the pinned ends allow (an earlier
+  neighbour-clamping relaxation never quite converged and left about 6% of
+  segments over the bound). A station that doubles the
   path back on itself (the edge's fixed end point can land behind the last
   station the spacing filter kept) is dropped first.
 
