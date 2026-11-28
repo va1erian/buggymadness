@@ -2661,6 +2661,10 @@ async fn race_tour(seed: u64) {
         for frame in 0..40 {
             let dt = get_frame_time().min(MAX_FRAME_TIME);
             game.update(dt);
+            // Re-aim after the update: noclip mouse-look can take a large
+            // first-frame delta and tip the camera at the sky.
+            game.free_cam.position = waypoint.eye;
+            game.free_cam.look_towards(waypoint.look_at);
             game.draw();
             if frame == 39 {
                 save_screenshot(&waypoint.label, waypoint.eye, game.free_cam.forward());
