@@ -6,7 +6,7 @@ use super::*;
 use crate::ai::{autopilot, autopilot_towards, collide_cars, cool_down};
 use crate::config::{MAX_PHYSICS_STEPS, PHYSICS_DT};
 use crate::course::Progress;
-use crate::input::{Action, MenuAction};
+use crate::input::{race_layout, with_touch, Action, MenuAction};
 use crate::noise::Rng;
 use crate::perf;
 use crate::vehicle::{Controls, Vehicle};
@@ -22,6 +22,12 @@ impl Game {
             self.fps += (1.0 / dt - self.fps) * (1.0 - (-3.0 * dt).exp());
         }
         self.input.begin_frame();
+        let buttons = self.touch_buttons();
+        self.input.touch_buttons(&buttons);
+        if self.screen != Screen::Racing {
+            // A thumb left on the stick at the finish must not steer the next race.
+            self.input.release_stick();
+        }
         self.handle_pad_events();
         if self.screen != Screen::Title {
             // macroquad queues typed characters until they are read, so
@@ -123,7 +129,10 @@ impl Game {
         }
         // Escape always pauses, whatever the bindings say, so no rebind can
         // leave the player unable to reach the menu.
-        if is_key_pressed(KeyCode::Escape) || self.input.pressed(&self.bindings, Action::Pause) {
+        if is_key_pressed(KeyCode::Escape)
+            || is_key_pressed(KeyCode::Back)
+            || self.input.pressed(&self.bindings, Action::Pause)
+        {
             self.set_paused(true);
             return;
         }
@@ -193,11 +202,19 @@ impl Game {
         // The countdown holds the controls until the clock starts, so every run
         // on a seed begins from the same standing start.
         let racing = self.countdown <= 0.0;
+        // Read through the countdown too, so a thumb put on the stick
+        // before the lights go green has it from the start.
+        let touch = if self.demo || self.noclip {
+            None
+        } else {
+            self.input
+                .touch_controls(&race_layout(screen_width(), screen_height()))
+        };
         let controls = match (racing, self.demo, self.noclip) {
             (_, _, true) => Controls::default(),
             (false, _, false) => Controls::default(),
             (true, true, false) => autopilot(&self.vehicle, &self.course, &self.terrain),
-            (true, false, false) => self.input.controls(&self.bindings),
+            (true, false, false) => with_touch(self.input.controls(&self.bindings), touch),
         };
         if !racing {
             self.countdown -= dt;

@@ -82,6 +82,17 @@ on it; a crash (or `R`) puts you back on the track facing the right way. See
 [World generation](docs/world-generation.md)'s "Race circuit" for how the
 circuit is laid out.
 
+## Android
+
+The same game builds as an Android app (arm64 phones, and the x86_64
+emulator) - see [`android/README.md`](android/README.md). On a touchscreen
+the title screen has a keypad for the seed and buttons for mode, random seed,
+options and the track preview; in the race a stick under the left thumb
+steers, gas, brake, boost and drift sit under the right, and camera, pause
+and reset run along the top. Every menu has buttons standing in for its keys.
+A Bluetooth or USB gamepad works there too, with the same bindings as on
+desktop, and hides the touch controls while it is in use.
+
 ## How it works
 
 There are no stored heightmaps and no image assets anywhere in the project -

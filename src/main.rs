@@ -39,6 +39,7 @@ mod render;
 mod ribbon;
 mod route;
 mod shaders;
+mod storage;
 mod terrain;
 mod texgen;
 mod tools;
@@ -91,6 +92,12 @@ fn window_conf() -> Conf {
         window_width: width,
         window_height: height,
         window_resizable: true,
+        // A phone has no window to size; take the whole screen.
+        fullscreen: cfg!(target_os = "android"),
+        // miniquad hands this to EGL as `EGL_SAMPLES`, and no Android config
+        // has exactly one sample - they offer 0 or 4 - so the default of 1
+        // finds no config at all there.
+        sample_count: if cfg!(target_os = "android") { 0 } else { 1 },
         // `VSYNC=0` lets frames run as fast as they can, so a benchmark
         // measures the work rather than the display's refresh.
         platform: miniquad::conf::Platform {
@@ -99,6 +106,14 @@ fn window_conf() -> Conf {
         },
         ..Default::default()
     }
+}
+
+/// The Android entry point: miniquad's activity calls this once the native
+/// library has loaded (see `android/`).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn quad_main() {
+    main();
 }
 
 #[macroquad::main(window_conf)]

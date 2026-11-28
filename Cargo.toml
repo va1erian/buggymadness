@@ -6,6 +6,10 @@ description = "A 3D buggy racing game over procedurally generated hills."
 
 [dependencies]
 macroquad = "0.4.16"
+
+# gilrs has no Android backend; there the game reads pads through its own JNI
+# bridge instead (see `src/input/android.rs` and `android/`).
+[target.'cfg(not(target_os = "android"))'.dependencies]
 gilrs = "0.11"
 
 [profile.release]

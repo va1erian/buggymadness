@@ -1,7 +1,7 @@
 //! The title screen: picking a mode and a seed, by keyboard or gamepad.
 
 use super::*;
-use crate::input::{HoldRepeat, MenuAction};
+use crate::input::{HoldRepeat, MenuAction, Tap};
 
 /// Seeds are at most this many digits - far more variety than anyone will
 /// ever need, and still readable on screen.
@@ -28,7 +28,13 @@ impl Game {
                 self.seed_input.push(character);
             }
         }
-        if is_key_pressed(KeyCode::Backspace) {
+        let tapped: Vec<char> = self.input.tapped_digits().collect();
+        for digit in tapped {
+            if self.seed_input.len() < SEED_DIGITS {
+                self.seed_input.push(digit);
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) || self.input.tapped(Tap::Erase) {
             self.seed_input.pop();
         }
         // Up and Down wind the seed, so a pad can pick one without typing.

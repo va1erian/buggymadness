@@ -137,3 +137,37 @@ fn pad_help_names_the_pad_bindings() {
     cleared.clear_pad(Action::Boost, 0);
     assert_eq!(cleared.describe_pads(Action::Boost), "(unbound)");
 }
+
+#[test]
+fn android_pad_keys_map_by_position_and_fit_the_bitmask() {
+    use super::pad::android_input;
+    assert_eq!(android_input(96), Some(PadInput::South));
+    assert_eq!(android_input(97), Some(PadInput::East));
+    assert_eq!(android_input(108), Some(PadInput::Start));
+    assert_eq!(android_input(21), Some(PadInput::DPadLeft));
+    // KEYCODE_BACK stays with the system's own handling.
+    assert_eq!(android_input(4), None);
+    // The bridge keeps held inputs as one bit each in a u32.
+    assert!(PadInput::ALL.len() <= 32);
+}
+
+#[test]
+fn touch_controls_add_to_the_bound_ones() {
+    let bound = Controls {
+        throttle: 1.0,
+        steer: -0.5,
+        ..Default::default()
+    };
+    let touch = Controls {
+        throttle: 1.0,
+        steer: 0.25,
+        boost: true,
+        ..Default::default()
+    };
+    let both = with_touch(bound, Some(touch));
+    assert_eq!(both.throttle, 1.0);
+    assert_eq!(both.steer, -0.25);
+    assert!(both.boost && !both.handbrake);
+    assert_eq!(both.air_pitch, 1.0);
+    assert_eq!(with_touch(bound, None).steer, -0.5);
+}

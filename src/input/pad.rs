@@ -1,5 +1,6 @@
 //! Gamepad inputs: every button, trigger and stick direction as one bindable value.
 
+#[cfg(not(target_os = "android"))]
 use gilrs::{Axis, Button, Gamepad};
 
 /// One thing on a gamepad that can be bound to an action. Sticks are split
@@ -135,6 +136,7 @@ impl PadInput {
     }
 
     /// How far this input is pressed on `gamepad`, 0 to 1.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn value(self, gamepad: &Gamepad<'_>) -> f32 {
         let button = |button: Button| {
             gamepad
@@ -142,12 +144,7 @@ impl PadInput {
                 .map(|data| data.value())
                 .unwrap_or_else(|| f32::from(u8::from(gamepad.is_pressed(button))))
         };
-        // One direction of a stick axis, past the deadzone and rescaled so the
-        // edge of the deadzone reads 0 rather than jumping straight to 0.15.
-        let stick = |axis: Axis, sign: f32| {
-            let along = gamepad.value(axis) * sign;
-            ((along - DEADZONE) / (1.0 - DEADZONE)).clamp(0.0, 1.0)
-        };
+        let stick = |axis: Axis, sign: f32| stick_value(gamepad.value(axis) * sign);
         match self {
             PadInput::South => button(Button::South),
             PadInput::East => button(Button::East),
@@ -176,4 +173,37 @@ impl PadInput {
             PadInput::RightStickRight => stick(Axis::RightStickX, 1.0),
         }
     }
+}
+
+/// One direction of a stick axis, `along` that direction: past the deadzone
+/// and rescaled so the edge of the deadzone reads 0 rather than jumping
+/// straight to 0.15.
+pub(super) fn stick_value(along: f32) -> f32 {
+    ((along - DEADZONE) / (1.0 - DEADZONE)).clamp(0.0, 1.0)
+}
+
+/// The pad input an Android `KeyEvent.KEYCODE_*` reports, if any - Android
+/// delivers a pad's buttons through the same key events as a keyboard.
+#[cfg(any(target_os = "android", test))]
+pub(super) fn android_input(keycode: i32) -> Option<PadInput> {
+    Some(match keycode {
+        19 => PadInput::DPadUp,
+        20 => PadInput::DPadDown,
+        21 => PadInput::DPadLeft,
+        22 => PadInput::DPadRight,
+        // DPAD_CENTER: the "OK" on TV remotes and some pads.
+        23 | 96 => PadInput::South,
+        97 => PadInput::East,
+        99 => PadInput::West,
+        100 => PadInput::North,
+        102 => PadInput::LeftBumper,
+        103 => PadInput::RightBumper,
+        104 => PadInput::LeftTrigger,
+        105 => PadInput::RightTrigger,
+        106 => PadInput::LeftStickPress,
+        107 => PadInput::RightStickPress,
+        108 => PadInput::Start,
+        109 => PadInput::Select,
+        _ => return None,
+    })
 }

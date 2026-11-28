@@ -34,7 +34,15 @@ async fn load_display_font() -> Option<Font> {
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/System/Library/Fonts/Supplemental/Helvetica Neue Bold.ttf",
     ];
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    // Roboto, in its older static and newer variable builds.
+    #[cfg(target_os = "android")]
+    const CANDIDATES: &[&str] = &[
+        "/system/fonts/Roboto-Black.ttf",
+        "/system/fonts/Roboto-Bold.ttf",
+        "/system/fonts/RobotoStatic-Regular.ttf",
+        "/system/fonts/Roboto-Regular.ttf",
+    ];
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
     const CANDIDATES: &[&str] = &[
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -60,7 +68,13 @@ async fn load_body_font() -> Option<Font> {
         "/Library/Fonts/Arial.ttf",
         "/System/Library/Fonts/Supplemental/Verdana.ttf",
     ];
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    const CANDIDATES: &[&str] = &[
+        "/system/fonts/RobotoStatic-Regular.ttf",
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/DroidSans.ttf",
+    ];
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
     const CANDIDATES: &[&str] = &[
         "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -73,7 +87,12 @@ async fn load_body_font() -> Option<Font> {
 
 async fn first_loadable(candidates: &[&str]) -> Option<Font> {
     for path in candidates {
-        if let Ok(font) = load_ttf_font(path).await {
+        // Read straight off the filesystem: macroquad's own loader looks in
+        // the APK's assets on Android, not at system paths.
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        if let Ok(font) = load_ttf_font_from_bytes(&bytes) {
             return Some(font);
         }
     }
