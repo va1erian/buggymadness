@@ -52,7 +52,10 @@ that matters:
   coordinate (its sun visibility moves to the normal's `w`, which also flags
   it) and the road's curvature in the colour. From those the shader paints
   asphalt with a rubbered line, white edge lines, red and white kerbs on
-  tight bends, the chequered start line and the grid boxes behind it. The
+  tight bends, the chequered start line and the grid boxes behind it. On the
+  circuit's dirt sectors the vertex alpha carries how much dirt shows there
+  (`0..1`, blended over 24 m at each end), and the paint gives way to packed
+  earth with two worn ruts and gravel berms at the edges. The
   checkpoint gates, start gantry and lights, grandstand, marker posts, tyre
   walls and billboards are ordinary lit geometry
   ([`src/trackside.rs`](../src/trackside.rs), [`src/render/`](../src/render/)).

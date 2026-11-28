@@ -98,7 +98,7 @@ const CUT_FILL_THRESHOLD: f32 = 0.4;
 
 /// Surface class for a pad running level with the original ground under
 /// it. Pad classes start at `20`, past both the biome layer's `1..=6` and
-/// the road corridor's `10..=13` - see [`crate::terrain::Terrain::surface_class`]'s
+/// the road corridor's `10..=17` - see [`crate::terrain::Terrain::surface_class`]'s
 /// own doc comment for why every layer that writes a surface class keeps
 /// its own disjoint range.
 pub(crate) const PAD_FLAT: u8 = 20;

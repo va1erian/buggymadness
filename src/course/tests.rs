@@ -1,13 +1,13 @@
 //! Tests for course layout and progress.
 
 use super::*;
-use crate::world::road_geometry::{ROAD_BRIDGE, ROAD_FLAT};
+use crate::world::road_geometry::{self, Pavement};
 
 /// A seed whose roads close into a lap, so the road course is the lap kind.
 const SEED: u64 = 1;
 
 fn is_road(terrain: &Terrain, pos: Vec3) -> bool {
-    (ROAD_FLAT..=ROAD_BRIDGE).contains(&terrain.surface_class(pos.x, pos.z))
+    road_geometry::pavement(terrain.surface_class(pos.x, pos.z)).is_some()
 }
 
 #[test]
@@ -16,9 +16,10 @@ fn a_road_race_is_laid_out_entirely_on_the_road() {
     let course = Course::generate_for(Mode::Road, SEED, &terrain);
     assert_eq!(course.mode, Mode::Road, "this seed should have a route");
 
-    assert!(
-        is_road(&terrain, course.start),
-        "start line is off the road"
+    assert_eq!(
+        road_geometry::pavement(terrain.surface_class(course.start.x, course.start.z)),
+        Some(Pavement::Tarmac),
+        "start line is not on tarmac"
     );
     for (index, flag) in course.flags.iter().enumerate() {
         assert!(
@@ -30,6 +31,11 @@ fn a_road_race_is_laid_out_entirely_on_the_road() {
     for index in 0..12 {
         let (pos, _) = course.grid_slot(&terrain, index);
         assert!(is_road(&terrain, pos), "grid slot {index} is off the road");
+        assert_eq!(
+            road_geometry::pavement(terrain.surface_class(pos.x, pos.z)),
+            Some(Pavement::Tarmac),
+            "grid slot {index} is on a dirt sector"
+        );
     }
 }
 

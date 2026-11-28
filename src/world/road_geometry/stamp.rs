@@ -29,7 +29,8 @@ pub(crate) struct StampedNetwork {
 }
 
 /// Stamps one edge's road surface into `overlay`, and returns the stations
-/// and cross-sections it was built from.
+/// and cross-sections it was built from. Network roads are dirt throughout:
+/// tarmac is kept for the race circuit (see [`stamp_circuit`]).
 ///
 /// Every overlay cell in the corridor is claimed by the strip between two
 /// consecutive [`cross_sections`] it falls in (see [`strip_coordinates`]) and
@@ -64,7 +65,9 @@ pub(super) fn stamp_edge(
     let sections = cross_sections(&stations);
     EdgeSurface {
         stations: station_positions,
-        sections: stamp_sections(terrain, sections, profile, overlay, false),
+        sections: stamp_sections(terrain, sections, profile, overlay, false, &|_| {
+            Pavement::Dirt
+        }),
     }
 }
 
@@ -72,12 +75,15 @@ pub(super) fn stamp_edge(
 /// their embankment extents filled in. `closed` means the last section
 /// repeats the first (a loop): the embankment margin is then smoothed round
 /// the join and no rounded apron is added past the ends, since there are none.
+/// `pavement` says what the carriageway is made of at each arc length along
+/// the sections, measured from the first.
 pub(super) fn stamp_sections(
     terrain: &Terrain,
     mut sections: Vec<CrossSection>,
     profile: &RoadProfile,
     overlay: &mut Overlay,
     closed: bool,
+    pavement: &dyn Fn(f32) -> Pavement,
 ) -> Vec<CrossSection> {
     if sections.len() < 2 {
         return sections;
@@ -92,11 +98,15 @@ pub(super) fn stamp_sections(
     // difference).
     let mut surfaces: Vec<u8> = Vec::with_capacity(sections.len());
     let mut margins: Vec<f32> = Vec::with_capacity(sections.len());
-    for section in &sections {
+    let mut along = 0.0;
+    for (i, section) in sections.iter().enumerate() {
+        if i > 0 {
+            along += section.pos.distance(sections[i - 1].pos);
+        }
         let original = terrain.height(section.pos.x, section.pos.y);
         let cutfill = section.height - original;
         margins.push(embankment_margin_for(cutfill));
-        surfaces.push(if terrain.is_underwater(section.pos.x, section.pos.y) {
+        let earthwork = if terrain.is_underwater(section.pos.x, section.pos.y) {
             ROAD_BRIDGE
         } else if cutfill > CUT_FILL_THRESHOLD {
             ROAD_FILL
@@ -104,7 +114,8 @@ pub(super) fn stamp_sections(
             ROAD_CUT
         } else {
             ROAD_FLAT
-        });
+        };
+        surfaces.push(road_class(earthwork, pavement(along)));
     }
     // The cut or fill depth is measured against noisy natural ground, so the
     // margin it implies jumps from one 2 m cross-section to the next. Left

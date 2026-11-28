@@ -21,7 +21,12 @@ impl Vehicle {
 
         for i in 0..self.wheels.len() {
             let mount = self.pos + self.rot * self.wheels[i].spec.mount;
-            let hit = raycast_terrain(terrain, mount, strut_dir, max_reach);
+            // A dirt road's bumps, felt but not drawn: see `bump_height`.
+            // Sized by the surface the wheel last touched, so bumps and grip
+            // always agree on what is underfoot.
+            let bumps = ease_bumpiness(self.wheels[i].bumpiness, self.wheels[i].surface, dt);
+            self.wheels[i].bumpiness = bumps;
+            let hit = raycast_terrain(terrain, mount, strut_dir, max_reach, bumps);
             let previous_length = self.wheels[i].suspension_length;
 
             let Some((distance, normal)) = hit else {
@@ -272,11 +277,15 @@ impl Vehicle {
 /// The heightfield has no closed-form ray intersection, so this walks in fixed
 /// steps until it crosses below the surface, then bisects to refine. The step is
 /// small relative to the terrain feature size, so a crossing is never skipped.
+///
+/// `bumps` is the height of the surface's own bumps (see [`bump_height`]),
+/// added on top of the heightfield along the ray and folded into the normal.
 fn raycast_terrain(
     terrain: &Terrain,
     origin: Vec3,
     direction: Vec3,
     max_distance: f32,
+    bumps: f32,
 ) -> Option<(f32, Vec3)> {
     const STEP: f32 = 0.09;
     const REFINEMENTS: u32 = 6;
@@ -284,7 +293,12 @@ fn raycast_terrain(
     // Signed height of the ray above the ground; negative means underground.
     let clearance = |t: f32| {
         let p = origin + direction * t;
-        p.y - terrain.height(p.x, p.z)
+        let bump = if bumps > 0.0 {
+            bumps * bump_height(p.x, p.z)
+        } else {
+            0.0
+        };
+        p.y - terrain.height(p.x, p.z) - bump
     };
 
     if clearance(0.0) < 0.0 {
@@ -309,7 +323,8 @@ fn raycast_terrain(
             }
             let hit = (lo + hi) * 0.5;
             let p = origin + direction * hit;
-            return Some((hit, terrain.normal(p.x, p.z)));
+            let normal = bumped_normal(terrain.normal(p.x, p.z), bumps, p.x, p.z);
+            return Some((hit, normal));
         }
         previous_t = t;
         t += STEP;

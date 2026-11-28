@@ -1,6 +1,7 @@
 //! Tests for the buggy simulation.
 
 use super::*;
+use crate::world::road_geometry;
 use macroquad::math::Vec2;
 
 /// Simulates `seconds` of real time at the fixed physics rate.
@@ -392,12 +393,8 @@ fn road_surfaces_grip_better_than_baseline_and_wetland_grips_worse() {
     let baseline = grip_scale_for_surface(0);
     assert_eq!(baseline, 1.0);
 
-    for road_class in [
-        road_geometry::ROAD_FLAT,
-        road_geometry::ROAD_CUT,
-        road_geometry::ROAD_FILL,
-        road_geometry::ROAD_BRIDGE,
-    ] {
+    // Every road class, tarmac and dirt alike.
+    for road_class in road_geometry::ROAD_FLAT..=road_geometry::DIRT_BRIDGE {
         assert!(
             grip_scale_for_surface(road_class) > baseline,
             "surface class {road_class} (a road) should grip better than baseline"
@@ -419,12 +416,8 @@ fn road_surfaces_drag_less_than_baseline_and_wetland_drags_more() {
     let baseline = rolling_resistance_scale_for_surface(0);
     assert_eq!(baseline, 1.0);
 
-    for road_class in [
-        road_geometry::ROAD_FLAT,
-        road_geometry::ROAD_CUT,
-        road_geometry::ROAD_FILL,
-        road_geometry::ROAD_BRIDGE,
-    ] {
+    // Every road class, tarmac and dirt alike.
+    for road_class in road_geometry::ROAD_FLAT..=road_geometry::DIRT_BRIDGE {
         assert!(
             rolling_resistance_scale_for_surface(road_class) < baseline,
             "surface class {road_class} (a road) should drag less than baseline"

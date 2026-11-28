@@ -1,6 +1,7 @@
 //! Closed loops: the race circuit's centreline, cross-sections and stamp.
 
 use super::*;
+use crate::world::circuit::DirtSectors;
 
 // ---------------------------------------------------------------------------
 // Closed loops (the race circuit)
@@ -277,21 +278,33 @@ pub(crate) fn cross_sections_closed(stations: &[Station]) -> Vec<CrossSection> {
 
 /// Stamps the race circuit into `overlay`; see [`circuit_stations`] and
 /// [`cross_sections_closed`]. The returned stations and sections both end
-/// with a copy of their first entry, closing the loop.
+/// with a copy of their first entry, closing the loop. The circuit is
+/// tarmac but for its seeded dirt sectors, which come back with it.
 pub(crate) fn stamp_circuit(
     terrain: &Terrain,
     loop_points: &[Vec2],
     profile: &RoadProfile,
     overlay: &mut Overlay,
-) -> EdgeSurface {
+) -> (EdgeSurface, DirtSectors) {
     let stations = circuit_stations(terrain, loop_points, profile);
     let sections = cross_sections_closed(&stations);
     let mut positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
     if let Some(&first) = positions.first() {
         positions.push(first);
     }
-    EdgeSurface {
-        stations: positions,
-        sections: stamp_sections(terrain, sections, profile, overlay, true),
-    }
+    let length: f32 = sections
+        .windows(2)
+        .map(|pair| pair[0].pos.distance(pair[1].pos))
+        .sum();
+    let dirt = DirtSectors::generate(terrain.seed, length);
+    let sections = stamp_sections(terrain, sections, profile, overlay, true, &|s| {
+        dirt.pavement_at(s)
+    });
+    (
+        EdgeSurface {
+            stations: positions,
+            sections,
+        },
+        dirt,
+    )
 }

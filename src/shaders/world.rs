@@ -162,7 +162,14 @@ void main() {{
         discard;
     }}
 
-    vec3 albedo = v_color.rgb;
+    // A race-track vertex's colour carries data, not paint (curvature in
+    // green, its dirt share in alpha): its plain colour is asphalt blending
+    // to earth, which is all a pass without surface detail (the reflection)
+    // shows of it.
+    vec3 track_base = mix(vec3(0.15, 0.15, 0.16), vec3(0.42, 0.34, 0.24),
+                          clamp(v_color.a / 0.85, 0.0, 1.0));
+    vec3 base = v_is_track > 0.5 ? track_base : v_color.rgb;
+    vec3 albedo = base;
     vec3 normal = normalize(v_normal);
 
     // Baked terrain lighting, defaulting to fully open on non-terrain meshes.
@@ -213,15 +220,32 @@ void main() {{
             c *= 1.0 - 0.14 * (1.0 - smoothstep(1.5, 6.0, alat));
             c = mix(c, c * vec3(1.25, 1.2, 1.1), smoothstep(6.0, 8.8, alat) * 0.5);
 
+            // A dirt sector (see `circuit::DirtSectors`), its share carried in
+            // the vertex alpha: packed earth with loose stones, two worn ruts
+            // along the racing line, and a berm of thrown-out gravel at
+            // either edge. No paint: lines and kerbs are for the tarmac.
+            float dirt = clamp(v_color.a / 0.85, 0.0, 1.0);
+            vec2 gu = p * (1.0 / 3.2);
+            vec4 g = texture2D(ground_tex, gu);
+            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            float stones = smoothstep(0.15, 0.7, g.b);
+            vec3 earth = vec3(0.44, 0.35, 0.25) * mix(0.82, 1.14, g.r * 0.5 + stones * 0.5) * macro;
+            float rut = 1.0 - smoothstep(0.3, 1.1, abs(alat - 2.4));
+            earth *= 1.0 - 0.16 * rut;
+            earth = mix(earth, earth * vec3(1.16, 1.12, 1.04), smoothstep(6.5, 8.8, alat) * 0.6);
+            c = mix(c, earth, dirt);
+            float paint = 1.0 - dirt;
+
             float edge = smoothstep(7.42, 7.48, alat) * (1.0 - smoothstep(7.78, 7.84, alat));
-            c = mix(c, vec3(0.82, 0.82, 0.80), edge);
+            c = mix(c, vec3(0.82, 0.82, 0.80), edge * paint);
 
             float curvature = (v_color.g - 0.5) / 12.0;
             float bend = smoothstep(1.0 / 105.0, 1.0 / 80.0, abs(curvature));
             float kerb = smoothstep(7.95, 8.0, alat) * (1.0 - smoothstep(8.94, 8.99, alat));
             float stripe = step(0.5, fract(s / 2.4));
             vec3 kerb_colour = mix(vec3(0.72, 0.07, 0.05), vec3(0.86, 0.86, 0.84), stripe);
-            c = mix(c, kerb_colour, kerb * bend);
+            c = mix(c, kerb_colour, kerb * bend * paint);
 
             // Start and finish line.
             float ds = s - track_start;
@@ -240,7 +264,10 @@ void main() {{
                 c = mix(c, vec3(0.85), max(bar, sides));
             }}
             albedo = c;
-            bump = vec2(aggx.g - agg.g, aggz.g - agg.g) * (256.0 / 2.4) * 0.05;
+            vec2 asphalt_bump = vec2(aggx.g - agg.g, aggz.g - agg.g) * (256.0 / 2.4) * 0.05;
+            vec4 w = vec4(0.35, 0.0, 0.65, 0.0);
+            vec2 dirt_bump = vec2(dot(gx - g, w), dot(gz - g, w)) * (256.0 / 3.2) * 0.08;
+            bump = mix(asphalt_bump, dirt_bump, dirt);
         }} else if (on_road) {{
             // A gravel road: pebbles and grain, the verge blending out into
             // the ground's own look.
@@ -298,7 +325,6 @@ void main() {{
             bump = vec2(dot(gx - g, w), dot(gz - g, w)) * (256.0 / 6.0) * 0.06;
         }}
 
-        vec3 base = v_is_track > 0.5 ? vec3(0.15, 0.15, 0.16) : v_color.rgb;
         albedo = mix(base, albedo, clamp(detail_fade / max(detail_strength, 0.001), 0.0, 1.0));
         if (v_is_track < 0.5 && !on_road && detail_strength < 0.5) {{
             // Weakly detailed meshes (the buggy) keep their own paint.

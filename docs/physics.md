@@ -34,6 +34,19 @@ and drags more. Grip alone only makes a road easier to *hold a line on*;
 scaling rolling resistance too is what makes a lap along the network
 *measurably faster* than the same route cross-country, not just steadier.
 
+Roads come in two pavements ([`Pavement`](../src/world/road_geometry/surface.rs)):
+**tarmac** (the race circuit) and **dirt** (every network road, and one or two
+seeded sectors of the circuit - see
+[`circuit/dirt.rs`](../src/world/circuit/dirt.rs)). Each earthwork class has a
+tarmac and a dirt surface class. Tarmac grips hardest (x1.35) and rolls
+easiest (x0.6); dirt sits between it and open ground (grip x1.12, rolling
+x0.85), so a corner taken at tarmac pace slides. Dirt is also bumpy: the
+wheel raycast adds a few centimetres of value-noise bumps and potholes on top
+of the heightfield, and tilts the contact normal by their slope
+([`src/vehicle/surface.rs`](../src/vehicle/surface.rs)). The bumps are felt,
+not drawn - the road mesh is too coarse to carry them - so the shader gives
+dirt its rough look instead.
+
 ## Where you drive matters
 
 Above and beyond ordinary terrain, [`src/world/road_geometry/`](../src/world/road_geometry/)
