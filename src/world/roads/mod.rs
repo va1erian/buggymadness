@@ -1,0 +1,232 @@
+//! Route finding: an anisotropic least-cost solver joins a handful of
+//! terrain-picked sites - mountain passes, river fords and flat valley
+//! floors - into one connected network, closed into loops rather than left
+//! as a tree radiating from a single hub.
+//!
+//! Switchbacks, contour-hugging traverses and mountain passes are never
+//! authored directly anywhere in this module - they fall out of the cost
+//! function the way Galin et al. (2010, "Procedural Generation of Roads")
+//! describe: length, grade, earthwork and water crossings are the only
+//! things a route ever pays for, and the shape that minimises that sum
+//! *is* the switchback. Two profiles share the exact same solver and cost
+//! terms, just weighted differently ([`GRADED`], [`TRACK`]) - a graded road
+//! reshapes the ground to keep its own grade gentle, a track just follows
+//! whatever is there (Galin et al. 2011).
+//!
+//! This is deliberately a *routing* pass, not a *building* one: it never
+//! touches [`crate::world::WorldField::overlay`] or bakes anything into a
+//! mesh itself. [`crate::world::road_geometry`] is what turns a
+//! [`RoadNetwork`]'s polylines into cut-and-fill overlay stamps and a
+//! drivable centreline; this module's own job ends at "here is where the
+//! roads go and roughly what they cost." [`crate::terrain::Terrain::new`]
+//! runs both passes back to back, *after* constructing the `Terrain` erosion
+//! and biomes already wrote into (this module reads `Terrain::height` and
+//! `Terrain::steepness`, which need biome and erosion data already baked in
+//! to mean anything) rather than the bare `WorldField` those two passes
+//! work from directly - see that constructor for the exact sequencing.
+//!
+//! # Determinism
+//!
+//! Same rules as every other generation pass in [`crate::world`] (see its
+//! module doc and [`crate::world::erosion`]'s): fixed iteration order (a
+//! row-major site scan), a priority queue that tie-breaks on a fixed grid
+//! index rather than push order or raw float bits (see [`QueueEntry`]), and
+//! every sort resolved to a total order rather than left to rely on `NaN`
+//! never showing up. Route costs are ordinary `f32` rather than the
+//! fixed-point integers [`crate::world::WorldField`]'s own layers use for
+//! hashing, because nothing here is hashed into a `content_hash` yet - the
+//! module's own tests check bit-identical output by comparing the network's
+//! site positions and edge endpoints directly, which is exact regardless of
+//! how the underlying floats were computed.
+//!
+//! # Search grid
+//!
+//! Site selection and the A* solver both run on their own dedicated
+//! [`ROUTE_RESOLUTION`]x[`ROUTE_RESOLUTION`] grid at [`ROUTE_SPACING`]
+//! metres, coarser than [`crate::world::WorldField`]'s 4 m coarse layers.
+//! Running A* candidate-pair searches directly on the 1024x1024 coarse grid
+//! (over a million nodes) would multiply erosion's own near-1.2 s budget by
+//! however many candidate site pairs the topology step considers - the
+//! 16 m spacing here (matching the biome grid's own resolution) keeps each
+//! search's node count small enough that dozens of pairwise searches stay
+//! fast, at the cost of a route's raw path being coarser before Douglas-
+//! Peucker ever simplifies it. That coarseness is exactly what the
+//! simplification step (and, later, #32's spline fit) exists to smooth back
+//! out - this pass only needs to find *where* the network goes, not draw
+//! its final centreline.
+
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashSet};
+
+use macroquad::math::Vec2;
+
+use super::biomes;
+use super::erosion::{FLOW_LOG_SCALE, RIVER_THRESHOLD};
+use crate::terrain::Terrain;
+
+mod profile;
+mod search;
+mod simplification;
+mod sites;
+#[cfg(test)]
+mod tests;
+mod topology;
+
+pub(crate) use profile::*;
+pub(crate) use search::*;
+pub(crate) use simplification::*;
+pub(crate) use sites::*;
+use topology::*;
+
+/// Cells across one edge of the routing search grid. Matches
+/// [`crate::world`]'s own biome grid resolution - see the module doc's
+/// "Search grid" section for why this is coarser than the 4 m coarse layers.
+pub(crate) const ROUTE_RESOLUTION: usize = 256;
+/// Spacing of the routing search grid, in metres.
+pub(crate) const ROUTE_SPACING: f32 = 16.0;
+/// Cells kept clear of the grid's own edge when scanning for sites, so a
+/// candidate is never picked from ground already deep in
+/// [`crate::world::edge_fade`]'s taper, where the analytic terrain and the
+/// biome/flow data it would be costed against are pulling in different
+/// directions. `20` cells is 320 m, comfortably past `EDGE_FADE`'s own
+/// 300 m band.
+pub(crate) const EDGE_MARGIN_CELLS: usize = 20;
+
+fn route_half_extent() -> f32 {
+    (ROUTE_RESOLUTION - 1) as f32 * ROUTE_SPACING / 2.0
+}
+
+/// World position of a routing grid cell - the same `resolution * spacing -
+/// half_extent` mapping every [`crate::world::Grid`] uses, kept independent
+/// of that type since the routing grid stores no per-cell data of its own,
+/// only positions to query [`Terrain`] at.
+pub(crate) fn cell_world(ix: usize, iz: usize) -> Vec2 {
+    let half = route_half_extent();
+    Vec2::new(
+        ix as f32 * ROUTE_SPACING - half,
+        iz as f32 * ROUTE_SPACING - half,
+    )
+}
+
+fn cell_index(ix: usize, iz: usize) -> usize {
+    iz * ROUTE_RESOLUTION + ix
+}
+
+// ---------------------------------------------------------------------------
+// Network
+// ---------------------------------------------------------------------------
+
+/// One least-cost connection between two [`Site`]s.
+pub(crate) struct RoadEdge {
+    pub a: usize,
+    pub b: usize,
+    pub cost: f32,
+    /// Simplified route from `sites[a]` to `sites[b]`, in that order.
+    pub polyline: Vec<Vec2>,
+}
+
+/// The routed network for one seed: every site [`select_sites`] kept, and
+/// every edge the minimum-spanning-tree-plus-loops topology step kept
+/// between them.
+pub(crate) struct RoadNetwork {
+    pub sites: Vec<Site>,
+    pub edges: Vec<RoadEdge>,
+}
+
+/// Builds the road network for `terrain` under `profile`.
+///
+/// Candidate edges come from the union of the Gabriel graph and each site's
+/// `K_NEAREST` nearest neighbours (Euclidean, not path cost - route cost
+/// isn't known until A* has actually run) rather than every possible site
+/// pair: with up to [`MAX_SITES`] sites that would be `O(n^2)` real A*
+/// searches over a grid already sized for dozens of them, not hundreds.
+/// Kruskal's algorithm then picks the minimum spanning tree from the
+/// candidates A* actually found a path for, and a handful of the remaining
+/// Gabriel edges whose endpoints the tree already connects are added back
+/// to close loops - see [`max_loop_edges`].
+pub(crate) fn generate(terrain: &Terrain, profile: &RoadProfile) -> RoadNetwork {
+    let sites = select_sites(terrain);
+    if sites.len() < 2 {
+        return RoadNetwork {
+            sites,
+            edges: Vec::new(),
+        };
+    }
+
+    let mut candidates: Vec<(usize, usize)> = gabriel_edges(&sites);
+    candidates.extend(nearest_neighbour_edges(&sites, K_NEAREST));
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    struct Scored {
+        a: usize,
+        b: usize,
+        cost: f32,
+        polyline: Vec<Vec2>,
+    }
+
+    let mut scored: Vec<Scored> = Vec::new();
+    for (a, b) in candidates {
+        if let Some((path, cost)) = astar(terrain, profile, sites[a].cell, sites[b].cell) {
+            let raw: Vec<Vec2> = path.iter().map(|&(ix, iz)| cell_world(ix, iz)).collect();
+            scored.push(Scored {
+                a,
+                b,
+                cost,
+                polyline: simplify(&raw, SIMPLIFY_EPSILON),
+            });
+        }
+    }
+    // Ascending cost, ties broken by the fixed (a, b) order `candidates`
+    // already carries (a stable sort preserves that) - never left to
+    // whatever order A* happened to finish its searches in.
+    scored.sort_by(|x, y| x.cost.partial_cmp(&y.cost).unwrap_or(Ordering::Equal));
+
+    let mut spanning = UnionFind::new(sites.len());
+    let mut mst: HashSet<usize> = HashSet::new();
+    for (i, edge) in scored.iter().enumerate() {
+        if spanning.union(edge.a, edge.b) {
+            mst.insert(i);
+        }
+    }
+
+    let mut edges: Vec<RoadEdge> = mst
+        .iter()
+        .map(|&i| RoadEdge {
+            a: scored[i].a,
+            b: scored[i].b,
+            cost: scored[i].cost,
+            polyline: scored[i].polyline.clone(),
+        })
+        .collect();
+    // `HashSet` iteration order is not fixed - sort the kept MST edges into
+    // a deterministic order before anything downstream (tests, later a
+    // stamping pass) walks `edges` expecting a repeatable order.
+    edges.sort_by_key(|e| (e.a, e.b));
+
+    let mut final_forest = UnionFind::new(sites.len());
+    for i in &mst {
+        final_forest.union(scored[*i].a, scored[*i].b);
+    }
+    let cap = max_loop_edges(sites.len());
+    let mut extras = 0;
+    for (i, edge) in scored.iter().enumerate() {
+        if extras >= cap {
+            break;
+        }
+        if mst.contains(&i) {
+            continue;
+        }
+        if final_forest.find(edge.a) == final_forest.find(edge.b) {
+            edges.push(RoadEdge {
+                a: edge.a,
+                b: edge.b,
+                cost: edge.cost,
+                polyline: edge.polyline.clone(),
+            });
+            extras += 1;
+        }
+    }
+
+    RoadNetwork { sites, edges }
+}

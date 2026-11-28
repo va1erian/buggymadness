@@ -1,0 +1,297 @@
+//! Closed loops: the race circuit's centreline, cross-sections and stamp.
+
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Closed loops (the race circuit)
+// ---------------------------------------------------------------------------
+
+/// Box blur of a cyclic sequence, `passes` times over - three passes of a box
+/// is close to a Gaussian.
+pub(crate) fn smooth_cyclic(values: &[f32], radius: usize, passes: usize) -> Vec<f32> {
+    let n = values.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut current = values.to_vec();
+    let r = radius.min(n.saturating_sub(1) / 2) as isize;
+    for _ in 0..passes {
+        current = (0..n as isize)
+            .map(|i| {
+                (-r..=r)
+                    .map(|k| current[(i + k).rem_euclid(n as isize) as usize])
+                    .sum::<f32>()
+                    / (2 * r + 1) as f32
+            })
+            .collect();
+    }
+    current
+}
+
+/// Catmull-Rom fit through a closed loop of control points, resampled at
+/// as close to `step` as divides the loop evenly - so the last sample sits
+/// exactly one step before the first and the loop has no short closing gap.
+fn fit_closed(points: &[Vec2], step: f32) -> Vec<Vec2> {
+    let n = points.len();
+    let mut fine: Vec<Vec2> = Vec::with_capacity(n * SPLINE_SUBSTEPS + 1);
+    for i in 0..n {
+        let p0 = points[(i + n - 1) % n];
+        let p1 = points[i];
+        let p2 = points[(i + 1) % n];
+        let p3 = points[(i + 2) % n];
+        for s in 0..SPLINE_SUBSTEPS {
+            fine.push(catmull_rom_point(
+                p0,
+                p1,
+                p2,
+                p3,
+                s as f32 / SPLINE_SUBSTEPS as f32,
+            ));
+        }
+    }
+    fine.push(fine[0]);
+    resample_closed(&fine, step)
+}
+
+/// Even resampling of a closed polyline whose last point repeats its first.
+fn resample_closed(fine: &[Vec2], step: f32) -> Vec<Vec2> {
+    let mut cumulative = vec![0.0f32];
+    for pair in fine.windows(2) {
+        let last = *cumulative.last().unwrap();
+        cumulative.push(last + pair[0].distance(pair[1]));
+    }
+    let total = *cumulative.last().unwrap();
+    let count = ((total / step).round() as usize).max(3);
+    let spacing = total / count as f32;
+    let mut out = Vec::with_capacity(count);
+    let mut seg = 0;
+    for k in 0..count {
+        let s = k as f32 * spacing;
+        while seg + 2 < cumulative.len() && cumulative[seg + 1] < s {
+            seg += 1;
+        }
+        let span = (cumulative[seg + 1] - cumulative[seg]).max(1e-6);
+        let t = ((s - cumulative[seg]) / span).clamp(0.0, 1.0);
+        out.push(fine[seg].lerp(fine[seg + 1], t));
+    }
+    out
+}
+
+/// [`relax_curvature`], round a loop.
+fn relax_curvature_closed(points: &mut [Vec2], max_curvature: f32) {
+    let n = points.len();
+    if n < 4 {
+        return;
+    }
+    for _ in 0..400 {
+        let mut changed = false;
+        for i in 0..n {
+            let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+            let (len_ab, len_bc) = (a.distance(b), b.distance(c));
+            if len_ab < 1e-3 || len_bc < 1e-3 {
+                continue;
+            }
+            let curvature = turn_angle(a, b, c).abs() / ((len_ab + len_bc) * 0.5);
+            if curvature > max_curvature {
+                points[i] = b + ((a + c) * 0.5 - b) * 0.35;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// Holds a loop's height profile to `max_grade` exactly, cutting the hills
+/// and filling the valleys in equal measure.
+///
+/// The lower envelope `lo[i] = min_j(h[j] + g * d(i, j))` is the highest
+/// profile under the original that never climbs steeper than `g`; the upper
+/// envelope `hi[i] = max_j(h[j] - g * d(i, j))` is the lowest one over it. Both
+/// are `g`-Lipschitz along the loop by construction, so their average is too,
+/// and it sits between them: half the cut, half the fill. Each envelope is a
+/// min-plus sweep - two laps forward and two back cover every path round the
+/// loop either way - so this is exact and linear in the station count. (An
+/// earlier version clamped stations against their neighbours sweep after
+/// sweep; on a long climb it had not converged after 400 sweeps and left
+/// 16-18% ramps on a profile meant to stay under 10%.)
+fn relax_grade_closed(heights: &mut [f32], positions: &[Vec2], max_grade: f32) {
+    let n = heights.len();
+    if n < 3 {
+        return;
+    }
+    let step = |i: usize, j: usize| max_grade * positions[i].distance(positions[j]);
+    let mut lo = heights.to_vec();
+    let mut hi = heights.to_vec();
+    for _ in 0..2 {
+        for i in 0..n {
+            let p = (i + n - 1) % n;
+            lo[i] = lo[i].min(lo[p] + step(p, i));
+            hi[i] = hi[i].max(hi[p] - step(p, i));
+        }
+    }
+    for _ in 0..2 {
+        for i in (0..n).rev() {
+            let q = (i + 1) % n;
+            lo[i] = lo[i].min(lo[q] + step(q, i));
+            hi[i] = hi[i].max(hi[q] - step(q, i));
+        }
+    }
+    for i in 0..n {
+        heights[i] = (lo[i] + hi[i]) * 0.5;
+    }
+}
+
+/// Steepest the race circuit may climb or fall, rise over run. Much gentler
+/// than a graded road's limit: every climb is taken flat out, and a crest
+/// at this grade still lets the buggy land on the road beyond it.
+pub(crate) const CIRCUIT_MAX_GRADE: f32 = 0.10;
+/// Radius, in stations, of the blur that takes the terrain's bumps out of
+/// the circuit's height profile before the grade limit is applied.
+const CIRCUIT_HEIGHT_BLUR: usize = 8;
+/// Lowest the circuit may run relative to the water plane: it is carried
+/// across water on a causeway rather than through it.
+const CIRCUIT_ABOVE_WATER: f32 = 1.2;
+
+/// The race circuit's stations, round a closed loop: the planned polyline
+/// fitted with a closed spline, held to `profile`'s curvature, and given a
+/// smooth height profile - the terrain's own height blurred along the loop
+/// and then held to [`CIRCUIT_MAX_GRADE`]. Rotated so the loop starts on its
+/// straightest stretch, where the seam between the last section and the
+/// first is least visible. The last station does not repeat the first.
+pub(crate) fn circuit_stations(
+    terrain: &Terrain,
+    loop_points: &[Vec2],
+    profile: &RoadProfile,
+) -> Vec<Station> {
+    let mut xz = fit_closed(loop_points, RESAMPLE_STEP);
+    relax_curvature_closed(&mut xz, profile.max_curvature);
+    // Relaxation drifts spacing; even it out again and re-check.
+    let mut ring = xz.clone();
+    ring.push(xz[0]);
+    xz = resample_closed(&ring, RESAMPLE_STEP);
+    relax_curvature_closed(&mut xz, profile.max_curvature);
+
+    let floor = crate::config::WATER_LEVEL + CIRCUIT_ABOVE_WATER;
+    let raw: Vec<f32> = xz
+        .iter()
+        .map(|p| terrain.height(p.x, p.y).max(floor))
+        .collect();
+    let mut heights = smooth_cyclic(&raw, CIRCUIT_HEIGHT_BLUR, 3);
+    relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
+    // A light second blur rounds off the kinks the grade limit leaves at the
+    // top and bottom of each climb, then the limit again: the blur averages
+    // by station, not by distance, and stations bunch up a little on bends.
+    // Every height stays at or above the water floor throughout: the raw
+    // profile does, and blurs and both envelopes never undershoot it.
+    heights = smooth_cyclic(&heights, 2, 2);
+    relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
+
+    // Start on the straightest stretch.
+    let n = xz.len();
+    let turn_at = |i: usize| turn_angle(xz[(i + n - 1) % n], xz[i], xz[(i + 1) % n]).abs();
+    let window = 6;
+    let bend = |c: usize| {
+        (0..=2 * window)
+            .map(|k| turn_at((c + n + k - window) % n))
+            .sum::<f32>()
+    };
+    let start = (0..n)
+        .min_by(|&a, &b| bend(a).total_cmp(&bend(b)).then(a.cmp(&b)))
+        .unwrap_or(0);
+    (0..n)
+        .map(|k| {
+            let i = (start + k) % n;
+            Station {
+                pos: xz[i],
+                height: heights[i],
+            }
+        })
+        .collect()
+}
+
+/// [`cross_sections`] for a closed loop of stations: the spline wraps, the
+/// sections are evenly spaced all the way round, and the last section is an
+/// exact copy of the first, so a ribbon built from them closes with no seam.
+pub(crate) fn cross_sections_closed(stations: &[Station]) -> Vec<CrossSection> {
+    let n = stations.len();
+    if n < 4 {
+        return Vec::new();
+    }
+    let mut fine: Vec<(Vec2, f32)> = Vec::with_capacity(n * SPLINE_SUBSTEPS + 1);
+    for i in 0..n {
+        let (p0, p1, p2, p3) = (
+            &stations[(i + n - 1) % n],
+            &stations[i],
+            &stations[(i + 1) % n],
+            &stations[(i + 2) % n],
+        );
+        for step in 0..SPLINE_SUBSTEPS {
+            let t = step as f32 / SPLINE_SUBSTEPS as f32;
+            fine.push((
+                catmull_rom_point(p0.pos, p1.pos, p2.pos, p3.pos, t),
+                catmull_rom(p0.height, p1.height, p2.height, p3.height, t),
+            ));
+        }
+    }
+    fine.push(fine[0]);
+
+    let mut cumulative = vec![0.0f32];
+    for pair in fine.windows(2) {
+        let last = *cumulative.last().unwrap();
+        cumulative.push(last + pair[0].0.distance(pair[1].0));
+    }
+    let total = *cumulative.last().unwrap();
+    let count = ((total / CROSS_SECTION_STEP).round() as usize).max(4);
+    let spacing = total / count as f32;
+    let mut samples: Vec<(Vec2, f32)> = Vec::with_capacity(count);
+    let mut seg = 0;
+    for k in 0..count {
+        let s = k as f32 * spacing;
+        while seg + 2 < cumulative.len() && cumulative[seg + 1] < s {
+            seg += 1;
+        }
+        let span = (cumulative[seg + 1] - cumulative[seg]).max(1e-6);
+        let t = ((s - cumulative[seg]) / span).clamp(0.0, 1.0);
+        let (a, ha) = fine[seg];
+        let (b, hb) = fine[seg + 1];
+        samples.push((a.lerp(b, t), ha + (hb - ha) * t));
+    }
+
+    let mut sections: Vec<CrossSection> = (0..count)
+        .map(|i| {
+            let ahead = samples[(i + 1) % count].0;
+            let behind = samples[(i + count - 1) % count].0;
+            CrossSection {
+                pos: samples[i].0,
+                height: samples[i].1,
+                normal: (ahead - behind).normalize_or_zero().perp(),
+                extent: 0.0,
+            }
+        })
+        .collect();
+    sections.push(sections[0]);
+    sections
+}
+
+/// Stamps the race circuit into `overlay`; see [`circuit_stations`] and
+/// [`cross_sections_closed`]. The returned stations and sections both end
+/// with a copy of their first entry, closing the loop.
+pub(crate) fn stamp_circuit(
+    terrain: &Terrain,
+    loop_points: &[Vec2],
+    profile: &RoadProfile,
+    overlay: &mut Overlay,
+) -> EdgeSurface {
+    let stations = circuit_stations(terrain, loop_points, profile);
+    let sections = cross_sections_closed(&stations);
+    let mut positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
+    if let Some(&first) = positions.first() {
+        positions.push(first);
+    }
+    EdgeSurface {
+        stations: positions,
+        sections: stamp_sections(terrain, sections, profile, overlay, true),
+    }
+}
