@@ -2,6 +2,10 @@
 
 | Module | Role | See also |
 | --- | --- | --- |
+| `main` | Module declarations, shared constants, `main` | |
+| `game` | The `Game` state: world loading, per-frame update, physics stepping, draw passes | |
+| `ai`, `input` | The autopilot and CPU drivers' pace; keyboard and gamepad controls | |
+| `cli`, `tools` | Command-line options; the benchmarks, tours and stats tools they start | [Performance](performance.md) |
 | `noise`, `terrain` | The seeded heightfield everything else sits on | [World generation](world-generation.md) |
 | `world` | The baked residual field: erosion, hydrology and biome provinces written at load; the road network and the race circuit (`world::circuit`) | [World generation](world-generation.md) |
 | `vehicle` | Rigid body, suspension, tyre model | [Physics](physics.md) |
@@ -23,3 +27,5 @@
 | `hud` | HUD and menus | |
 | `debugview` | `F4` field inspector - a raw top-down view of `world`'s layers | [World generation](world-generation.md) |
 | `pregen` | `--pregen-bench` per-phase pregeneration timing | [World generation](world-generation.md) |
+
+Every source file stays at 500 lines or fewer; a module that outgrows that becomes a directory of submodules. See [AGENTS.md](../AGENTS.md).
