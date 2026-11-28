@@ -1140,32 +1140,43 @@ fn relax_curvature_closed(points: &mut [Vec2], max_curvature: f32) {
     }
 }
 
-/// Holds every step of a loop's height profile to `max_grade` by repeated
-/// sweeps both ways round. Always feasible (a level loop satisfies it).
+/// Holds a loop's height profile to `max_grade` exactly, cutting the hills
+/// and filling the valleys in equal measure.
+///
+/// The lower envelope `lo[i] = min_j(h[j] + g * d(i, j))` is the highest
+/// profile under the original that never climbs steeper than `g`; the upper
+/// envelope `hi[i] = max_j(h[j] - g * d(i, j))` is the lowest one over it. Both
+/// are `g`-Lipschitz along the loop by construction, so their average is too,
+/// and it sits between them: half the cut, half the fill. Each envelope is a
+/// min-plus sweep - two laps forward and two back cover every path round the
+/// loop either way - so this is exact and linear in the station count. (An
+/// earlier version clamped stations against their neighbours sweep after
+/// sweep; on a long climb it had not converged after 400 sweeps and left
+/// 16-18% ramps on a profile meant to stay under 10%.)
 fn relax_grade_closed(heights: &mut [f32], positions: &[Vec2], max_grade: f32) {
     let n = heights.len();
-    for sweep in 0..400 {
-        let mut changed = false;
-        for k in 0..n {
-            let i = if sweep % 2 == 0 { k } else { n - 1 - k };
-            let (p, q) = ((i + n - 1) % n, (i + 1) % n);
-            let rise_p = max_grade * positions[p].distance(positions[i]);
-            let rise_q = max_grade * positions[q].distance(positions[i]);
-            let lower = (heights[p] - rise_p).max(heights[q] - rise_q);
-            let upper = (heights[p] + rise_p).min(heights[q] + rise_q);
-            let clamped = if lower <= upper {
-                heights[i].clamp(lower, upper)
-            } else {
-                (heights[p] + heights[q]) * 0.5
-            };
-            if (clamped - heights[i]).abs() > 1e-4 {
-                heights[i] = clamped;
-                changed = true;
-            }
+    if n < 3 {
+        return;
+    }
+    let step = |i: usize, j: usize| max_grade * positions[i].distance(positions[j]);
+    let mut lo = heights.to_vec();
+    let mut hi = heights.to_vec();
+    for _ in 0..2 {
+        for i in 0..n {
+            let p = (i + n - 1) % n;
+            lo[i] = lo[i].min(lo[p] + step(p, i));
+            hi[i] = hi[i].max(hi[p] - step(p, i));
         }
-        if !changed {
-            break;
+    }
+    for _ in 0..2 {
+        for i in (0..n).rev() {
+            let q = (i + 1) % n;
+            lo[i] = lo[i].min(lo[q] + step(q, i));
+            hi[i] = hi[i].max(hi[q] - step(q, i));
         }
+    }
+    for i in 0..n {
+        heights[i] = (lo[i] + hi[i]) * 0.5;
     }
 }
 
@@ -1206,12 +1217,13 @@ pub(crate) fn circuit_stations(
         .collect();
     let mut heights = smooth_cyclic(&raw, CIRCUIT_HEIGHT_BLUR, 3);
     relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
-    // A light second blur rounds off the kinks the grade clamp leaves at the
-    // top and bottom of each climb; it can only lower the steepest grade.
+    // A light second blur rounds off the kinks the grade limit leaves at the
+    // top and bottom of each climb, then the limit again: the blur averages
+    // by station, not by distance, and stations bunch up a little on bends.
+    // Every height stays at or above the water floor throughout: the raw
+    // profile does, and blurs and both envelopes never undershoot it.
     heights = smooth_cyclic(&heights, 2, 2);
-    for h in heights.iter_mut() {
-        *h = h.max(floor);
-    }
+    relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
 
     // Start on the straightest stretch.
     let n = xz.len();

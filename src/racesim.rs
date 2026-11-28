@@ -26,6 +26,27 @@ pub struct LapReport {
     pub worst_offset: f32,
     pub worst_offset_at: Vec2,
     pub average_speed: f32,
+    /// Steepest grade along the centreline over any 8 m, and where.
+    pub max_grade: f32,
+    pub max_grade_at: Vec2,
+}
+
+/// The steepest the stamped road climbs or falls over any `span` metres of
+/// centreline, and where: what the driver actually feels, after the profile
+/// has been relaxed, splined, stamped and read back through the overlay.
+pub fn steepest(terrain: &Terrain, route: &crate::route::Route, span: f32) -> (f32, Vec2) {
+    let mut worst = (0.0f32, Vec2::ZERO);
+    let mut s = 0.0;
+    while s < route.length() {
+        let (a, b) = (route.at(s).0, route.at(s + span).0);
+        let grade =
+            (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs() / a.distance(b).max(1e-3);
+        if grade > worst.0 {
+            worst = (grade, a);
+        }
+        s += 2.0;
+    }
+    worst
 }
 
 pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Option<LapReport> {
@@ -77,6 +98,8 @@ pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Opt
         worst_offset: worst.0,
         worst_offset_at: worst.1,
         average_speed: speed_sum / steps.max(1) as f32,
+        max_grade: steepest(terrain, course.route.as_ref().unwrap(), 8.0).0,
+        max_grade_at: steepest(terrain, course.route.as_ref().unwrap(), 8.0).1,
     })
 }
 
@@ -104,7 +127,7 @@ pub fn run(first_seed: u64, count: u64) {
                     finished += 1;
                 }
                 println!(
-                    "seed {seed:>6}: {:>5.0} m  {}/{} cp  {:>5.1} s  avg {:>4.1} m/s  off-road {:>4.1}%  worst {:>5.1} m at ({:.0},{:.0})  rescues {}",
+                    "seed {seed:>6}: {:>5.0} m  {}/{} cp  {:>5.1} s  avg {:>4.1} m/s  off-road {:>4.1}%  worst {:>5.1} m at ({:.0},{:.0})  rescues {}  grade {:.1}% at ({:.0},{:.0})",
                     r.length,
                     r.taken,
                     r.total,
@@ -114,7 +137,10 @@ pub fn run(first_seed: u64, count: u64) {
                     r.worst_offset,
                     r.worst_offset_at.x,
                     r.worst_offset_at.y,
-                    r.recoveries
+                    r.recoveries,
+                    r.max_grade * 100.0,
+                    r.max_grade_at.x,
+                    r.max_grade_at.y
                 );
             }
         }

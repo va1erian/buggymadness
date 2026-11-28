@@ -401,6 +401,8 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
     let approach = route.closest_approach();
     let mut score = biomes as f32 * 3.0 + changes.min(10) as f32 * 0.4;
     score -= (length - TARGET_LENGTH).abs() / 400.0;
+    // A lap much past 4 km is a slog, whatever it passes through.
+    score -= ((length - 4000.0).max(0.0) / 250.0).powi(2);
     score -= wet / 25.0;
     if approach < 60.0 {
         score -= (60.0 - approach) * 0.4;
@@ -421,22 +423,99 @@ pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
         .collect();
     shapes.sort_by(|a, b| b.0.total_cmp(&a.0));
 
-    let mut best: Option<(f32, Vec<Vec2>)> = None;
-    for (_, shape) in shapes.iter().take(ROUTED) {
-        let Some(points) = route_shape(terrain, shape) else {
-            continue;
-        };
-        let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
-        // Score what will actually be built: the relaxed spline, not the
-        // grid path it was fitted to.
-        let built: Vec<Vec2> = super::road_geometry::circuit_stations(terrain, &points, &RACE)
+    // Each candidate is routed and scored on its own thread: they only read
+    // the terrain, and the results are compared in candidate order, so the
+    // pick is the same however the threads are scheduled.
+    let scored: Vec<Option<(f32, Vec<Vec2>)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = shapes
             .iter()
-            .map(|s| s.pos)
+            .take(ROUTED)
+            .map(|(_, shape)| {
+                scope.spawn(move || {
+                    let points = route_shape(terrain, shape)?;
+                    let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
+                    // Score what will actually be built: the relaxed spline,
+                    // not the grid path it was fitted to.
+                    let built: Vec<Vec2> =
+                        super::road_geometry::circuit_stations(terrain, &points, &RACE)
+                            .iter()
+                            .map(|s| s.pos)
+                            .collect();
+                    Some((final_score(terrain, &built), points))
+                })
+            })
             .collect();
-        let score = final_score(terrain, &built);
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("circuit routing thread panicked"))
+            .collect()
+    });
+    let mut best: Option<(f32, Vec<Vec2>)> = None;
+    for (score, points) in scored.into_iter().flatten() {
         if best.as_ref().is_none_or(|(b, _)| score > *b) {
             best = Some((score, points));
         }
     }
     best.map(|(_, points)| points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The steepest the stamped circuit climbs over any 8 m of centreline.
+    fn steepest(terrain: &Terrain) -> (f32, Vec2) {
+        let route = Route::new(terrain.race_circuit().unwrap().to_vec(), true).unwrap();
+        let mut worst = (0.0f32, Vec2::ZERO);
+        let mut s = 0.0;
+        while s < route.length() {
+            let (a, b) = (route.at(s).0, route.at(s + 8.0).0);
+            let grade = (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs()
+                / a.distance(b).max(1e-3);
+            if grade > worst.0 {
+                worst = (grade, a);
+            }
+            s += 2.0;
+        }
+        worst
+    }
+
+    /// The circuit is generated on every seed, tours several biome
+    /// provinces, and never climbs steeper than its design grade - read back
+    /// from the stamped terrain, which is what the buggy actually drives on.
+    #[test]
+    fn every_circuit_is_a_gentle_multi_biome_loop() {
+        for seed in [1u64, 37, 1000] {
+            let terrain = Terrain::new(seed);
+            let circuit = terrain.race_circuit().expect("every seed has a circuit");
+            let (biomes, _) = biome_tour(&terrain, circuit, 120.0);
+            assert!(
+                biomes >= 3,
+                "seed {seed}: the circuit only visits {biomes} biomes"
+            );
+            let (grade, at) = steepest(&terrain);
+            assert!(
+                grade <= super::super::road_geometry::CIRCUIT_MAX_GRADE + 0.005,
+                "seed {seed}: the circuit climbs {:.1}% at {at}",
+                grade * 100.0
+            );
+        }
+    }
+
+    /// Diagnostic: biome counts and lengths over many seeds.
+    #[test]
+    #[ignore]
+    fn print_circuit_stats() {
+        for seed in 0..24u64 {
+            let terrain = Terrain::new(seed);
+            let circuit = terrain.race_circuit().unwrap();
+            let route = Route::new(circuit.to_vec(), true).unwrap();
+            let (biomes, changes) = biome_tour(&terrain, circuit, 120.0);
+            println!(
+                "seed {seed:>3}: {:>5.0} m  {biomes} biomes, {changes} provinces  closest approach {:.0} m",
+                route.length(),
+                route.closest_approach()
+            );
+        }
+    }
 }

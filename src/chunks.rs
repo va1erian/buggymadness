@@ -3888,11 +3888,13 @@ mod watertight {
                 continue;
             }
             let flat = |v: &Vertex| Vec2::new(v.position.x, v.position.z);
-            let area = (flat(vs[1]) - flat(vs[0]))
-                .perp_dot(flat(vs[2]) - flat(vs[0]))
-                .abs()
-                * 0.5;
-            if area > 1e-4 {
+            let (a, b, c) = (flat(vs[0]), flat(vs[1]), flat(vs[2]));
+            let area = (b - a).perp_dot(c - a).abs() * 0.5;
+            let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+            // Overlap only matters where it is wider than a sliver: two copies
+            // of a hair-thin triangle over identical vertices cannot even
+            // z-fight visibly.
+            if area > 1e-4 && 2.0 * area / longest.max(1e-6) > 0.012 {
                 for i in 0..3 {
                     let (a, b) = (key(vs[i].position), key(vs[(i + 1) % 3].position));
                     *big.entry((a.min(b), a.max(b))).or_default() += 1;

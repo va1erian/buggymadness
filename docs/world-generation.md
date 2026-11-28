@@ -252,6 +252,51 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     the old grid tessellation for A/B comparison, and `--road-tour` saves
     screenshots of representative road spots.
 
+## Race circuit
+
+The road race used to pick its lap out of the road network, and on most seeds
+the network offered nothing worth racing: its loops are whatever the minimum
+spanning tree plus a few extra edges happened to close, often a thin spur with
+a hairpin at the end or a few hundred metres round a junction. So each seed
+also lays out a circuit on purpose
+([`src/world/circuit.rs`](../src/world/circuit.rs)), loop first and terrain
+second:
+
+1. **Shape.** Candidate loops are star-shaped blobs - a circle of 340-520 m
+   radius whose radius wobbles with its 2nd, 3rd and 5th harmonics, so no two
+   are alike and none can cross itself - dropped at seeded spots across the
+   arena.
+2. **Pre-score.** Each outline is sampled for open water and steep ground
+   (bad) and for how many distinct biome provinces it passes through, each
+   for at least 120 m (good: a lap should be a tour, not four kilometres of
+   one kind of country).
+3. **Route.** The best few are routed for real. Control points every ~230 m
+   round the outline are nudged onto the gentlest dry ground within 64 m and
+   joined in order by the network's own A* (a `RACE` profile that dislikes
+   grade more than the graded road does), with the ground earlier legs took
+   made expensive so a later leg cannot run back alongside one; out-and-back
+   spikes where two legs meet are cut out.
+4. **Final score.** The routed loop is fitted exactly as it will be built and
+   scored on that: length against a 3 km target, biome count, water, the
+   sharpest turn and how close two separate stretches come.
+
+The winner gets the road-geometry treatment, closed: a closed Catmull-Rom fit
+resampled evenly all the way round, curvature relaxation round the loop, and
+a height profile that is the terrain's own height **blurred along the loop
+first** (about 30 m either way) and only then held to a 10% grade - so the
+road rides over the country's long swells but not its bumps, with cut and
+fill taking up the difference - kept 1.2 m above the water plane where it
+crosses a lake on a causeway. It starts on its straightest stretch, and its
+cross-sections are spaced evenly all the way round with the last a copy of the
+first, so it is stamped and meshed as one ribbon with no seam. Network roads
+that would come within 70 m of it are left out, so the circuit never shares
+ground with a junction or a crossing; settlements may still grow beside it.
+
+`--map --road-race` draws a seed's world and circuit from above, the race line
+coloured by grade; `--race-sim N` drives it headless with the autopilot on N
+seeds (`FIELD=5` for a whole field with traffic) and reports lap time, time
+off the carriageway, rescues and the steepest grade actually stamped.
+
 ## Settlements
 
 [`src/world/settlements.rs`](../src/world/settlements.rs) sites and grows
