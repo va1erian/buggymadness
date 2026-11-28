@@ -163,8 +163,9 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut lines = text
         .lines()
         .enumerate()
-        .map(|(i, l)| (i + 1, l.trim()))
-        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'));
+        // A `#` starts a comment, on a line of its own or after an operation.
+        .map(|(i, l)| (i + 1, l.split('#').next().unwrap_or("").trim()))
+        .filter(|(_, l)| !l.is_empty());
     match lines.next() {
         Some((_, "texgen-recipe 1")) => {}
         Some((n, other)) => {
@@ -186,7 +187,12 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             return Err(format!("line {n}: nothing may follow `out`"));
         }
         if name == "size" {
-            let parsed: Vec<usize> = rest.iter().filter_map(|t| t.parse().ok()).collect();
+            let parsed: Vec<usize> = rest.iter().map_while(|t| t.parse().ok()).collect();
+            let parsed = if parsed.len() == rest.len() {
+                parsed
+            } else {
+                Vec::new()
+            };
             match parsed.as_slice() {
                 [w, h] if w == h && w.is_power_of_two() && (8..=1024).contains(w) => {
                     size = Some(*w)
@@ -307,6 +313,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             other => return Err(format!("line {n}: unknown operation `{other}`")),
         };
         args.finish()?;
+        check(&op).map_err(|problem| format!("line {n}: {problem}"))?;
         ops.push(op);
     }
     Ok(Recipe {
@@ -315,6 +322,64 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         slots: names.len(),
         outputs: outputs.ok_or("the recipe has no `out` line")?,
     })
+}
+
+/// Rejects argument values that read fine but would make the bake panic,
+/// hang or produce nonsense - so a recipe that parses always bakes.
+fn check(op: &Op) -> Result<(), String> {
+    let finite = |values: &[f32]| {
+        if values.iter().all(|v| v.is_finite()) {
+            Ok(())
+        } else {
+            Err("numbers must be finite".to_owned())
+        }
+    };
+    match *op {
+        Op::Noise {
+            octaves,
+            persistence,
+            ..
+        } => {
+            finite(&[persistence])?;
+            if !(1..=12).contains(&octaves) {
+                return Err("`octaves` must be from 1 to 12".to_owned());
+            }
+        }
+        Op::Cells { freq, jitter, .. } => {
+            finite(&[jitter])?;
+            if !(1..=1024).contains(&freq) {
+                return Err("`freq` must be from 1 to 1024".to_owned());
+            }
+            // Past 1 a point can leave its cell's neighbourhood, which is
+            // all the search looks at.
+            if !(0.0..=1.0).contains(&jitter) {
+                return Err("`jitter` must be from 0 to 1".to_owned());
+            }
+        }
+        Op::Flat(v) | Op::Pow(v) | Op::Step(v) => finite(&[v])?,
+        Op::Smooth(lo, hi) => {
+            finite(&[lo, hi])?;
+            if lo == hi {
+                return Err("`lo` and `hi` must differ".to_owned());
+            }
+        }
+        Op::Range(a, b, c, d) => {
+            finite(&[a, b, c, d])?;
+            if a == b {
+                return Err("`in_low` and `in_high` must differ".to_owned());
+            }
+        }
+        Op::Clamp(lo, hi) => {
+            finite(&[lo, hi])?;
+            if lo > hi {
+                return Err("`lo` must not be above `hi`".to_owned());
+            }
+        }
+        Op::Mad(mul, add) => finite(&[mul, add])?,
+        Op::Merge { amount, .. } | Op::Warp { amount, .. } => finite(&[amount])?,
+        Op::Wave { .. } | Op::Invert | Op::Store(_) | Op::Load(_) | Op::Unwarp => {}
+    }
+    Ok(())
 }
 
 impl Recipe {

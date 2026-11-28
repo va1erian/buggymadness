@@ -118,13 +118,22 @@ pub struct ChunkCache {
     morphs: HashMap<ChunkId, Vec<f32>>,
     /// The chunks' GPU copies, once [`Self::enable_gpu`] has been called -
     /// uploaded lazily by [`Self::upload`] on the main thread, and dropped
-    /// whenever the CPU mesh is replaced or leaves.
+    /// when the chunk leaves.
     gpu: Option<HashMap<ChunkId, Option<GpuMesh>>>,
+    /// Chunks whose CPU mesh has been rebuilt or relit since their GPU copy
+    /// was made. The old copy keeps drawing until [`Self::upload`] replaces
+    /// it, so a rebuild never opens a hole in the ground.
+    gpu_stale: HashSet<ChunkId>,
+    /// The centre of the last update, for uploading nearest first.
+    centre: Vec3,
     /// Background building, once [`Self::update_streaming`] has been used.
     streaming: Option<Streaming>,
     /// Bumped whenever the cache is cleared, so a chunk a worker finishes
     /// for the world (or spec) that was just thrown away is not installed.
     generation: u64,
+    /// `generation`, shared with queued jobs so one for a cleared
+    /// generation skips its build instead of holding up the pool.
+    live_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// A chunk built on a worker thread, on its way back to the cache.

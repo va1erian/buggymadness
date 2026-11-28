@@ -108,7 +108,7 @@ pub(super) fn build_chunk(
 }
 
 /// [`build_chunk`], also returning how many of the mesh's vertices are
-/// ground - grid, road and skirt - rather than scenery appended after.
+/// ground - grid and road - rather than skirt or scenery appended after.
 pub(super) fn build_chunk_counted(
     terrain: &Terrain,
     spec: ChunkSpec,
@@ -372,11 +372,13 @@ pub(super) fn build_chunk_counted(
         );
     }
 
+    // The skirt's hanging vertices get no geomorph, any more than scenery
+    // does: they only have to reach below the morphed edge, and morphing
+    // them by the edge's delta would fold the skirt flat at the seam.
+    let ground = vertices.len();
     if spec.skirt {
         add_skirt(&mut vertices, &mut indices, stride);
     }
-
-    let ground = vertices.len();
     if scenery_here(spec, (cx, cz), centre) {
         let mut scenery = scenery(terrain, spec, (cx, cz));
         bake_static_lighting(&mut scenery, terrain, sun);

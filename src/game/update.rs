@@ -349,8 +349,11 @@ impl Game {
             self.start_race(self.seed);
         }
         if is_key_pressed(KeyCode::Tab) {
-            self.start_race(Rng::from_clock().next_u64() % 1_000_000_000);
-            self.seed_input = self.seed.to_string();
+            // A new seed loads in the background, so `self.seed` only
+            // changes once it has; the title screen wants the new one now.
+            let seed = Rng::from_clock().next_u64() % 1_000_000_000;
+            self.seed_input = seed.to_string();
+            self.start_race(seed);
         }
         if is_key_pressed(KeyCode::M) || is_key_pressed(KeyCode::Escape) {
             self.seed_input = self.seed.to_string();

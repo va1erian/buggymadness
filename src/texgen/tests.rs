@@ -87,3 +87,34 @@ fn comments_and_defaults_work() {
     .unwrap();
     assert_eq!(recipe.texel(0.3, 0.6), [0.5, 0.75, 0.5, 0.75]);
 }
+
+/// Values that read as numbers but would make the bake panic or hang are
+/// refused when the recipe is read, so an override can never crash the
+/// game while baking.
+#[test]
+fn values_that_would_break_the_bake_are_refused() {
+    let base = "texgen-recipe 1\nsize 8 8\n";
+    for bad in [
+        "cells freq=0",
+        "cells freq=4 jitter=3",
+        "clamp lo=1 hi=0",
+        "clamp lo=nan",
+        "range in_low=0.5 in_high=0.5",
+        "smooth lo=0.2 hi=0.2",
+        "noise freq_x=2 freq_y=2 octaves=40",
+        "mad mul=inf",
+    ] {
+        let error = error_of(&format!("{base}{bad}\n"));
+        assert!(error.contains("line 3"), "`{bad}` gave: {error}");
+    }
+    assert!(error_of("texgen-recipe 1\nsize 256 x 256\n").contains("power of two"));
+}
+
+#[test]
+fn a_comment_can_follow_an_operation() {
+    let recipe = parse(
+        "texgen-recipe 1\nsize 8 8\nflat value=0.5 # half\nstore name=x\nout r=x g=x b=x a=x\n",
+    )
+    .unwrap();
+    assert_eq!(recipe.texel(0.1, 0.1), [0.5; 4]);
+}

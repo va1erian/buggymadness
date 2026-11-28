@@ -3,29 +3,40 @@
 use super::*;
 
 impl ChunkCache {
-    /// Uploads chunks that have no GPU copy yet. Main thread only; a no-op
-    /// until [`Self::enable_gpu`].
+    /// Uploads chunks that have no GPU copy yet, and replaces copies that
+    /// have gone stale, nearest first. Main thread only; a no-op until
+    /// [`Self::enable_gpu`].
     ///
-    /// While driving only a few go up per call: streamed chunks arrive at
-    /// the ring's far edge, where a frame's delay goes unseen, and a burst of
-    /// uploads in one frame was itself a 4 ms stall. A cache with nothing on
-    /// the GPU yet - a world just loaded - uploads everything at once.
+    /// Only a few go up per call while driving: streamed chunks arrive at the
+    /// ring's far edge, where a frame's delay goes unseen, a stale copy keeps
+    /// drawing until it is replaced, and a burst of uploads in one frame was
+    /// itself a 4 ms stall. A large backlog of missing chunks - a world just
+    /// loaded, or a restart that moved the start - goes up at once, since
+    /// each one missing is a hole.
     pub(crate) fn upload(&mut self) {
-        const UPLOADS_PER_FRAME: usize = 2;
+        const MISSING_PER_FRAME: usize = 6;
+        const STALE_PER_FRAME: usize = 4;
+        const BULK: usize = 24;
         let Some(gpu) = &mut self.gpu else { return };
-        let limit = if gpu.is_empty() {
-            usize::MAX
-        } else {
-            UPLOADS_PER_FRAME
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, self.centre);
+        let near_first = |ids: &mut Vec<ChunkId>| {
+            ids.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
         };
-        let pending: Vec<ChunkId> = self
+        let mut missing: Vec<ChunkId> = self
             .chunks
             .keys()
             .filter(|id| !gpu.contains_key(id))
             .copied()
-            .take(limit)
             .collect();
-        for id in pending {
+        near_first(&mut missing);
+        if missing.len() <= BULK {
+            missing.truncate(MISSING_PER_FRAME);
+        }
+        let mut stale: Vec<ChunkId> = self.gpu_stale.iter().copied().collect();
+        near_first(&mut stale);
+        stale.truncate(STALE_PER_FRAME);
+        for id in missing.into_iter().chain(stale) {
+            self.gpu_stale.remove(&id);
             let mesh = &self.chunks[&id];
             // An empty mesh has nothing to draw, but is done all the same.
             let uploaded = GpuMesh::upload(mesh, self.morphs.get(&id).map(|m| m.as_slice()));

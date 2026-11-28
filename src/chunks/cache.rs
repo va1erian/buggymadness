@@ -15,8 +15,11 @@ impl ChunkCache {
             morph_to: None,
             morphs: HashMap::new(),
             gpu: None,
+            gpu_stale: HashSet::new(),
+            centre: Vec3::ZERO,
             streaming: None,
             generation: 0,
+            live_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -55,10 +58,13 @@ impl ChunkCache {
         self.scenery_included.clear();
         self.scenery_scan_cursor = 0;
         self.relight_queue.clear();
+        self.gpu_stale.clear();
         if let Some(streaming) = &mut self.streaming {
             streaming.in_flight.clear();
         }
         self.generation += 1;
+        self.live_generation
+            .store(self.generation, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Swaps in a different spec at the same LOD level - a tuning-panel
@@ -119,6 +125,8 @@ impl ChunkCache {
         self.chunks.retain(|id, _| keep(id));
         let chunks = &self.chunks;
         self.morphs.retain(|id, _| chunks.contains_key(id));
+        self.gpu_stale.retain(|id| chunks.contains_key(id));
+        self.centre = centre;
         if let Some(gpu) = &mut self.gpu {
             gpu.retain(|id, _| chunks.contains_key(id));
         }
@@ -131,9 +139,19 @@ impl ChunkCache {
     /// Tiles in range that are not resident (nor, when streaming, already
     /// being built), nearest first.
     pub(super) fn wanted(&self, centre: Vec3) -> Vec<ChunkId> {
+        self.missing(centre, true)
+    }
+
+    /// Tiles in range that are not resident, nearest first - leaving out
+    /// those already being built when `skip_in_flight` is set.
+    pub(super) fn missing(&self, centre: Vec3, skip_in_flight: bool) -> Vec<ChunkId> {
         let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
         let radius = self.spec.radius;
-        let in_flight = self.streaming.as_ref().map(|s| &s.in_flight);
+        let in_flight = self
+            .streaming
+            .as_ref()
+            .filter(|_| skip_in_flight)
+            .map(|s| &s.in_flight);
         // Build nearest-first so the ground under the buggy is never missing.
         // Anything the exclusion square already covers (see
         // ChunkSpec::inner_exclude) is skipped outright: a finer level is
@@ -171,8 +189,8 @@ impl ChunkCache {
                 self.morphs.remove(&id);
             }
         }
-        if let Some(gpu) = &mut self.gpu {
-            gpu.remove(&id);
+        if self.gpu.as_ref().is_some_and(|gpu| gpu.contains_key(&id)) {
+            self.gpu_stale.insert(id);
         }
         if scenery {
             self.scenery_included.insert(id);
@@ -191,8 +209,8 @@ impl ChunkCache {
         for id in ids {
             if let Some(mesh) = self.chunks.get_mut(&id) {
                 relight_chunk(mesh, terrain, self.spec, id, self.sun);
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.remove(&id);
+                if self.gpu.as_ref().is_some_and(|gpu| gpu.contains_key(&id)) {
+                    self.gpu_stale.insert(id);
                 }
             }
         }

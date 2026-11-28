@@ -48,7 +48,11 @@ impl ChunkCache {
 
         let mut arrived = Vec::new();
         while let Ok(built) = streaming.receiver.try_recv() {
-            streaming.in_flight.remove(&built.id);
+            // A result from a cleared generation says nothing about the
+            // job now in flight for the same tile, if there is one.
+            if built.generation == self.generation {
+                streaming.in_flight.remove(&built.id);
+            }
             arrived.push(built);
         }
         let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
@@ -68,7 +72,12 @@ impl ChunkCache {
         }
 
         let mut jobs: Vec<ChunkId> = self.wanted(centre);
-        jobs.extend(self.scenery_mismatches(centre));
+        let in_flight = self.streaming.as_ref().map_or(0, |s| s.in_flight.len());
+        // Only rescan scenery when there is room to act on it: the scan
+        // moves on whether or not a mismatch it finds is rebuilt.
+        if in_flight + jobs.len() < in_flight_cap {
+            jobs.extend(self.scenery_mismatches(centre));
+        }
         for id in jobs {
             let streaming = self.streaming.as_mut().expect("set above");
             if streaming.in_flight.len() >= in_flight_cap {
@@ -83,9 +92,28 @@ impl ChunkCache {
                 self.morph_to,
                 self.generation,
             );
+            let live = Arc::clone(&self.live_generation);
             let sender = streaming.sender.clone();
             let job: Job = Box::new(move || {
-                let (mesh, morph, scenery) = build_full(&terrain, spec, morph_to, id, sun, centre);
+                // The cache was cleared while this job waited: skip it.
+                if live.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                    return;
+                }
+                // A chunk that panics while building comes back empty rather
+                // than taking its worker down and leaving the tile in flight
+                // forever.
+                let (mesh, morph, scenery) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        build_full(&terrain, spec, morph_to, id, sun, centre)
+                    }))
+                    .unwrap_or_else(|_| {
+                        let empty = Mesh {
+                            vertices: Vec::new(),
+                            indices: Vec::new(),
+                            texture: None,
+                        };
+                        (empty, None, false)
+                    });
                 let _ = sender.send(Built {
                     generation,
                     id,
@@ -121,9 +149,10 @@ impl ChunkCache {
     ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         self.settle(terrain.seed, centre, sun);
-        // Everything missing, and every resident chunk whose scenery no
-        // longer matches where the centre now is.
-        let mut wanted = self.wanted(centre);
+        // Everything missing - including tiles a worker is still building,
+        // which may not land in time - and every resident chunk whose
+        // scenery no longer matches where the centre now is.
+        let mut wanted = self.missing(centre, false);
         let spec = self.spec;
         wanted.extend(
             self.chunks
