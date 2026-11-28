@@ -1,0 +1,372 @@
+//! Drawing the game: shadow and reflection passes, the world and the HUD.
+
+use super::*;
+use crate::hud::HudInfo;
+use crate::{camera, config, debugview, gfx, hud, loading, perf, render, tuning};
+
+impl Game {
+    // -----------------------------------------------------------------------
+    // Draw
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn draw(&mut self) {
+        if self.screen == Screen::Racing && self.field_view.active {
+            self.draw_field_view();
+            return;
+        }
+        if self.screen == Screen::Loading {
+            let (stage, fraction) = loading::current();
+            let seed = self.loading.as_ref().map_or(self.seed, |l| l.seed);
+            hud::draw_loading(seed, stage, fraction, get_time() as f32, self.font.as_ref());
+            return;
+        }
+        perf::time("upload", || {
+            self.chunks.upload();
+            self.chunks_far.upload();
+        });
+
+        let camera3d = self.camera3d();
+        let time = get_time() as f32;
+        let sun = self.sun();
+        let sky = self.sky();
+
+        // Pass one: the world from the sun, into the shadow map. Only the near
+        // chunks are drawn - the shadow volume does not reach any further, and
+        // the rest would be wasted work.
+        perf::time("shadow", || self.shadow_pass(&camera3d, sun));
+
+        // Pass two: the world from the camera mirrored in the lake surface, into
+        // the reflection buffer the water shader samples.
+        perf::time("reflect", || self.reflection_pass(&camera3d, time, sun, &sky));
+
+        // Pass three: the world from the camera, into the offscreen scene target.
+        self.renderer.begin_scene(&camera3d);
+        perf::time("world", || self.draw_world(&camera3d, time, sun, &sky));
+
+        // Pass four: resolve the offscreen scene onto the screen through the
+        // bloom and tone mapping chain, then the interface on top of that.
+        perf::time("present", || {
+            self.renderer
+                .present(self.vehicle.speed() / self.tuning.top_speed)
+        });
+        hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
+        perf::time("hud", || self.draw_interface(&camera3d));
+
+        // Declared last, but macroquad renders root_ui at the very end of the
+        // frame, so the panel lands on top of the world and the HUD alike.
+        if self.show_tuning {
+            tuning::draw_panel(&mut self.tuning);
+        }
+    }
+
+    fn shadow_pass(&mut self, camera3d: &Camera3D, sun: Vec3) {
+        // Aim the shadow volume slightly ahead of the buggy, where the driver is
+        // looking, rather than centring it on the car. Skipped in noclip: there
+        // the "ahead" vector is the free camera's mouse-look direction, which
+        // can swing hard with a flick of the mouse - dragging the whole shadow
+        // volume sideways along with it, changing which chunks `meshes_near`
+        // counts as casters, and reading as nearby decorations' shadows
+        // jumping or changing shape with every look-around. The free camera's
+        // position alone moves smoothly (WASD), so anchoring to that with no
+        // look-ahead keeps the volume - and the shadows in it - stable while
+        // the view spins.
+        let focus = if self.noclip {
+            camera3d.position
+        } else {
+            let ahead = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
+            self.vehicle.pos + Vec3::new(ahead.x, 0.0, ahead.z) * 30.0
+        };
+
+        let extent = self.tuning.shadow_distance;
+        let buggy = render::buggy_mesh(&self.vehicle);
+        let cpu_buggies: Vec<_> = self
+            .cpu_drivers
+            .iter()
+            .map(|driver| render::buggy_mesh_coloured(&driver.vehicle, driver.colour))
+            .collect();
+        let retained = self.renderer.retained_available();
+        let ground = (!retained).then(|| self.chunks.meshes_near(focus, extent));
+        let casters = ground
+            .into_iter()
+            .flatten()
+            .chain(self.trackside.meshes_near(focus))
+            .chain(std::iter::once(&buggy))
+            .chain(cpu_buggies.iter());
+        let retained_ground = self.chunks.gpu_near(focus, extent);
+        self.renderer
+            .shadow_pass(focus, casters, &retained_ground, sun, extent);
+    }
+
+    /// Draws the world into the reflection buffer, from underneath the lake.
+    ///
+    /// This is the same scene as [`Game::draw_world`] minus the things that
+    /// would not survive being seen upside down through a rippling surface: the
+    /// water itself, the dust, and the procedural ground detail, which is fine
+    /// grain the ripples throw away anyway. The renderer clips everything below
+    /// the waterline for the duration of the pass, so the lake bed does not fold
+    /// up into the sky.
+    /// Whether any water lies within reach of `eye` - if not, nothing on
+    /// screen samples the reflection, and that whole pass (the world drawn a
+    /// second time) can be skipped. Sampled coarsely and cached until the
+    /// camera moves into another 64 m cell.
+    fn water_in_view(&mut self, eye: Vec3) -> bool {
+        const REACH: f32 = 1200.0;
+        const SAMPLES: i32 = 24;
+        let cell = ((eye.x / 64.0).floor() as i32, (eye.z / 64.0).floor() as i32);
+        if let Some((cached, seed, wet)) = self.water_near {
+            if cached == cell && seed == self.seed {
+                return wet;
+            }
+        }
+        let step = 2.0 * REACH / SAMPLES as f32;
+        let wet = (0..=SAMPLES).any(|i| {
+            (0..=SAMPLES).any(|j| {
+                let x = eye.x - REACH + i as f32 * step;
+                let z = eye.z - REACH + j as f32 * step;
+                self.terrain.height(x, z) < config::WATER_LEVEL
+            })
+        });
+        self.water_near = Some((cell, self.seed, wet));
+        wet
+    }
+
+    fn reflection_pass(
+        &mut self,
+        camera3d: &Camera3D,
+        time: f32,
+        sun: Vec3,
+        sky: &gfx::SkyPalette,
+    ) {
+        if !self.water_in_view(camera3d.position) {
+            return;
+        }
+        let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else {
+            return;
+        };
+        let look = camera3d.target - camera3d.position;
+        let forward = Vec2::new(look.x, look.z);
+        let fog_range = self.fog_range();
+
+        self.renderer.draw_sky(eye, sun, sky);
+
+        self.renderer
+            .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
+        // Only what is in front of the camera: the mirror flips height, not
+        // heading, so the same cone the main pass draws covers it.
+        if self.renderer.retained_available() {
+            let ground = self.chunks.gpu_visible(eye, forward);
+            self.renderer
+                .draw_retained(eye, 0.15, 0.0, sun, sky, fog_range, &ground);
+        } else {
+            for mesh in self.chunks.meshes_visible(eye, forward) {
+                draw_mesh(mesh);
+            }
+        }
+        draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
+
+        self.renderer
+            .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
+        draw_mesh(&render::buggy_mesh(&self.vehicle));
+        for driver in &self.cpu_drivers {
+            draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
+        }
+
+        self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
+        if let Some(mesh) = render::beacon_mesh(&self.course, &self.terrain, time) {
+            draw_mesh(&mesh);
+        }
+
+        self.renderer.end_reflection();
+    }
+
+    fn draw_world(&mut self, camera3d: &Camera3D, time: f32, sun: Vec3, sky: &gfx::SkyPalette) {
+        let eye = camera3d.position;
+        let fog_range = self.fog_range();
+
+        self.renderer.draw_sky(eye, sun, sky);
+
+        // Solid geometry, filling the depth buffer. The far ring is drawn
+        // first: its tiles never overlap the near ring's (see
+        // ChunkSpec::inner_exclude), so draw order between the two does not
+        // affect correctness, but drawing the coarser, more distant geometry
+        // first is the natural front-to-back order for early depth
+        // rejection once anything nearer covers it - not that either ring
+        // does today, but it costs nothing to have it already the right way
+        // round for when #63's geomorph band starts drawing both rings over
+        // the same ground on purpose.
+        self.renderer
+            .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
+        let forward = camera3d.target - camera3d.position;
+        let forward = Vec2::new(forward.x, forward.z);
+        if self.renderer.retained_available() {
+            let mut ground = self.chunks_far.gpu_visible(eye, forward);
+            ground.extend(self.chunks.gpu_visible(eye, forward));
+            self.renderer
+                .draw_retained(eye, 0.15, 1.0, sun, sky, fog_range, &ground);
+        } else {
+            for mesh in self.chunks_far.meshes_visible(eye, forward) {
+                draw_mesh(mesh);
+            }
+            for mesh in self.chunks.meshes_visible(eye, forward) {
+                draw_mesh(mesh);
+            }
+        }
+        draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
+
+        // Trackside furniture: painted, so only a hint of surface detail.
+        self.renderer
+            .bind_world(eye, 0.3, 0.05, sun, sky, fog_range);
+        for mesh in self.trackside.meshes_near(eye) {
+            draw_mesh(mesh);
+        }
+        if let Some(mesh) =
+            render::start_lights_mesh(&self.course, &self.terrain, self.countdown, self.clock)
+        {
+            draw_mesh(&mesh);
+        }
+
+        // The buggy gets a stronger highlight than the landscape: it is the one
+        // painted, glossy thing in the scene.
+        self.renderer
+            .bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
+        if self.camera.mode != camera::CameraMode::Cockpit {
+            draw_mesh(&render::buggy_mesh(&self.vehicle));
+        }
+        for driver in &self.cpu_drivers {
+            draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
+        }
+
+        // Then everything see-through, drawn last so it blends over the world.
+        self.renderer
+            .draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
+
+        self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
+        if let Some(mesh) = render::beacon_mesh(&self.course, &self.terrain, time) {
+            draw_mesh(&mesh);
+        }
+        // Dust billboards face the camera, so they need its basis vectors.
+        let forward = (camera3d.target - eye).normalize_or(Vec3::Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        if let Some(mesh) = self.dust.mesh(right, right.cross(forward)) {
+            draw_mesh(&mesh);
+        }
+
+        self.renderer.unbind();
+    }
+
+    fn draw_interface(&self, camera3d: &Camera3D) {
+        let font = self.font.as_ref();
+        match self.screen {
+            Screen::Title => {
+                // Blink the caret twice a second while the seed is being typed.
+                let blink = (get_time() * 2.0) as i64 % 2 == 0;
+                hud::draw_title(
+                    self.mode,
+                    &self.seed_input,
+                    self.records.best(self.mode, self.parsed_seed()),
+                    blink,
+                    font,
+                );
+            }
+            Screen::Loading => {}
+            Screen::Racing => self.draw_race_hud(camera3d),
+            Screen::Results => {
+                let splits: Vec<f32> = self.course.flags.iter().filter_map(|f| f.split).collect();
+                hud::draw_results(
+                    self.final_position,
+                    self.finish_time,
+                    self.records.best(self.course.mode, self.seed),
+                    self.new_record,
+                    &splits,
+                    font,
+                );
+            }
+        }
+    }
+
+    fn draw_race_hud(&self, camera3d: &Camera3D) {
+        let minimap = (!self.minimap_line.is_empty()).then(|| hud::Minimap {
+            line: &self.minimap_line,
+            player: Vec2::new(self.vehicle.pos.x, self.vehicle.pos.z),
+            rivals: self
+                .cpu_drivers
+                .iter()
+                .map(|d| {
+                    (
+                        Vec2::new(d.vehicle.pos.x, d.vehicle.pos.z),
+                        Color::new(d.colour.x, d.colour.y, d.colour.z, 1.0),
+                    )
+                })
+                .collect(),
+            target: self.course.target().map(|f| Vec2::new(f.pos.x, f.pos.z)),
+        });
+        let info = HudInfo {
+            minimap,
+            position: self.race_position().filter(|&(_, field)| field > 1),
+            clock: self.clock,
+            speed_kmh: self.vehicle.speed() * 3.6,
+            flags_taken: self.course.next,
+            flags_total: self.course.flags.len(),
+            target_noun: self.course.mode.target(),
+            seed: self.seed,
+            best: self.records.best(self.course.mode, self.seed),
+            target: self.course.target().map(|flag| flag.pos),
+            buggy: self.vehicle.pos,
+            camera: camera3d,
+            camera_label: if self.noclip {
+                "NOCLIP"
+            } else {
+                self.camera.mode.label()
+            },
+            fps: self.fps,
+            debug: self.show_debug.then(|| hud::DebugInfo {
+                throttle: self.last_controls.throttle,
+                steer: self.last_controls.steer,
+                boost: self.last_controls.boost,
+                handbrake: self.last_controls.handbrake,
+                grounded: self.vehicle.grounded_wheels(),
+                boost_charge: self.vehicle.boost,
+                position: self.vehicle.pos,
+            }),
+            message: self.countdown_message().or_else(|| self.message.clone()),
+            airtime: self.airtime,
+            boost: self.vehicle.boost,
+            boosting: self.vehicle.boosting,
+            paused: self.paused,
+            font: self.font.as_ref(),
+        };
+        hud::draw_race_hud(&info);
+    }
+
+    /// Draws the F4 field inspector instead of the usual scene: a straight-down
+    /// orthographic view of the whole generated arena, coloured by whichever
+    /// `WorldField` layer is selected.
+    ///
+    /// Bypasses `gfx::Renderer` entirely - the shadow pass, reflection pass and
+    /// bloom chain all exist to light a scene, and there is nothing to light
+    /// here, just raw field data drawn with macroquad's default vertex-coloured
+    /// material. That keeps this a self-contained detour from the normal draw
+    /// path rather than another mode threaded through the whole pipeline.
+    fn draw_field_view(&mut self) {
+        clear_background(BLACK);
+
+        let field = self.terrain.field();
+        let half_extent = debugview::layer_half_extent(field, self.field_view.layer);
+        let mesh = debugview::build_mesh(field, self.field_view.layer);
+
+        set_camera(&debugview::top_down_camera(half_extent));
+        draw_mesh(&mesh);
+        set_default_camera();
+
+        hud::draw_field_view_hud(self.field_view.layer.label(), self.font.as_ref());
+    }
+
+    /// The "3 / 2 / 1" banner, which takes priority over any other message.
+    fn countdown_message(&self) -> Option<(String, f32)> {
+        (self.countdown > 0.0).then(|| (format!("{}", self.countdown.ceil() as i32), 1.0))
+    }
+
+    fn parsed_seed(&self) -> u64 {
+        self.seed_input.parse().unwrap_or(0)
+    }
+}
