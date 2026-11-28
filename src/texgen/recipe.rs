@@ -167,7 +167,11 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'));
     match lines.next() {
         Some((_, "texgen-recipe 1")) => {}
-        Some((n, other)) => return Err(format!("line {n}: expected `texgen-recipe 1`, found `{other}`")),
+        Some((n, other)) => {
+            return Err(format!(
+                "line {n}: expected `texgen-recipe 1`, found `{other}`"
+            ))
+        }
         None => return Err("the recipe is empty".to_owned()),
     }
 
@@ -222,7 +226,9 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
                     "f2" => CellOut::F2,
                     "edge" => CellOut::Edge,
                     "id" => CellOut::Id,
-                    other => return Err(format!("line {n}: `out={other}` is not f1, f2, edge or id")),
+                    other => {
+                        return Err(format!("line {n}: `out={other}` is not f1, f2, edge or id"))
+                    }
                 },
             },
             "wave" => Op::Wave {
@@ -242,7 +248,10 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             "clamp" => Op::Clamp(args.number("lo", Some(0.0))?, args.number("hi", Some(1.0))?),
             "pow" => Op::Pow(args.number("exp", None)?),
             "invert" => Op::Invert,
-            "mad" => Op::Mad(args.number("mul", Some(1.0))?, args.number("add", Some(0.0))?),
+            "mad" => Op::Mad(
+                args.number("mul", Some(1.0))?,
+                args.number("add", Some(0.0))?,
+            ),
             "step" => Op::Step(args.number("edge", None)?),
             "merge" => Op::Merge {
                 mode: match args.text("mode").unwrap_or("add") {
@@ -269,8 +278,16 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
             }
             "load" => Op::Load(lookup(&mut args, "name")?),
             "warp" => {
-                let u = args.values.contains_key("u").then(|| lookup(&mut args, "u")).transpose()?;
-                let v = args.values.contains_key("v").then(|| lookup(&mut args, "v")).transpose()?;
+                let u = args
+                    .values
+                    .contains_key("u")
+                    .then(|| lookup(&mut args, "u"))
+                    .transpose()?;
+                let v = args
+                    .values
+                    .contains_key("v")
+                    .then(|| lookup(&mut args, "v"))
+                    .transpose()?;
                 Op::Warp {
                     u,
                     v,
@@ -352,8 +369,13 @@ impl Recipe {
                 }
                 Op::Store(slot) => slots[slot] = x,
                 Op::Load(slot) => x = slots[slot],
-                Op::Warp { u: su, v: sv, amount } => {
-                    let shift = |slot: Option<usize>| slot.map_or(0.0, |s| (slots[s] * 2.0 - 1.0) * amount);
+                Op::Warp {
+                    u: su,
+                    v: sv,
+                    amount,
+                } => {
+                    let shift =
+                        |slot: Option<usize>| slot.map_or(0.0, |s| (slots[s] * 2.0 - 1.0) * amount);
                     wu = u + shift(su);
                     wv = v + shift(sv);
                 }

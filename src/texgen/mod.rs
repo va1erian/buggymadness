@@ -144,7 +144,10 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 
 /// The recipes built into the executable, by name.
 const BUILT_IN: [(&str, &str); 2] = [
-    ("ground", include_str!("../../assets/textures/ground.recipe")),
+    (
+        "ground",
+        include_str!("../../assets/textures/ground.recipe"),
+    ),
     ("rock", include_str!("../../assets/textures/rock.recipe")),
 ];
 

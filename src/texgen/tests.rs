@@ -40,9 +40,9 @@ fn every_channel_has_detail() {
             .map(|i| recipe.texel((i % 20) as f32 / 20.0 + 0.01, (i / 20) as f32 / 20.0 + 0.02))
             .collect();
         for k in 0..4 {
-            let (lo, hi) = samples
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(lo, hi), s| (lo.min(s[k]), hi.max(s[k])));
+            let (lo, hi) = samples.iter().fold((f32::MAX, f32::MIN), |(lo, hi), s| {
+                (lo.min(s[k]), hi.max(s[k]))
+            });
             assert!(hi - lo > 0.2, "{name} channel {k} spans only {lo}..{hi}");
         }
     }
@@ -55,8 +55,10 @@ fn error_of(text: &str) -> String {
 #[test]
 fn a_recipe_needs_its_header_size_and_outputs() {
     assert!(error_of("size 8 8\n").contains("texgen-recipe 1"));
-    assert!(error_of("texgen-recipe 1\nflat value=1\nstore name=a\nout r=a g=a b=a a=a\n")
-        .contains("size"));
+    assert!(
+        error_of("texgen-recipe 1\nflat value=1\nstore name=a\nout r=a g=a b=a a=a\n")
+            .contains("size")
+    );
     assert!(error_of("texgen-recipe 1\nsize 8 8\nflat value=1\nstore name=a\n").contains("out"));
     assert!(error_of("texgen-recipe 1\nsize 12 12\n").contains("power of two"));
 }
