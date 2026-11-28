@@ -70,6 +70,52 @@ pub(crate) const ROAD_FILL: u8 = 12;
 /// over dry ground" apart from "spans open water" without re-deriving it.
 pub(crate) const ROAD_BRIDGE: u8 = 13;
 
+/// What a road's carriageway is made of. The earthwork classes above say how
+/// the road meets the ground; this says what the tyres roll on. A sealed
+/// tarmac surface grips hard and rolls smooth; a dirt one is looser, drags
+/// more and is bumpy (see `crate::vehicle`'s surface tables).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pavement {
+    Tarmac,
+    Dirt,
+}
+
+/// How far a dirt road's surface classes sit above their tarmac
+/// counterparts: [`ROAD_FLAT`]..=[`ROAD_BRIDGE`] are tarmac, and
+/// `DIRT_FLAT`..=`DIRT_BRIDGE` (`14..=17`) the same four earthworks on dirt.
+const DIRT_OFFSET: u8 = 4;
+/// [`ROAD_FLAT`], on dirt.
+pub(crate) const DIRT_FLAT: u8 = ROAD_FLAT + DIRT_OFFSET;
+/// [`ROAD_BRIDGE`], on dirt - the last road class.
+pub(crate) const DIRT_BRIDGE: u8 = ROAD_BRIDGE + DIRT_OFFSET;
+
+/// The surface class for a road station of earthwork class `earthwork`
+/// (one of the `ROAD_*` constants) paved with `pavement`.
+pub(crate) fn road_class(earthwork: u8, pavement: Pavement) -> u8 {
+    match pavement {
+        Pavement::Tarmac => earthwork,
+        Pavement::Dirt => earthwork + DIRT_OFFSET,
+    }
+}
+
+/// What a road surface class is paved with, or `None` off the road.
+pub(crate) fn pavement(surface_class: u8) -> Option<Pavement> {
+    match surface_class {
+        ROAD_FLAT..=ROAD_BRIDGE => Some(Pavement::Tarmac),
+        DIRT_FLAT..=DIRT_BRIDGE => Some(Pavement::Dirt),
+        _ => None,
+    }
+}
+
+/// The earthwork class (`ROAD_FLAT`..=`ROAD_BRIDGE`) of a road surface class,
+/// whatever it is paved with; anything that is not a road comes back as is.
+pub(crate) fn earthwork(surface_class: u8) -> u8 {
+    match surface_class {
+        DIRT_FLAT..=DIRT_BRIDGE => surface_class - DIRT_OFFSET,
+        other => other,
+    }
+}
+
 /// The chunk mesher's albedo override for a road surface class, or `None`
 /// for anything that isn't one - see `chunks::build_chunk`, the only
 /// caller. A flat, hand-picked palette rather than anything procedural:
@@ -81,7 +127,7 @@ pub(crate) const ROAD_BRIDGE: u8 = 13;
 /// that ask deliverable without a fragment-shader rewrite, not the whole
 /// thing.
 pub(crate) fn albedo_tint(surface_class: u8) -> Option<Vec3> {
-    match surface_class {
+    match earthwork(surface_class) {
         ROAD_FLAT => Some(Vec3::new(0.42, 0.40, 0.36)), // packed gravel
         ROAD_CUT => Some(Vec3::new(0.34, 0.33, 0.32)),  // exposed rock face
         ROAD_FILL => Some(Vec3::new(0.36, 0.28, 0.20)), // raised earth bank
@@ -158,7 +204,7 @@ pub(crate) fn ground_material(sand: f32) -> f32 {
 pub(super) const MATERIAL_BAND: f32 = 0.2;
 
 pub(crate) fn material_code(surface_class: u8, weight: f32) -> f32 {
-    let class = match surface_class {
+    let class = match earthwork(surface_class) {
         ROAD_FLAT => 0.0,
         ROAD_CUT => 1.0,
         ROAD_FILL => 2.0,

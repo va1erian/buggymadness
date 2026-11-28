@@ -42,6 +42,19 @@ pub(super) fn add_skirt(vertices: &mut Vec<Vertex>, indices: &mut Vec<u16>, stri
         for channel in &mut vertex.color[..3] {
             *channel = (*channel as f32 * DARKEN) as u8;
         }
+        if vertex.normal.w <= -0.5 {
+            // A race-track vertex's alpha holds its dirt share, not a road
+            // material code (see `corridor::track_vertex`); once the flag in
+            // `normal.w` is cleared below, the shader would read it as one.
+            let road: [u8; 4] = Color::new(
+                0.0,
+                0.0,
+                0.0,
+                road_geometry::material_code(road_geometry::ROAD_FLAT, 1.0),
+            )
+            .into();
+            vertex.color[3] = road[3];
+        }
         vertex.normal = Vec3::NEG_Y.extend(0.0);
         vertex
     };

@@ -34,6 +34,9 @@ use crate::noise::Rng;
 use crate::route::Route;
 use crate::terrain::Terrain;
 
+mod dirt;
+pub(crate) use dirt::*;
+
 /// Routing profile for the circuit: the graded road's width and curvature,
 /// with a steeper aversion to grade, since every climb is driven flat out.
 pub(crate) const RACE: RoadProfile = RoadProfile {

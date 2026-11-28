@@ -38,6 +38,7 @@ use macroquad::math::{Vec2, Vec3};
 use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_DEEP_DEPTH, WATER_LEVEL};
 use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
 use crate::ribbon::Ribbon;
+use crate::world::circuit::DirtSectors;
 use crate::world::{biomes, edge_fade, WorldField};
 
 mod shading;
@@ -204,6 +205,9 @@ pub struct Terrain {
     /// its first - also the first entry of `road_centrelines`. `None` if no
     /// circuit could be laid out on this seed.
     race_circuit: Option<Vec<Vec2>>,
+    /// Where the race circuit runs on dirt rather than tarmac, by arc length
+    /// along its ribbon. Empty without a circuit.
+    race_dirt: DirtSectors,
 }
 
 /// How close a network road may come to the race circuit, in metres, before
@@ -255,6 +259,7 @@ impl Terrain {
             road_links: Vec::new(),
             road_ribbons: Vec::new(),
             race_circuit: None,
+            race_dirt: DirtSectors::default(),
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -289,13 +294,14 @@ impl Terrain {
         if let Some(circuit) = &circuit {
             // Stamped last so it wins any tie in the overlay, and listed
             // first so its ribbon wins any overlap in the mesher.
-            let surface = crate::world::road_geometry::stamp_circuit(
+            let (surface, dirt) = crate::world::road_geometry::stamp_circuit(
                 &terrain,
                 circuit,
                 &crate::world::circuit::RACE,
                 &mut stamped.overlay,
             );
             terrain.race_circuit = Some(surface.stations.clone());
+            terrain.race_dirt = dirt;
             stamped.stations.insert(0, surface.stations);
             stamped.sections.insert(0, surface.sections);
         }
@@ -403,6 +409,11 @@ impl Terrain {
     /// position of its `.0` site and the last that of its `.1`.
     pub fn race_circuit(&self) -> Option<&[Vec2]> {
         self.race_circuit.as_deref()
+    }
+
+    /// The race circuit's dirt sectors - see [`crate::world::circuit::DirtSectors`].
+    pub(crate) fn race_dirt(&self) -> &DirtSectors {
+        &self.race_dirt
     }
 
     pub fn road_links(&self) -> &[(usize, usize)] {

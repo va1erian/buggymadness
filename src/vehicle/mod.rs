@@ -33,67 +33,14 @@ use macroquad::math::{Quat, Vec2, Vec3};
 use crate::config::*;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
-use crate::world::{biomes, road_geometry};
 
 mod body;
 mod integrate;
 mod steering;
+mod surface;
 mod wheels;
 
-/// Surface class of the biome archetype whose ground is the least willing
-/// to hold a tyre - wetland, marsh underfoot rather than the mesa/savannah/
-/// dune/alpine/boreal ground the buggy otherwise drives on everywhere.
-const WETLAND_SURFACE_CLASS: u8 = biomes::ARCHETYPES[biomes::WETLAND].surface_class;
-
-/// Multiplier on [`Tuning::tyre_grip`] for whatever [`Terrain::surface_class`]
-/// reports under a wheel's contact point - the water scale just above this
-/// function's own call site is the existing hook this follows (#33's own
-/// framing): one more field lookup, keyed off the same per-wheel contact
-/// point rather than a second raycast or anything expensive.
-///
-/// A road corridor (any of `road_geometry`'s `ROAD_*` classes - flat, cut,
-/// fill or a bridge deck all drive the same once you're on them) grips
-/// noticeably better than open ground: it's the whole reason a road gets
-/// built rather than just driving cross-country, and this is what makes a
-/// lap along the network measurably faster and easier to hold a line on
-/// than the same route off it, per the issue's own acceptance test.
-/// Wetland is the one archetype that should feel noticeably worse - soft,
-/// waterlogged ground - so the drop at a road's own verge (gravel to
-/// marsh) reads as sudden rather than merely gradual. Every other biome
-/// archetype (and bare, unclaimed ground) stays at the tuning panel's own
-/// baseline grip, `1.0` - this hook is for surfaces that are distinctly
-/// better or worse than "ordinary," not a full per-biome grip table
-/// nothing has asked for yet.
-fn grip_scale_for_surface(surface: u8) -> f32 {
-    match surface {
-        road_geometry::ROAD_FLAT
-        | road_geometry::ROAD_CUT
-        | road_geometry::ROAD_FILL
-        | road_geometry::ROAD_BRIDGE => 1.35,
-        WETLAND_SURFACE_CLASS => 0.75,
-        _ => 1.0,
-    }
-}
-
-/// Multiplier on [`Tuning::rolling_resistance`] for the surface under a
-/// wheel - a packed road corridor drags less than open ground the same way
-/// a real sealed or graded surface does, which is the other half (grip
-/// alone only makes a road easier to *hold*, not faster to *cross*) of "a
-/// lap driven along the network is measurably faster than the same route
-/// cross-country." Wetland drags more, for the same reason it grips less:
-/// soft, waterlogged ground actually resists rolling through it. Applied
-/// alongside [`grip_scale_for_surface`] at the same call site, the same
-/// per-wheel surface lookup feeding both rather than a second one.
-fn rolling_resistance_scale_for_surface(surface: u8) -> f32 {
-    match surface {
-        road_geometry::ROAD_FLAT
-        | road_geometry::ROAD_CUT
-        | road_geometry::ROAD_FILL
-        | road_geometry::ROAD_BRIDGE => 0.6,
-        WETLAND_SURFACE_CLASS => 1.6,
-        _ => 1.0,
-    }
-}
+use surface::*;
 
 /// Where a wheel lives on the chassis and what it is allowed to do.
 #[derive(Clone, Copy)]
@@ -125,6 +72,9 @@ pub struct Wheel {
     /// Surface class under the contact point - see [`Terrain::surface_class`]
     /// and [`grip_scale_for_surface`].
     pub surface: u8,
+    /// Height of the bumps this wheel rides over, in metres, easing towards
+    /// what [`Self::surface`] calls for - see [`ease_bumpiness`].
+    pub bumpiness: f32,
 }
 
 impl Wheel {
@@ -141,6 +91,7 @@ impl Wheel {
             spin: 0.0,
             in_water: false,
             surface: 0,
+            bumpiness: 0.0,
         }
     }
 

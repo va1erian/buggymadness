@@ -49,18 +49,21 @@ pub(super) fn emit_corridor(
                     .field()
                     .overlay()
                     .sample(origin_x + v.pos.x, origin_z + v.pos.y);
-                let surface = if under.surface == road_geometry::ROAD_BRIDGE {
-                    road_geometry::ROAD_BRIDGE
-                } else {
-                    road_geometry::ROAD_FLAT
-                };
+                // Only the earthwork matters to how a road vertex is drawn.
+                let surface =
+                    if road_geometry::earthwork(under.surface) == road_geometry::ROAD_BRIDGE {
+                        road_geometry::ROAD_BRIDGE
+                    } else {
+                        road_geometry::ROAD_FLAT
+                    };
                 (surface, 1.0)
             });
             if let (Kind::Track(second_half), Some(race)) = (v.kind, race) {
                 let mut vertex = vertex_at(column, row, Some((road_geometry::ROAD_FLAT, 1.0)));
                 let world = origin + v.pos;
                 if let Some(at) = race.locate(world, &race_rows) {
-                    vertex = track_vertex(vertex, at, race.length(), second_half);
+                    let dirt = terrain.race_dirt().dirtiness(at.s);
+                    vertex = track_vertex(vertex, at, race.length(), second_half, dirt);
                 }
                 vertices.push(vertex);
                 return (vertices.len() - 1) as u16;
@@ -92,12 +95,17 @@ pub(super) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 /// so the shader can paint lines, kerbs and the start grid; the sun
 /// visibility moves into the normal's `w` (as `-1 - sun`, which also flags
 /// the vertex as track); sky openness is taken as open. The colour carries
-/// the road's signed curvature in green, for where kerbs go.
+/// the road's signed curvature in green, for where kerbs go, and its alpha -
+/// a road material code on any other road vertex, which the track shading
+/// never reads - how much of the surface is dirt (`dirt`, `0..1`, see
+/// [`crate::world::circuit::DirtSectors::dirtiness`]), scaled by `0.85` to
+/// stay inside the shader's `material < 0.9` road range.
 pub(super) fn track_vertex(
     mut vertex: Vertex,
     at: ribbon::TrackPoint,
     length: f32,
     second_half: bool,
+    dirt: f32,
 ) -> Vertex {
     let sun = vertex.uv.y;
     // Keep each half of the lap's arc length continuous: see `Kind::Track`.
@@ -115,7 +123,7 @@ pub(super) fn track_vertex(
         vertex.color[0],
         (curvature * 255.0).round() as u8,
         vertex.color[2],
-        vertex.color[3],
+        (dirt.clamp(0.0, 1.0) * 0.85 * 255.0).round() as u8,
     ];
     vertex
 }
