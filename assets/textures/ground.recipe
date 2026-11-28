@@ -1,0 +1,48 @@
+texgen-recipe 1
+# The ground detail texture. The world shader mixes its four channels per
+# material: grass and earth take the grain and tufts, gravel the pebbles,
+# dry ground the cracks. See src/texgen/recipe.rs for the language.
+size 256 256
+
+# r - soil grain: busy noise, a little contrast.
+noise freq_x=16 freq_y=16 octaves=5 persistence=0.55 seed=11
+smooth lo=0.15 hi=0.85
+store name=grain
+
+# g - grass tufts: fine ridged blades, thickened by a coarser clump mask so
+# there are thick patches and thin ones.
+noise freq_x=6 freq_y=6 octaves=2 seed=23
+mad mul=0.6
+store name=clumps
+noise freq_x=48 freq_y=48 octaves=2 ridged=1 seed=29
+mad mul=0.7 add=-0.25
+merge mode=add with=clumps
+clamp
+store name=tufts
+
+# b - pebbles: each Worley cell a dome, with a shade of its own so gravel
+# reads as many stones rather than one bumpy sheet.
+cells freq=40 jitter=0.9 seed=37 out=id
+mad mul=0.45 add=0.55
+store name=shade
+cells freq=40 jitter=0.9 seed=37 out=f1
+mad mul=-1.6 add=1
+clamp
+pow exp=0.5
+merge mode=multiply with=shade
+store name=pebbles
+
+# a - cracks: thin lines where two Worley cells meet, the lookup pushed
+# about by noise so they wander.
+noise freq_x=8 freq_y=8 octaves=2 seed=41
+store name=wander_u
+noise freq_x=8 freq_y=8 octaves=2 seed=43
+store name=wander_v
+warp u=wander_u v=wander_v amount=0.012
+cells freq=9 jitter=0.85 seed=47 out=edge
+smooth lo=0 hi=0.09
+invert
+store name=cracks
+unwarp
+
+out r=grain g=tufts b=pebbles a=cracks

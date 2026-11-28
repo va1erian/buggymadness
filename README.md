@@ -2,8 +2,8 @@
 
 A 3D off-road flag rally in Rust. Spawn on a procedurally generated landscape,
 collect every flag in order, and try to beat your own time on that seed. A
-second mode, the road race, lays the start grid and every checkpoint along the
-seed's road network instead.
+second mode, the road race, puts you on the seed's own race circuit against a
+field of CPU drivers.
 
 The world comes entirely from a 64-bit seed, so a course can be shared,
 replayed, and raced against a stored personal best.
@@ -30,6 +30,10 @@ cargo run --release
 | `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
 | `--road-flight` | Fly along the longest road and report frame-time percentiles while chunks stream |
 | `--no-ribbon` | Draw roads with the old grid tessellation instead of the ribbon mesh, for A/B comparison |
+| `--map` | Save top-down PNGs of the seed's world and course (with `--road-race`, the circuit coloured by grade), then exit |
+| `--race-sim [n]` | Drive the road race headless with the autopilot on `n` seeds from `--seed`; with `FIELD=5` set, a whole field with traffic |
+| `--race-tour` | Screenshot the road race from a driver's eye all round the lap, then exit |
+| `--textures` | Save the baked detail textures' channels as PNGs, then exit |
 
 ## Controls
 
@@ -57,20 +61,26 @@ analog triggers for throttle and brake, left bumper for handbrake, right
 bumper for boost, and `Start` to pause.
 
 On the title screen, type digits to set a seed, `Tab` for a random one, `M` to
-switch between the flag rally and the road race, `Enter` to drive. Fastest times
+switch between the road race (the default) and the flag rally, `Enter` to drive. Fastest times
 are stored per seed and mode in `records.txt` next to the executable.
 
 ### Road race
 
-The route is picked out of the seed's road network: a closed lap if the roads
-loop back on themselves (the usual case), otherwise a there-and-back along the
-longest suitable run of road. Of the laps available it takes the cleanest one -
-no near-reversal at a junction, no stretch running back alongside itself - then
-the one nearest 2 km. You start on the road, CPU drivers line up in
-pairs behind you, and the checkpoints - about one every 180 m, the last of them
-the finish - sit on the road's centreline. Each CPU drives the route on its own
-rather than chasing the player's next checkpoint. A seed whose roads offer no
-route worth racing falls back to the flag rally, with a banner saying so.
+Every seed has a race circuit of its own: a closed loop of 3-4 km laid out to
+pass through several biome provinces - forest, savannah, desert, alpine rock,
+wetland - with a smooth, gently graded profile (no more than a 10% climb) and a
+wide asphalt carriageway with edge lines and kerbs on the tight bends. You
+start from pole with the field on the grid behind you under the start gantry;
+its lights count down and turn green. About sixteen checkpoint gates span the
+road round the lap - the one to make for glows yellow - and the last is the
+finish line back under the gantry.
+
+The CPU drivers each have their own pace and preferred line, see each other
+and pass where there is room, and the cars knock into each other rather than
+through. The HUD shows your place and a minimap of the circuit with every car
+on it; a crash (or `R`) puts you back on the track facing the right way. See
+[World generation](docs/world-generation.md)'s "Race circuit" for how the
+circuit is laid out.
 
 ## How it works
 
@@ -103,13 +113,14 @@ why.
 - River channels carved by erosion are dry. The water system is a single
   global plane, with nowhere for water at varying altitude to live, so they
   read as gravel washes rather than flowing streams.
+- Cars knock into each other as simple circles - a push apart and a soft
+  trade of closing speed - not as rigid bodies.
 - Roads are stamped into the height field (so physics reads them directly)
   and drawn as a dedicated ribbon mesh cut out of the terrain grid (see
   [World generation](docs/world-generation.md)'s "Road network"): flat across
-  the carriageway, with a true curved outline. There is still no texture or UV
-  pipeline, so the road's grain is procedural noise like the rest of the
-  ground, and junctions where several roads meet are handled by simply
-  overlapping the ribbons (no bespoke junction geometry). `--no-ribbon`
+  the carriageway, with a true curved outline. Junctions where several
+  network roads meet are handled by simply overlapping the ribbons (no
+  bespoke junction geometry); the race circuit never meets one. `--no-ribbon`
   restores the old grid tessellation for comparison.
 - miniquad ties the depth test to depth writes, so there is no "test but do not
   write" pass. Transparent surfaces write depth and are simply drawn last.

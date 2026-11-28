@@ -5,7 +5,7 @@ that matters:
 
 - **Dynamic shadows** - the world is rendered from the sun into a 4096x4096 map
   (depth packed into two colour channels, since there is no depth texture to
-  sample), filtered with 25-tap PCF. The lookup is normal-offset rather than
+  sample), filtered with a widely spaced 9-tap PCF. The lookup is normal-offset rather than
   depth-biased, which is what lets the bias stay small enough to keep contact
   shadows attached to the things casting them. The volume's half-width around
   the shadow focus (just ahead of the buggy) is tunable from the `F2` panel
@@ -27,9 +27,39 @@ that matters:
   sky in this bake, since they are lit by the shadow map every frame instead.
 - **Lighting** - per pixel, with hemisphere ambient, Blinn-Phong highlights, and
   sun-tinted aerial perspective.
-- **Surface detail** - value-noise fBm evaluated in the fragment shader at two
-  scales, perturbing both albedo and normal, faded out with distance before it
-  can alias. There are no image assets anywhere in the project.
+- **Surface detail** - baked procedural textures, after the approach of the
+  [miniscent](https://github.com/va1erian/miniscent) texture generator:
+  each texture is a plain-text recipe
+  ([`assets/textures/ground.recipe`](../assets/textures/ground.recipe),
+  [`rock.recipe`](../assets/textures/rock.recipe)) that stacks tiling
+  operators (gradient fBm, ridged and stretched noise, Worley F1, cell edges
+  and per-cell shade, warps, remaps and merges), interpreted by
+  [`src/texgen/recipe.rs`](../src/texgen/recipe.rs), whose module doc lists
+  the language. They bake into two 256x256 RGBA textures at start-up - *ground* (soil grain, grass tufts,
+  pebbles, dried-mud cracks) and *rock* (strata, asphalt aggregate, sand
+  ripples, stains) - uploaded mipmapped with repeat wrapping. The world shader
+  mixes channels per material: grass, bare earth, sand (the dune archetype's
+  weight rides in the vertex's material code), rock strata projected from the
+  side on steep faces, gravel on network roads, and broad stains everywhere so
+  no tile reads as a repeat. The bump comes from the same texels (two extra
+  taps for the gradient) and fades out close in; the albedo detail, being
+  mipmapped, holds to a few hundred metres. `--textures` writes every channel
+  out as a PNG; the recipes are built into the executable, but a copy in
+  `assets/textures/` under the working directory overrides them, so one can
+  be edited and re-exported without a rebuild. There are still no image assets anywhere in the project.
+- **The race track** - the circuit's carriageway is its own corridor kind;
+  each of its vertices carries its lateral offset and arc length in the texture
+  coordinate (its sun visibility moves to the normal's `w`, which also flags
+  it) and the road's curvature in the colour. From those the shader paints
+  asphalt with a rubbered line, white edge lines, red and white kerbs on
+  tight bends, the chequered start line and the grid boxes behind it. The
+  checkpoint gates, start gantry and lights, grandstand, marker posts, tyre
+  walls and billboards are ordinary lit geometry
+  ([`src/trackside.rs`](../src/trackside.rs), [`src/render/`](../src/render/)).
+- **Scenery** - scattered per biome ([`chunks::scenery`](../src/chunks/)):
+  conifers, cacti, dry scrub, grass clumps, reeds, broadleaf trees and
+  boulders, each archetype with its own density and mix. Foliage lobes and
+  stones are faceted blobs (`MeshBuilder::blob`) rather than boxes.
 - **HUD font** - the game ships no font file. At startup it looks for Impact,
   then a couple of plain bold sans-serifs, wherever the host OS keeps its
   fonts, and uses whichever loads first; on a machine with none of them it
@@ -69,14 +99,23 @@ that matters:
   sharply by local steepness on mountains, where the far ring's much
   coarser 16 m lattice can otherwise sit metres above the true heightfield
   and poke through the near ring's finer one. On top of that,
-  `chunks::geomorph_seam` blends near-ring vertices within a thin band of
-  the near ring's own outer edge towards the far ring's actual rendered
-  height at that point, every frame, so a straight run towards the
-  boundary sees a smooth ramp rather than a pop the instant a tile streams
-  out - reading the blend's fine-height side off a coarse lattice (the same
-  bake-then-interpolate trick used for baked sky/sun lighting) rather than
-  evaluating the true heightfield per vertex is what keeps a full-tile,
-  every-frame pass affordable.
+  near-ring vertices within a thin band of the near ring's own outer edge
+  blend towards the far ring's rendered height there, so a straight run
+  towards the boundary sees a smooth ramp rather than a pop the instant a
+  tile streams out. Each near-ring vertex is built with its delta to the
+  far surface (`chunks::morph_deltas`, a second vertex stream), and the
+  vertex shader applies it by how deep into the band the vertex lies
+  relative to the camera. Only the weight depends on the camera, so the
+  meshes themselves never change after they are built.
+
+  Chunks are built on a pool of worker threads (`ChunkCache::update_streaming`)
+  and uploaded once into immutable GPU buffers (`gpu::GpuMesh`), then drawn
+  straight through miniquad in one render pass per frame pass. macroquad's
+  `draw_mesh` re-copies and re-uploads every vertex on every call and ends
+  its render pass after each batch, which on the multisampled scene target
+  also meant a full-screen resolve per batch: together they held the game
+  under 60 fps. Small, changing meshes (the buggies, flags, dust, water,
+  sky) still go through macroquad.
 
   Both rings can reach into the hundreds of resident tiles, so both are
   frustum-culled at draw time (a coarse horizontal cone test around the
@@ -112,7 +151,10 @@ that matters:
   and a hard sun glint. The one piece missing from the
   original setup is a refraction target - there is no second copy of the scene
   to sample - so the view into the water stays analytic. The reflection and its
-  glint follow the tunable sun like everything else.
+  glint follow the tunable sun like everything else. The reflection pass -
+  the world drawn a second time - is culled to the view cone, and skipped
+  outright when no water lies within 1.2 km of the camera (sampled coarsely,
+  cached per 64 m camera cell).
 
   This mesh is itself only the *near* LOD: it is a fixed-size grid that
   follows the camera (`gfx::WATER_EXTENT`, 620 m across), so a distant lake's
@@ -126,7 +168,9 @@ that matters:
   it costs nothing extra at render time and needs no LOD tier of its own -
   a lake reads as water at any distance the terrain itself streams to,
   animated up close and a flat, correctly-coloured bed everywhere past that.
-- **Post** - the scene renders 1.5x oversampled with 4x MSAA, then goes through
+- **Post** - the scene renders with 4x MSAA (it used to be 1.5x oversampled
+  as well; with mipmapped detail textures only edges needed antialiasing, and
+  MSAA covers those), then goes through
   a bright pass, a separable Gaussian bloom, ACES tone mapping, saturation
   recovery, a speed-driven radial blur and a vignette.
 
@@ -134,3 +178,12 @@ Terrain is that same layered function everywhere - analytic base, baked
 residual, ridge term (see [World generation](world-generation.md)) - never a
 stored heightmap. The physics samples exactly what the renderer tessellates, so
 what you drive on is exactly what you see.
+
+## Shader compatibility
+
+GLSL ES treats `packed` as a reserved word, and some drivers enforce it. A
+helper once named a parameter that, the world and shadow-depth materials
+failed to compile on those drivers, and the game silently fell back to
+macroquad's flat, unlit default - which looks like a smeared, untextured world
+rather than an error. If the world ever looks unlit, check the console for
+`shader '...' failed to compile` first.

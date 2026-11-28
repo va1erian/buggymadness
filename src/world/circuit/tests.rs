@@ -1,0 +1,59 @@
+//! Tests for the race circuit generator.
+
+use super::*;
+
+/// The steepest the stamped circuit climbs over any 8 m of centreline.
+fn steepest(terrain: &Terrain) -> (f32, Vec2) {
+    let route = Route::new(terrain.race_circuit().unwrap().to_vec(), true).unwrap();
+    let mut worst = (0.0f32, Vec2::ZERO);
+    let mut s = 0.0;
+    while s < route.length() {
+        let (a, b) = (route.at(s).0, route.at(s + 8.0).0);
+        let grade =
+            (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs() / a.distance(b).max(1e-3);
+        if grade > worst.0 {
+            worst = (grade, a);
+        }
+        s += 2.0;
+    }
+    worst
+}
+
+/// The circuit is generated on every seed, tours several biome
+/// provinces, and never climbs steeper than its design grade - read back
+/// from the stamped terrain, which is what the buggy actually drives on.
+#[test]
+fn every_circuit_is_a_gentle_multi_biome_loop() {
+    for seed in [1u64, 37, 1000] {
+        let terrain = Terrain::new(seed);
+        let circuit = terrain.race_circuit().expect("every seed has a circuit");
+        let (biomes, _) = biome_tour(&terrain, circuit, 120.0);
+        assert!(
+            biomes >= 3,
+            "seed {seed}: the circuit only visits {biomes} biomes"
+        );
+        let (grade, at) = steepest(&terrain);
+        assert!(
+            grade <= super::super::road_geometry::CIRCUIT_MAX_GRADE + 0.005,
+            "seed {seed}: the circuit climbs {:.1}% at {at}",
+            grade * 100.0
+        );
+    }
+}
+
+/// Diagnostic: biome counts and lengths over many seeds.
+#[test]
+#[ignore]
+fn print_circuit_stats() {
+    for seed in 0..24u64 {
+        let terrain = Terrain::new(seed);
+        let circuit = terrain.race_circuit().unwrap();
+        let route = Route::new(circuit.to_vec(), true).unwrap();
+        let (biomes, changes) = biome_tour(&terrain, circuit, 120.0);
+        println!(
+            "seed {seed:>3}: {:>5.0} m  {biomes} biomes, {changes} provinces  closest approach {:.0} m",
+            route.length(),
+            route.closest_approach()
+        );
+    }
+}

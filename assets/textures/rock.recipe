@@ -1,0 +1,61 @@
+texgen-recipe 1
+# The rock detail texture: cliff strata, the race track's asphalt, desert
+# sand ripples and large stains. See src/texgen/recipe.rs for the language.
+size 256 256
+
+# r - strata: noise stretched far along u, so it forms layers across v (the
+# shader maps v to height on a cliff), chipped by ridged cracks.
+noise freq_x=2 freq_y=14 octaves=4 persistence=0.55 seed=53
+mad mul=0.75
+store name=layers
+noise freq_x=8 freq_y=8 octaves=4 ridged=1 seed=59
+mad mul=0.35 add=-0.05
+merge mode=add with=layers
+clamp
+store name=strata
+
+# g - asphalt: light and dark stones of aggregate on a fine base.
+cells freq=96 jitter=1 seed=61 out=id
+step edge=0.82
+store name=light_stones
+cells freq=96 jitter=1 seed=61 out=f1
+smooth lo=0.25 hi=0.45
+invert
+merge mode=multiply with=light_stones
+store name=light
+cells freq=96 jitter=1 seed=61 out=id
+step edge=0.15
+invert
+store name=dark_stones
+cells freq=96 jitter=1 seed=61 out=f1
+smooth lo=0.2 hi=0.4
+invert
+merge mode=multiply with=dark_stones
+store name=dark
+noise freq_x=64 freq_y=64 octaves=2 seed=67
+mad mul=0.3 add=0.35
+merge mode=add with=light amount=0.35
+merge mode=subtract with=dark amount=0.35
+clamp
+store name=asphalt
+
+# b - sand ripples: a wave across v, bent by broad noise, crests sharpened,
+# over a little fine grain.
+noise freq_x=3 freq_y=3 octaves=3 seed=71
+store name=bend
+warp v=bend amount=0.12272727
+wave freq_y=22
+pow exp=1.6
+unwarp
+mad mul=0.8
+store name=crests
+noise freq_x=32 freq_y=32 octaves=2 seed=73
+mad mul=0.2
+merge mode=add with=crests
+store name=ripples
+
+# a - stains: soft, large, low contrast.
+noise freq_x=3 freq_y=3 octaves=4 persistence=0.6 seed=79
+store name=stains
+
+out r=strata g=asphalt b=ripples a=stains

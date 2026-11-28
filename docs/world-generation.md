@@ -13,7 +13,7 @@ analytic terrain over the last few hundred metres before its edge - the world
 stays infinite outside it, just uninhabited. Two passes write into it at load:
 
 - **Erosion and hydrology**
-  ([`src/world/erosion.rs`](../src/world/erosion.rs)) - droplet hydraulic
+  ([`src/world/erosion/`](../src/world/erosion/)) - droplet hydraulic
   erosion (350,000 droplets, each stepping downhill and eroding or depositing
   by how much sediment it can carry) carves the height residual; a few sweeps
   of thermal relaxation cap slope at a repose angle so the eroded terrain stays
@@ -23,7 +23,7 @@ stays infinite outside it, just uninhabited. Two passes write into it at load:
   the water system is a single global plane with a planar reflection, with
   nowhere for a river at varying altitude to live - reading instead as gravel
   washes, which are their own kind of route.
-- **Biome provinces** ([`src/world/biomes.rs`](../src/world/biomes.rs)) -
+- **Biome provinces** ([`src/world/biomes/`](../src/world/biomes/)) -
   jittered Worley cells each draw one of six archetypes (alpine, mesa,
   savannah, boreal, dune, wetland), weighted by two low-frequency climate
   fields so provinces cluster the way a real Whittaker diagram groups biomes
@@ -55,7 +55,7 @@ surface once the terrain mesher's own coarser tessellation sampled it.
 reading the fully-baked `Terrain` those two leave behind (not the bare
 `WorldField` they themselves work from):
 
-- **Route finding** ([`src/world/roads.rs`](../src/world/roads.rs)) picks
+- **Route finding** ([`src/world/roads/`](../src/world/roads/)) picks
   candidate sites by scanning a dedicated 16 m routing grid for three terrain
   features - saddles between the surrounding high ground (passes), crossings
   over a channel the hydrology pass considers a real river (fords, shallow
@@ -82,17 +82,22 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   didn't use are added back wherever both endpoints are already connected,
   closing loops so the network circulates rather than radiating from one hub.
 
-- **Road geometry** ([`src/world/road_geometry.rs`](../src/world/road_geometry.rs))
+- **Road geometry** ([`src/world/road_geometry/`](../src/world/road_geometry/))
   turns each edge's Douglas-Peucker-simplified path into an actual drivable
   shape: a Catmull-Rom spline fit and arc-length resample, iterative
   curvature relaxation holding turns to a bound derived from the tyre
   model's real grip limit at an assumed cruising speed (not picked by eye,
   and since capped a second way - a *geometric* ceiling of roughly
   `1 / (half_width * 4)`, so a too-tight turn can't fold a wide corridor's
-  own embankment stamp over itself), and grade relaxation holding the
-  longitudinal profile to the same max_grade the A* search already
-  enforced - now using each segment's real spacing, since curvature
-  relaxation leaves stations unevenly spaced. A station that doubles the
+  own embankment stamp over itself), and a longitudinal profile that is the
+  ground's height blurred along the road (eased back to the ground's own
+  height at each end, where another edge meets it) and then held to a 20%
+  grade - gentler than the 30% the A* search allows, with cut and fill
+  taking up the difference. The grade limit is exact: the average of the
+  lower envelope `min_j(h_j + g d)` and the upper `max_j(h_j - g d)`, both
+  `g`-Lipschitz, clamped into the band the pinned ends allow (an earlier
+  neighbour-clamping relaxation never quite converged and left about 6% of
+  segments over the bound). A station that doubles the
   path back on itself (the edge's fixed end point can land behind the last
   station the spacing filter kept) is dropped first.
 
@@ -203,7 +208,7 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     shading normal - is what a dark, jagged facet on steep ground next to a
     road cut turned out to be (anxietism/buggymadness#75), not a height bug.
   - **A dedicated ribbon mesh** (anxietism/buggymadness#74, #78;
-    [`src/ribbon.rs`](../src/ribbon.rs)). The drivable surface is no longer
+    [`src/ribbon/`](../src/ribbon/)). The drivable surface is no longer
     tessellated by the shared terrain grid at all. `Terrain` keeps one
     `Ribbon` per edge, built from the very cross-sections the stamp used
     (rows every 2 m, six 3 m columns across the carriageway), so the outline
@@ -252,9 +257,54 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     the old grid tessellation for A/B comparison, and `--road-tour` saves
     screenshots of representative road spots.
 
+## Race circuit
+
+The road race used to pick its lap out of the road network, and on most seeds
+the network offered nothing worth racing: its loops are whatever the minimum
+spanning tree plus a few extra edges happened to close, often a thin spur with
+a hairpin at the end or a few hundred metres round a junction. So each seed
+also lays out a circuit on purpose
+([`src/world/circuit/`](../src/world/circuit/)), loop first and terrain
+second:
+
+1. **Shape.** Candidate loops are star-shaped blobs - a circle of 340-520 m
+   radius whose radius wobbles with its 2nd, 3rd and 5th harmonics, so no two
+   are alike and none can cross itself - dropped at seeded spots across the
+   arena.
+2. **Pre-score.** Each outline is sampled for open water and steep ground
+   (bad) and for how many distinct biome provinces it passes through, each
+   for at least 120 m (good: a lap should be a tour, not four kilometres of
+   one kind of country).
+3. **Route.** The best few are routed for real. Control points every ~230 m
+   round the outline are nudged onto the gentlest dry ground within 64 m and
+   joined in order by the network's own A* (a `RACE` profile that dislikes
+   grade more than the graded road does), with the ground earlier legs took
+   made expensive so a later leg cannot run back alongside one; out-and-back
+   spikes where two legs meet are cut out.
+4. **Final score.** The routed loop is fitted exactly as it will be built and
+   scored on that: length against a 3 km target, biome count, water, the
+   sharpest turn and how close two separate stretches come.
+
+The winner gets the road-geometry treatment, closed: a closed Catmull-Rom fit
+resampled evenly all the way round, curvature relaxation round the loop, and
+a height profile that is the terrain's own height **blurred along the loop
+first** (about 30 m either way) and only then held to a 10% grade - so the
+road rides over the country's long swells but not its bumps, with cut and
+fill taking up the difference - kept 1.2 m above the water plane where it
+crosses a lake on a causeway. It starts on its straightest stretch, and its
+cross-sections are spaced evenly all the way round with the last a copy of the
+first, so it is stamped and meshed as one ribbon with no seam. Network roads
+that would come within 70 m of it are left out, so the circuit never shares
+ground with a junction or a crossing; settlements may still grow beside it.
+
+`--map --road-race` draws a seed's world and circuit from above, the race line
+coloured by grade; `--race-sim N` drives it headless with the autopilot on N
+seeds (`FIELD=5` for a whole field with traffic) and reports lap time, time
+off the carriageway, rescues and the steepest grade actually stamped.
+
 ## Settlements
 
-[`src/world/settlements.rs`](../src/world/settlements.rs) sites and grows
+[`src/world/settlements/`](../src/world/settlements/) sites and grows
 settlements from the road network, purely as data - it never touches the
 overlay or a mesh, the same "where, not what" split the road passes settled.
 
@@ -278,7 +328,7 @@ Each resulting parcel is inset once more by a setback to produce a
 footprint, checked again directly against the road corridor and open water
 rather than only trusted from how the block it sits in was placed.
 
-[`src/world/terrain_adapt.rs`](../src/world/terrain_adapt.rs) turns each of
+[`src/world/terrain_adapt/`](../src/world/terrain_adapt/) turns each of
 those parcel footprints into a levelled pad, the same "where does the
 ground end up" job road geometry does for a corridor: sample the
 footprint's own four corners and average them into one pad height, stamp it

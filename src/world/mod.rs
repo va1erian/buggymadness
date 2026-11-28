@@ -22,6 +22,7 @@
 //! physics can trust, and the sparse overlay road and building stamps will use.
 
 pub(crate) mod biomes;
+pub(crate) mod circuit;
 pub(crate) mod erosion;
 mod grid;
 mod overlay;
