@@ -1,0 +1,174 @@
+//! [`ChunkCache`]'s GPU upload and its mesh, culling and height-sampling queries.
+
+use super::*;
+
+impl ChunkCache {
+    /// Uploads chunks that have no GPU copy yet. Main thread only; a no-op
+    /// until [`Self::enable_gpu`].
+    ///
+    /// While driving only a few go up per call: streamed chunks arrive at
+    /// the ring's far edge, where a frame's delay goes unseen, and a burst of
+    /// uploads in one frame was itself a 4 ms stall. A cache with nothing on
+    /// the GPU yet - a world just loaded - uploads everything at once.
+    pub(crate) fn upload(&mut self) {
+        const UPLOADS_PER_FRAME: usize = 2;
+        let Some(gpu) = &mut self.gpu else { return };
+        let limit = if gpu.is_empty() {
+            usize::MAX
+        } else {
+            UPLOADS_PER_FRAME
+        };
+        let pending: Vec<ChunkId> = self
+            .chunks
+            .keys()
+            .filter(|id| !gpu.contains_key(id))
+            .copied()
+            .take(limit)
+            .collect();
+        for id in pending {
+            let mesh = &self.chunks[&id];
+            // An empty mesh has nothing to draw, but is done all the same.
+            let uploaded = GpuMesh::upload(mesh, self.morphs.get(&id).map(|m| m.as_slice()));
+            gpu.insert(id, uploaded);
+        }
+    }
+
+    /// The GPU copies of the chunks [`Self::meshes_visible`] would return.
+    pub(crate) fn gpu_visible(&self, eye: Vec3, forward: Vec2) -> Vec<&GpuMesh> {
+        let Some(gpu) = &self.gpu else {
+            return Vec::new();
+        };
+        self.visible_ids(eye, forward)
+            .filter_map(|id| gpu.get(&id).and_then(|m| m.as_ref()))
+            .collect()
+    }
+
+    /// The GPU copies of the chunks [`Self::meshes_near`] would return.
+    pub(crate) fn gpu_near(&self, centre: Vec3, radius: f32) -> Vec<&GpuMesh> {
+        let Some(gpu) = &self.gpu else {
+            return Vec::new();
+        };
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
+        let reach = (radius / self.spec.tile_size).ceil() as i32 + 1;
+        gpu.iter()
+            .filter(move |((x, z), _)| (x - cx).abs() <= reach && (z - cz).abs() <= reach)
+            .filter_map(|(_, mesh)| mesh.as_ref())
+            .collect()
+    }
+
+    /// Half the side of this ring's square of tiles - where the geomorph
+    /// band (see [`morph_deltas`]) has reached the far ring's surface.
+    pub(crate) fn half_extent(&self) -> f32 {
+        self.spec.radius as f32 * self.spec.tile_size
+    }
+
+    pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
+        self.chunks.values()
+    }
+
+    /// The chunks that could plausibly be on screen from `eye` looking
+    /// towards `forward` (horizontal, need not be normalised) - a coarse,
+    /// horizontal-only cull: no pitch, no true frustum planes, just "is this
+    /// tile's footprint within a generous cone in front of the camera."
+    ///
+    /// Cheap because it is a handful of scalar ops per resident tile, not
+    /// per vertex, and it matters once a cache's own radius gets large
+    /// enough that most of what it keeps loaded, at any one heading, sits
+    /// behind the camera rather than in front of it - true of the far ring
+    /// at its doubled `far_view_radius` default (625 tiles resident, a
+    /// handful actually on screen at once), and, since `near_view_radius`
+    /// became tunable, of the near ring too at the top of its own range:
+    /// unlike the far ring's coarse, scenery-free tiles, a near-ring tile
+    /// carries full tessellation and scenery, so drawing its whole resident
+    /// area unconditionally at a widened radius measured as a real
+    /// double-digit-millisecond hit - both draw calls reach for this now.
+    /// [`Self::meshes`] is still what everything else (including tests, and
+    /// the reflection pass, which looks a different direction this cull was
+    /// not built to reason about) uses.
+    pub fn meshes_visible(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = &Mesh> {
+        self.visible_ids(eye, forward)
+            .filter_map(move |id| self.chunks.get(&id))
+    }
+
+    pub(super) fn visible_ids(
+        &self,
+        eye: Vec3,
+        forward: Vec2,
+    ) -> impl Iterator<Item = ChunkId> + '_ {
+        let forward = forward.normalize_or(Vec2::X);
+        let tile_size = self.spec.tile_size;
+        // Half the tile's diagonal: the radius of a circle guaranteed to
+        // contain the whole tile, so the angular test below only ever
+        // under-culls (draws a tile it did not need to), never over-culls.
+        let bounding_radius = tile_size * std::f32::consts::SQRT_2 * 0.5;
+        self.chunks.keys().copied().filter(move |&(tx, tz)| {
+            let centre = Vec2::new((tx as f32 + 0.5) * tile_size, (tz as f32 + 0.5) * tile_size);
+            let to_tile = centre - Vec2::new(eye.x, eye.z);
+            let dist = to_tile.length();
+            // The camera is inside (or right next to) this tile's own
+            // footprint - direction is meaningless at that range, and it
+            // is almost certainly on screen anyway.
+            if dist <= bounding_radius {
+                return true;
+            }
+            let half_angle = FAR_RING_CULL_HALF_ANGLE + (bounding_radius / dist).atan();
+            to_tile.normalize_or(forward).dot(forward) >= half_angle.cos()
+        })
+    }
+
+    /// The chunks within `radius` metres of `centre`, for the shadow pass.
+    ///
+    /// The shadow volume only covers the ground near the buggy, so feeding it
+    /// the whole visible world would double the frame's geometry for nothing.
+    pub fn meshes_near(&self, centre: Vec3, radius: f32) -> impl Iterator<Item = &Mesh> {
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
+        // Chunk coordinates are corners, so allow one extra ring for overlap.
+        let reach = (radius / self.spec.tile_size).ceil() as i32 + 1;
+        self.chunks
+            .iter()
+            .filter(move |((x, z), _)| (x - cx).abs() <= reach && (z - cz).abs() <= reach)
+            .map(|(_, mesh)| mesh)
+    }
+
+    /// Bilinearly samples this cache's own baked terrain height at an
+    /// arbitrary world `(x, z)`, reading straight out of whichever cached
+    /// tile's vertex grid covers that point - `None` if that tile is not
+    /// currently resident (streamed out, or not streamed in yet).
+    ///
+    /// This reads the vertex data exactly as built - already carrying
+    /// whatever `height_bias`/`height_bias_steepness_scale` it was built
+    /// with - rather than recomputing an idealised height from `Terrain`
+    /// directly, which is the whole point: [`geomorph_seam`] uses this to
+    /// blend a neighbouring level's edge towards what this cache is
+    /// *actually drawing* at that point, not towards a value that could
+    /// drift from it.
+    #[cfg(test)]
+    pub(crate) fn sample_height(&self, x: f32, z: f32) -> Option<f32> {
+        let tile_size = self.spec.tile_size;
+        let cells = self.spec.cells;
+        let tx = (x / tile_size).floor() as i32;
+        let tz = (z / tile_size).floor() as i32;
+        let mesh = self.chunks.get(&(tx, tz))?;
+        let stride = cells + 1;
+
+        let cell = tile_size / cells as f32;
+        let local_x = (x - tx as f32 * tile_size) / cell;
+        let local_z = (z - tz as f32 * tile_size) / cell;
+        let col = (local_x.floor() as i32).clamp(0, cells as i32 - 1) as usize;
+        let row = (local_z.floor() as i32).clamp(0, cells as i32 - 1) as usize;
+        let fx = (local_x - col as f32).clamp(0.0, 1.0);
+        let fz = (local_z - row as f32).clamp(0.0, 1.0);
+
+        let at = |row: usize, col: usize| mesh.vertices[row * stride + col].position.y;
+        let h00 = at(row, col);
+        let h10 = at(row, col + 1);
+        let h01 = at(row + 1, col);
+        let h11 = at(row + 1, col + 1);
+        Some(
+            h00 * (1.0 - fx) * (1.0 - fz)
+                + h10 * fx * (1.0 - fz)
+                + h01 * (1.0 - fx) * fz
+                + h11 * fx * fz,
+        )
+    }
+}
