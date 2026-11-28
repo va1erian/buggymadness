@@ -340,7 +340,7 @@ impl Tuning {
         tuning
     }
 
-    fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         let mut text = String::from("# buggymadness tuning\n");
         for field in self.fields() {
             text.push_str(&format!("{} {}\n", field.name, field.value));

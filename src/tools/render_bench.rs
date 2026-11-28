@@ -5,7 +5,7 @@ use macroquad::window::gl_set_drawcall_buffer_capacity;
 use super::*;
 use crate::config::FAR_TILE_SIZE;
 use crate::course::Course;
-use crate::game::{load_display_font, Game};
+use crate::game::{load_fonts, Game};
 use crate::terrain::Terrain;
 use crate::{MAX_BATCH_INDICES, MAX_BATCH_VERTICES, MAX_FRAME_TIME};
 
@@ -92,9 +92,9 @@ fn far_territory_waypoint(course: &Course, terrain: &Terrain, far_reach: f32) ->
 /// `chunks.rs` for the change this tool was built to weigh.
 pub(crate) async fn render_bench(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
-    let font = load_display_font().await;
-    let mut game = Game::new(seed, font);
-    game.start_race(seed);
+    let fonts = load_fonts().await;
+    let mut game = Game::new(seed, fonts);
+    game.start_race(seed, false);
     game.noclip = true;
 
     let mut waypoints = render_bench_waypoints(&game.course, &game.terrain);

@@ -16,10 +16,15 @@ use crate::records::format_time;
 mod flare;
 mod menus;
 mod minimap;
+mod options;
 
 pub use flare::draw_sun_flare;
-pub use menus::{draw_field_view_hud, draw_loading, draw_results, draw_title, ordinal, warm_font};
+pub use menus::{
+    draw_banner, draw_field_view_hud, draw_loading, draw_results, draw_title, ordinal, warm_font,
+    PauseView,
+};
 use minimap::draw_minimap;
+pub use options::{draw_options, draw_preview, OptionsRow, OptionsView, PreviewInfo};
 
 const PANEL: Color = Color::new(0.05, 0.06, 0.09, 0.55);
 const INK: Color = Color::new(0.96, 0.97, 1.0, 1.0);
@@ -27,16 +32,48 @@ const DIM: Color = Color::new(0.70, 0.75, 0.82, 1.0);
 const ACCENT: Color = Color::new(1.0, 0.82, 0.20, 1.0);
 const GOOD: Color = Color::new(0.45, 0.92, 0.55, 1.0);
 
-/// Draws with the display font when one loaded, falling back to macroquad's
-/// built-in font otherwise - so a machine with neither Impact nor any of the
-/// fallbacks installed still gets a working HUD, just not the styled one.
-fn text(s: &str, x: f32, y: f32, size: f32, colour: Color, font: Option<&Font>) {
+/// The interface's two typefaces: a heavy display face (Impact) for titles,
+/// banners and the big numbers, and a plain body face (Arial) for help text,
+/// labels and readouts, which Impact turns into a smudge at small sizes.
+/// Either may be missing on a given machine; each falls back to the other,
+/// and with neither the HUD still works on macroquad's built-in font.
+#[derive(Clone, Default)]
+pub struct Fonts {
+    pub display: Option<Font>,
+    pub body: Option<Font>,
+}
+
+/// Text this size and up is a headline and gets the display face.
+const DISPLAY_SIZE: f32 = 32.0;
+
+impl Fonts {
+    pub fn display(&self) -> Option<&Font> {
+        self.display.as_ref().or(self.body.as_ref())
+    }
+
+    pub fn body(&self) -> Option<&Font> {
+        self.body.as_ref().or(self.display.as_ref())
+    }
+
+    /// The face for text drawn at `size`: headlines in the display face,
+    /// everything smaller in the body face.
+    fn for_size(&self, size: f32) -> Option<&Font> {
+        if size >= DISPLAY_SIZE {
+            self.display()
+        } else {
+            self.body()
+        }
+    }
+}
+
+/// Draws in whichever of [`Fonts`] suits `size`.
+fn text(s: &str, x: f32, y: f32, size: f32, colour: Color, fonts: &Fonts) {
     draw_text_ex(
         s,
         x,
         y,
         TextParams {
-            font,
+            font: fonts.for_size(size),
             font_size: size as u16,
             font_scale: 1.0,
             color: colour,
@@ -45,8 +82,8 @@ fn text(s: &str, x: f32, y: f32, size: f32, colour: Color, font: Option<&Font>) 
     );
 }
 
-fn text_width(s: &str, size: f32, font: Option<&Font>) -> f32 {
-    measure_text(s, font, size as u16, 1.0).width
+fn text_width(s: &str, size: f32, fonts: &Fonts) -> f32 {
+    measure_text(s, fonts.for_size(size), size as u16, 1.0).width
 }
 
 /// Live input and vehicle state, shown by the F1 overlay.
@@ -99,15 +136,16 @@ pub struct HudInfo<'a> {
     /// Boost charge remaining, 0 to 1, and whether it is currently lit.
     pub boost: f32,
     pub boosting: bool,
-    pub paused: bool,
-    /// The display font, when one could be loaded from the system.
-    pub font: Option<&'a Font>,
+    /// The pause menu, while the race is paused.
+    pub pause: Option<PauseView>,
+    /// The display fonts, when one could be loaded from the system.
+    pub fonts: &'a Fonts,
 }
 
 pub fn draw_race_hud(info: &HudInfo) {
     let width = screen_width();
     let height = screen_height();
-    let font = info.font;
+    let fonts = info.fonts;
 
     if let Some(target) = info.target {
         draw_target_marker(info, target);
@@ -115,19 +153,19 @@ pub fn draw_race_hud(info: &HudInfo) {
 
     // --- Clock, top left ----------------------------------------------------
     draw_panel(16.0, 16.0, 250.0, 92.0);
-    text(&format_time(info.clock), 28.0, 62.0, 48.0, INK, font);
+    text(&format_time(info.clock), 28.0, 62.0, 48.0, INK, fonts);
     let best = match info.best {
         Some(best) => format!("BEST {}", format_time(best)),
         None => "BEST  --:--".to_string(),
     };
-    text(&best, 30.0, 90.0, 22.0, DIM, font);
+    text(&best, 30.0, 90.0, 22.0, DIM, fonts);
 
     // --- Position, under the clock -----------------------------------------
     if let Some((place, field)) = info.position {
         draw_panel(16.0, 116.0, 250.0, 64.0);
         let colour = if place == 1 { GOOD } else { INK };
-        text(&ordinal(place), 28.0, 162.0, 44.0, colour, font);
-        text(&format!("of {field}"), 130.0, 160.0, 26.0, DIM, font);
+        text(&ordinal(place), 28.0, 162.0, 44.0, colour, fonts);
+        text(&format!("of {field}"), 130.0, 160.0, 26.0, DIM, fonts);
     }
 
     if let Some(map) = &info.minimap {
@@ -143,7 +181,7 @@ pub fn draw_race_hud(info: &HudInfo) {
         62.0,
         44.0,
         ACCENT,
-        font,
+        fonts,
     );
     if let Some(target) = info.target {
         let distance = (Vec3::new(target.x, 0.0, target.z)
@@ -155,10 +193,10 @@ pub fn draw_race_hud(info: &HudInfo) {
             90.0,
             22.0,
             DIM,
-            font,
+            fonts,
         );
     } else {
-        text("course complete", panel_x + 16.0, 90.0, 22.0, GOOD, font);
+        text("course complete", panel_x + 16.0, 90.0, 22.0, GOOD, fonts);
     }
 
     // --- Speed and boost, bottom left ---------------------------------------
@@ -169,9 +207,9 @@ pub fn draw_race_hud(info: &HudInfo) {
         height - 48.0,
         54.0,
         INK,
-        font,
+        fonts,
     );
-    text("km/h", 130.0, height - 50.0, 26.0, DIM, font);
+    text("km/h", 130.0, height - 50.0, 26.0, DIM, fonts);
     draw_boost_bar(
         28.0,
         height - 36.0,
@@ -179,7 +217,7 @@ pub fn draw_race_hud(info: &HudInfo) {
         12.0,
         info.boost,
         info.boosting,
-        font,
+        fonts,
     );
 
     // --- Seed and camera, bottom right --------------------------------------
@@ -187,27 +225,27 @@ pub fn draw_race_hud(info: &HudInfo) {
         "SEED {}   [{}]   {:.0} fps",
         info.seed, info.camera_label, info.fps
     );
-    let width_px = text_width(&footer, 20.0, font);
+    let width_px = text_width(&footer, 20.0, fonts);
     text(
         &footer,
         width - width_px - 24.0,
         height - 26.0,
         20.0,
         DIM,
-        font,
+        fonts,
     );
 
     // --- Airtime ------------------------------------------------------------
     if info.airtime > 0.35 {
         let label = format!("AIR {:.1}s", info.airtime);
-        let width_px = text_width(&label, 32.0, font);
+        let width_px = text_width(&label, 32.0, fonts);
         text(
             &label,
             (width - width_px) * 0.5,
             height * 0.30,
             32.0,
             ACCENT,
-            font,
+            fonts,
         );
     }
 
@@ -215,7 +253,7 @@ pub fn draw_race_hud(info: &HudInfo) {
     if let Some((label, remaining)) = &info.message {
         // Fade out over the last half second so messages do not just vanish.
         let alpha = (remaining / 0.5).clamp(0.0, 1.0);
-        let width_px = text_width(label, 56.0, font);
+        let width_px = text_width(label, 56.0, fonts);
         let colour = Color::new(ACCENT.r, ACCENT.g, ACCENT.b, alpha);
         text(
             label,
@@ -223,24 +261,16 @@ pub fn draw_race_hud(info: &HudInfo) {
             height * 0.22,
             56.0,
             colour,
-            font,
+            fonts,
         );
     }
 
     if let Some(debug) = &info.debug {
-        draw_debug(debug, font);
+        draw_debug(debug, fonts);
     }
 
-    if info.paused {
-        draw_overlay();
-        centred_text("PAUSED", height * 0.44, 72.0, INK, font);
-        centred_text(
-            "[ESC] resume    [R] restart    [M] menu",
-            height * 0.52,
-            26.0,
-            DIM,
-            font,
-        );
+    if let Some(pause) = &info.pause {
+        menus::draw_pause(pause, fonts);
     }
 }
 
@@ -306,7 +336,7 @@ fn draw_overlay() {
 }
 
 /// The F1 diagnostic panel.
-fn draw_debug(debug: &DebugInfo, font: Option<&Font>) {
+fn draw_debug(debug: &DebugInfo, fonts: &Fonts) {
     let (x, y) = (16.0, 124.0);
     draw_panel(x, y, 300.0, 150.0);
 
@@ -332,13 +362,13 @@ fn draw_debug(debug: &DebugInfo, font: Option<&Font>) {
             y + 28.0 + index as f32 * 21.0,
             20.0,
             INK,
-            font,
+            fonts,
         );
     }
 }
 
 /// Boost tank, drawn as a bar that brightens while the boost is lit.
-fn draw_boost_bar(x: f32, y: f32, w: f32, h: f32, charge: f32, lit: bool, font: Option<&Font>) {
+fn draw_boost_bar(x: f32, y: f32, w: f32, h: f32, charge: f32, lit: bool, fonts: &Fonts) {
     draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.45));
     let fill = if lit {
         Color::new(1.0, 0.55, 0.15, 1.0)
@@ -347,16 +377,16 @@ fn draw_boost_bar(x: f32, y: f32, w: f32, h: f32, charge: f32, lit: bool, font: 
     };
     draw_rectangle(x, y, w * charge.clamp(0.0, 1.0), h, fill);
     draw_rectangle_lines(x, y, w, h, 2.0, Color::new(1.0, 1.0, 1.0, 0.35));
-    text("BOOST", x + w + 8.0, y + h, 16.0, DIM, font);
+    text("BOOST", x + w + 8.0, y + h, 16.0, DIM, fonts);
 }
 
 fn draw_panel(x: f32, y: f32, w: f32, h: f32) {
     draw_rectangle(x, y, w, h, PANEL);
 }
 
-fn centred_text(s: &str, y: f32, size: f32, colour: Color, font: Option<&Font>) {
-    let width_px = text_width(s, size, font);
-    text(s, (screen_width() - width_px) * 0.5, y, size, colour, font);
+fn centred_text(s: &str, y: f32, size: f32, colour: Color, fonts: &Fonts) {
+    let width_px = text_width(s, size, fonts);
+    text(s, (screen_width() - width_px) * 0.5, y, size, colour, fonts);
 }
 
 #[cfg(test)]

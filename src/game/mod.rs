@@ -1,9 +1,8 @@
 //! The game state: the player's and CPU buggies, the race and its screens.
 
+use crate::hud::Fonts;
+use crate::input::{Bindings, HoldRepeat, Input};
 use macroquad::prelude::*;
-use macroquad::text::Font;
-
-use gilrs::Gilrs;
 
 use crate::camera::{ChaseCamera, FreeCamera};
 use std::sync::Arc;
@@ -22,10 +21,15 @@ use crate::{config, course, gfx, trackside};
 
 mod draw;
 mod font;
+mod help;
+mod options;
+mod pause;
+mod preview;
+mod title;
 mod update;
 mod worldgen;
 
-pub(crate) use font::load_display_font;
+pub(crate) use font::load_fonts;
 pub(crate) use worldgen::{ring_caches, spawn_world, Loading};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,8 +37,13 @@ enum Screen {
     Title,
     /// A new world is being generated - see [`Game::start_race`].
     Loading,
+    /// A fly-over of the generated course, before committing to it - see
+    /// [`preview::Preview`].
+    Preview,
     Racing,
     Results,
+    /// Controls and race settings - see [`options::OptionsMenu`].
+    Options,
 }
 
 pub(crate) struct Game {
@@ -69,11 +78,15 @@ pub(crate) struct Game {
     /// How long the buggy has been airborne, for the airtime readout.
     airtime: f32,
     paused: bool,
+    /// The pause menu's cursor - see [`pause::PauseItem`].
+    pause_selected: usize,
 
     /// Banner text and its remaining lifetime.
     message: Option<(String, f32)>,
     /// Seed being typed on the title screen.
     seed_input: String,
+    /// Up and Down held on the title screen, winding the seed.
+    seed_repeat: (HoldRepeat, HoldRepeat),
 
     finish_time: f32,
     /// Where the player placed, on a road race with a field.
@@ -99,14 +112,21 @@ pub(crate) struct Game {
     /// Autopilot buggies that lap the course alongside the player, each a
     /// different random colour. Count is set live from the tuning panel.
     cpu_drivers: Vec<CpuDriver>,
-    /// The display font, loaded from whatever the host system has that looks
-    /// less like a placeholder than macroquad's built-in one. `None` falls
-    /// back to that built-in font, so a machine with none of the candidates
-    /// installed still gets a working HUD.
-    font: Option<Font>,
-    /// Gamepad input, if a working backend was found on this machine. `None`
-    /// just means the game falls back to keyboard-only, not an error.
-    gilrs: Option<Gilrs>,
+    /// The interface fonts, loaded from whatever the host system has - see
+    /// [`Fonts`].
+    fonts: Fonts,
+    /// Keyboard and gamepad, sampled once a frame.
+    input: Input,
+    /// Which keys and pad inputs drive each action, edited on the options
+    /// screen.
+    bindings: Bindings,
+    /// The options screen's cursor.
+    options: options::OptionsMenu,
+    /// The fly-over shown on [`Screen::Preview`].
+    preview: Option<preview::Preview>,
+    /// Whether the world being loaded opens on the preview rather than
+    /// straight into the race.
+    preview_after_load: bool,
 
     /// F3 debug aid: a detached flying camera for screenshotting the world
     /// with nothing in the way, independent of the buggy and the chase
@@ -299,6 +319,9 @@ impl Game {
     /// where the player is actually looking (F9's screenshot label, for
     /// one) doesn't have to duplicate the noclip branch.
     pub(crate) fn camera3d(&self) -> Camera3D {
+        if let (Screen::Preview, Some(preview)) = (self.screen, &self.preview) {
+            return preview.camera3d(self.far_clip());
+        }
         if self.noclip {
             self.free_cam.camera3d(self.far_clip())
         } else {

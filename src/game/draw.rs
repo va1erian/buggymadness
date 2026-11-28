@@ -17,7 +17,7 @@ impl Game {
         if self.screen == Screen::Loading {
             let (stage, fraction) = loading::current();
             let seed = self.loading.as_ref().map_or(self.seed, |l| l.seed);
-            hud::draw_loading(seed, stage, fraction, get_time() as f32, self.font.as_ref());
+            hud::draw_loading(seed, stage, fraction, get_time() as f32, &self.fonts);
             return;
         }
         perf::time("upload", || {
@@ -72,7 +72,7 @@ impl Game {
         // position alone moves smoothly (WASD), so anchoring to that with no
         // look-ahead keeps the volume - and the shadows in it - stable while
         // the view spins.
-        let focus = if self.noclip {
+        let focus = if self.noclip || self.screen == Screen::Preview {
             camera3d.position
         } else {
             let ahead = (camera3d.target - camera3d.position).normalize_or(Vec3::Z);
@@ -231,7 +231,7 @@ impl Game {
         // painted, glossy thing in the scene.
         self.renderer
             .bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
-        if self.camera.mode != camera::CameraMode::Cockpit {
+        if self.camera.mode != camera::CameraMode::Cockpit || self.screen == Screen::Preview {
             draw_mesh(&render::buggy_mesh(&self.vehicle));
         }
         for driver in &self.cpu_drivers {
@@ -257,7 +257,8 @@ impl Game {
     }
 
     fn draw_interface(&self, camera3d: &Camera3D) {
-        let font = self.font.as_ref();
+        let fonts = &self.fonts;
+        let device = self.input.device();
         match self.screen {
             Screen::Title => {
                 // Blink the caret twice a second while the seed is being typed.
@@ -267,10 +268,13 @@ impl Game {
                     &self.seed_input,
                     self.records.best(self.mode, self.parsed_seed()),
                     blink,
-                    font,
+                    &help::title(device, &self.bindings),
+                    fonts,
                 );
             }
             Screen::Loading => {}
+            Screen::Preview => self.draw_preview_hud(),
+            Screen::Options => hud::draw_options(&self.options_view()),
             Screen::Racing => self.draw_race_hud(camera3d),
             Screen::Results => {
                 let splits: Vec<f32> = self.course.flags.iter().filter_map(|f| f.split).collect();
@@ -280,9 +284,15 @@ impl Game {
                     self.records.best(self.course.mode, self.seed),
                     self.new_record,
                     &splits,
-                    font,
+                    &help::results(device),
+                    fonts,
                 );
             }
+        }
+        // The race HUD draws its own banners; elsewhere only gamepad notices
+        // and the like reach here.
+        if let (true, Some((label, remaining))) = (self.screen != Screen::Racing, &self.message) {
+            hud::draw_banner(label, *remaining, fonts);
         }
     }
 
@@ -334,8 +344,8 @@ impl Game {
             airtime: self.airtime,
             boost: self.vehicle.boost,
             boosting: self.vehicle.boosting,
-            paused: self.paused,
-            font: self.font.as_ref(),
+            pause: self.pause_view(),
+            fonts: &self.fonts,
         };
         hud::draw_race_hud(&info);
     }
@@ -360,7 +370,30 @@ impl Game {
         draw_mesh(&mesh);
         set_default_camera();
 
-        hud::draw_field_view_hud(self.field_view.layer.label(), self.font.as_ref());
+        hud::draw_field_view_hud(self.field_view.layer.label(), &self.fonts);
+    }
+
+    fn draw_preview_hud(&self) {
+        let Some(preview) = &self.preview else {
+            return;
+        };
+        hud::draw_preview(&hud::PreviewInfo {
+            seed: self.seed,
+            mode_label: self.course.mode.label(),
+            fallback: self.mode != self.course.mode,
+            length_m: preview.length(),
+            stops: self.course.flags.len(),
+            target_noun: self.course.mode.target(),
+            best: self.records.best(self.course.mode, self.seed),
+            minimap: hud::Minimap {
+                line: preview.line(),
+                player: preview.position(),
+                rivals: Vec::new(),
+                target: None,
+            },
+            help: help::preview(self.input.device()),
+            fonts: &self.fonts,
+        });
     }
 
     /// The "3 / 2 / 1" banner, which takes priority over any other message.

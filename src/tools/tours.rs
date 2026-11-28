@@ -4,7 +4,7 @@ use macroquad::window::gl_set_drawcall_buffer_capacity;
 
 use super::*;
 use crate::course::{Course, Mode};
-use crate::game::{load_display_font, Game};
+use crate::game::{load_fonts, Game};
 use crate::terrain::Terrain;
 use crate::world::biomes;
 use crate::{MAX_BATCH_INDICES, MAX_BATCH_VERTICES, MAX_FRAME_TIME};
@@ -86,9 +86,9 @@ fn biome_tour_waypoints(terrain: &Terrain) -> Vec<Waypoint> {
 /// `Terrain::biome_tint`.
 pub(crate) async fn biome_tour(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
-    let font = load_display_font().await;
-    let mut game = Game::new(seed, font);
-    game.start_race(seed);
+    let fonts = load_fonts().await;
+    let mut game = Game::new(seed, fonts);
+    game.start_race(seed, false);
     game.noclip = true;
 
     let waypoints = biome_tour_waypoints(&game.terrain);
@@ -185,9 +185,9 @@ fn road_tour_waypoints(terrain: &Terrain) -> Vec<Waypoint> {
 /// (`--road-tour`) never sees one.
 pub(crate) async fn road_flight(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
-    let font = load_display_font().await;
-    let mut game = Game::new(seed, font);
-    game.start_race(seed);
+    let fonts = load_fonts().await;
+    let mut game = Game::new(seed, fonts);
+    game.start_race(seed, false);
     game.noclip = true;
 
     let Some(line) = game
@@ -300,10 +300,10 @@ fn race_tour_waypoints(course: &Course, terrain: &Terrain, count: usize) -> Vec<
 
 pub(crate) async fn race_tour(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
-    let font = load_display_font().await;
-    let mut game = Game::new(seed, font);
+    let fonts = load_fonts().await;
+    let mut game = Game::new(seed, fonts);
     game.mode = Mode::Road;
-    game.start_race(seed);
+    game.start_race(seed, false);
     game.noclip = true;
     let count = std::env::var("RACE_TOUR_SHOTS")
         .ok()
@@ -335,9 +335,9 @@ pub(crate) async fn race_tour(seed: u64) {
 
 pub(crate) async fn road_tour(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
-    let font = load_display_font().await;
-    let mut game = Game::new(seed, font);
-    game.start_race(seed);
+    let fonts = load_fonts().await;
+    let mut game = Game::new(seed, fonts);
+    game.start_race(seed, false);
     game.noclip = true;
 
     let waypoints = road_tour_waypoints(&game.terrain);
