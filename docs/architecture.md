@@ -5,7 +5,10 @@
 | `noise`, `terrain` | The seeded heightfield everything else sits on | [World generation](world-generation.md) |
 | `world` | The baked residual field: erosion, hydrology and biome provinces written at load; the road network and the race circuit (`world::circuit`) | [World generation](world-generation.md) |
 | `vehicle` | Rigid body, suspension, tyre model | [Physics](physics.md) |
-| `chunks` | Streaming terrain meshes and scenery | [Rendering](rendering.md) |
+| `chunks` | Streaming terrain meshes and scenery, built on worker threads | [Rendering](rendering.md) |
+| `gpu` | Terrain meshes kept in GPU buffers and drawn in one pass | [Rendering](rendering.md) |
+| `loading` | Progress of world generation, for the loading screen | - |
+| `perf` | `PERF_LOG=1` frame profiler | [Performance](performance.md) |
 | `gfx`, `shaders` | Materials, shadow pass, sky, water, post chain | [Rendering](rendering.md) |
 | `texgen` | Procedural detail textures baked on the CPU at start-up | [Rendering](rendering.md) |
 | `ribbon`, `clip` | The road ribbon mesh and the terrain grid cut around it | [World generation](world-generation.md) |

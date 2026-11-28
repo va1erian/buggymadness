@@ -20,7 +20,9 @@
 //! call, nearest to the buggy first. Geometry, albedo and sky openness are
 //! untouched, and the ground under the buggy is never missing while it happens.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use macroquad::color::Color;
 use macroquad::math::{Quat, Vec2, Vec3};
@@ -29,6 +31,7 @@ use macroquad::models::{Mesh, Vertex};
 use crate::config::{
     CHUNK_CELLS, CHUNK_RADIUS, CHUNK_SIZE, FAR_RADIUS, FAR_TILE_CELLS, FAR_TILE_SIZE, WATER_LEVEL,
 };
+use crate::gpu::GpuMesh;
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::ribbon::{self, Kind};
@@ -363,7 +366,7 @@ pub struct ChunkCache {
     /// [`ChunkCache::update`] has to know which tiles' baked answer might no
     /// longer match a live `scenery_radius` before it can decide which ones
     /// are worth rebuilding.
-    scenery_included: std::collections::HashSet<ChunkId>,
+    scenery_included: HashSet<ChunkId>,
     /// Rotates through resident chunks a few at a time per
     /// [`ChunkCache::update`], rechecking whether each one's baked scenery
     /// inclusion still matches `scenery_radius` at the current centre -
@@ -371,6 +374,89 @@ pub struct ChunkCache {
     /// than draining: a tile can drift into or back out of `scenery_radius`
     /// as the centre moves, not just once when it is first built.
     scenery_scan_cursor: usize,
+    /// The coarser ring this one hands over to at its outer edge, if any:
+    /// each chunk is then built with a per-vertex geomorph delta towards
+    /// that ring's surface - see [`morph_deltas`].
+    morph_to: Option<ChunkSpec>,
+    morphs: HashMap<ChunkId, Vec<f32>>,
+    /// The chunks' GPU copies, once [`Self::enable_gpu`] has been called -
+    /// uploaded lazily by [`Self::upload`] on the main thread, and dropped
+    /// whenever the CPU mesh is replaced or leaves.
+    gpu: Option<HashMap<ChunkId, Option<GpuMesh>>>,
+    /// Background building, once [`Self::update_streaming`] has been used.
+    streaming: Option<Streaming>,
+    /// Bumped whenever the cache is cleared, so a chunk a worker finishes
+    /// for the world (or spec) that was just thrown away is not installed.
+    generation: u64,
+}
+
+/// A chunk built on a worker thread, on its way back to the cache.
+struct Built {
+    generation: u64,
+    id: ChunkId,
+    mesh: Mesh,
+    morph: Option<Vec<f32>>,
+    scenery: bool,
+    sun: Vec3,
+}
+
+struct Streaming {
+    sender: Sender<Built>,
+    receiver: Receiver<Built>,
+    in_flight: HashSet<ChunkId>,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The shared pool of chunk-building threads - see [`worker_count`].
+fn pool() -> &'static Mutex<Sender<Job>> {
+    static POOL: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (sender, receiver) = channel::<Job>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        for index in 0..worker_count() {
+            let receiver = Arc::clone(&receiver);
+            std::thread::Builder::new()
+                .name(format!("chunk-builder-{index}"))
+                .spawn(move || loop {
+                    let job = match receiver.lock() {
+                        Ok(guard) => guard.recv(),
+                        Err(_) => return,
+                    };
+                    match job {
+                        Ok(job) => job(),
+                        Err(_) => return,
+                    }
+                })
+                .expect("could not start a chunk builder thread");
+        }
+        Mutex::new(sender)
+    })
+}
+
+/// Threads to build chunks on while driving: all but two cores - left for
+/// the main thread and the driver - between two and eight.
+pub(crate) fn worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .saturating_sub(2)
+        .clamp(2, 8)
+}
+
+/// Builds one chunk and, if the cache morphs towards a coarser ring, its
+/// geomorph deltas - everything a worker thread does for a chunk.
+fn build_full(
+    terrain: &Terrain,
+    spec: ChunkSpec,
+    morph_to: Option<ChunkSpec>,
+    id: ChunkId,
+    sun: Vec3,
+    centre: Vec3,
+) -> (Mesh, Option<Vec<f32>>, bool) {
+    let (mesh, ground) = build_chunk_counted(terrain, spec, id, sun, centre);
+    let morph = morph_to.map(|far| morph_deltas(terrain, far, &mesh, ground));
+    (mesh, morph, scenery_here(spec, id, centre))
 }
 
 impl ChunkCache {
@@ -381,9 +467,55 @@ impl ChunkCache {
             seed,
             sun,
             relight_queue: Vec::new(),
-            scenery_included: std::collections::HashSet::new(),
+            scenery_included: HashSet::new(),
             scenery_scan_cursor: 0,
+            morph_to: None,
+            morphs: HashMap::new(),
+            gpu: None,
+            streaming: None,
+            generation: 0,
         }
+    }
+
+    /// Keeps GPU copies of the chunks from now on (see [`Self::upload`]).
+    /// Only for a cache living on the main thread with a window open.
+    pub(crate) fn enable_gpu(&mut self) {
+        self.gpu.get_or_insert_with(HashMap::new);
+    }
+
+    /// Sets the coarser ring this one blends into at its outer edge (see
+    /// [`morph_deltas`]); a change rebuilds the cache.
+    pub(crate) fn set_morph_target(&mut self, far: Option<ChunkSpec>) {
+        let same = match (far, self.morph_to) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.tile_size == b.tile_size
+                    && a.cells == b.cells
+                    && a.height_bias == b.height_bias
+                    && a.height_bias_steepness_scale == b.height_bias_steepness_scale
+            }
+            _ => false,
+        };
+        if !same {
+            self.morph_to = far;
+            self.clear();
+        }
+    }
+
+    /// Throws every chunk away, along with anything still being built.
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.morphs.clear();
+        if let Some(gpu) = &mut self.gpu {
+            gpu.clear();
+        }
+        self.scenery_included.clear();
+        self.scenery_scan_cursor = 0;
+        self.relight_queue.clear();
+        if let Some(streaming) = &mut self.streaming {
+            streaming.in_flight.clear();
+        }
+        self.generation += 1;
     }
 
     /// Swaps in a different spec at the same LOD level - a tuning-panel
@@ -410,31 +542,17 @@ impl ChunkCache {
             return;
         }
         self.spec = spec;
-        self.chunks.clear();
-        self.scenery_included.clear();
-        self.scenery_scan_cursor = 0;
-        self.relight_queue.clear();
+        self.clear();
     }
 
-    /// Rebuilds the cache around `centre`, adding any chunk that has come into
-    /// range and dropping the ones that have left it.
-    ///
-    /// To keep frame times even, at most a couple of chunks are built per call;
-    /// the rest arrive over the following frames, hidden by the distance fog.
-    pub fn update(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
-        const BUILDS_PER_FRAME: usize = 2;
-        const RELIGHTS_PER_FRAME: usize = 6;
-        const SCENERY_RESCANS_PER_FRAME: usize = 6;
-
+    /// The part of an update every path shares: notice a new seed or sun,
+    /// and drop what has gone out of range.
+    fn settle(&mut self, seed: u64, centre: Vec3, sun: Vec3) {
         let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
         let radius = self.spec.radius;
-
-        if self.seed != terrain.seed {
-            self.chunks.clear();
-            self.relight_queue.clear();
-            self.scenery_included.clear();
-            self.scenery_scan_cursor = 0;
-            self.seed = terrain.seed;
+        if self.seed != seed {
+            self.clear();
+            self.seed = seed;
             self.sun = sun;
         } else if self.sun.dot(sun) < 0.9999 {
             // A dot product near 1 means the sun has not moved enough to
@@ -449,17 +567,30 @@ impl ChunkCache {
                 .sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
         }
 
-        self.chunks.retain(|&(x, z), _| {
+        let spec = self.spec;
+        let keep = |&(x, z): &ChunkId| {
             (x - cx).abs() <= radius
                 && (z - cz).abs() <= radius
-                && !self.spec.excludes_for_drop(centre, (x, z))
-        });
+                && !spec.excludes_for_drop(centre, (x, z))
+        };
+        self.chunks.retain(|id, _| keep(id));
+        let chunks = &self.chunks;
+        self.morphs.retain(|id, _| chunks.contains_key(id));
+        if let Some(gpu) = &mut self.gpu {
+            gpu.retain(|id, _| chunks.contains_key(id));
+        }
         // A chunk that just fell out of range has nothing left to relight or
         // rescan for scenery.
-        let chunks = &self.chunks;
         self.relight_queue.retain(|id| chunks.contains_key(id));
         self.scenery_included.retain(|id| chunks.contains_key(id));
+    }
 
+    /// Tiles in range that are not resident (nor, when streaming, already
+    /// being built), nearest first.
+    fn wanted(&self, centre: Vec3) -> Vec<ChunkId> {
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
+        let radius = self.spec.radius;
+        let in_flight = self.streaming.as_ref().map(|s| &s.in_flight);
         // Build nearest-first so the ground under the buggy is never missing.
         // Anything the exclusion square already covers (see
         // ChunkSpec::inner_exclude) is skipped outright: a finer level is
@@ -468,66 +599,306 @@ impl ChunkCache {
         for dz in -radius..=radius {
             for dx in -radius..=radius {
                 let id = (cx + dx, cz + dz);
-                if !self.chunks.contains_key(&id) && !self.spec.excludes(centre, id) {
+                if !self.chunks.contains_key(&id)
+                    && !self.spec.excludes(centre, id)
+                    && !in_flight.is_some_and(|f| f.contains(&id))
+                {
                     wanted.push(id);
                 }
             }
         }
         wanted.sort_by_key(|&(x, z)| (x - cx).pow(2) + (z - cz).pow(2));
+        wanted
+    }
 
-        for id in wanted.into_iter().take(BUILDS_PER_FRAME) {
-            self.chunks
-                .insert(id, build_chunk(terrain, self.spec, id, sun, centre));
-            if scenery_here(self.spec, id, centre) {
-                self.scenery_included.insert(id);
+    /// Installs a freshly built chunk, replacing any older copy.
+    fn install(&mut self, id: ChunkId, mesh: Mesh, morph: Option<Vec<f32>>, scenery: bool) {
+        self.chunks.insert(id, mesh);
+        match morph {
+            Some(morph) => {
+                self.morphs.insert(id, morph);
+            }
+            None => {
+                self.morphs.remove(&id);
             }
         }
-
-        // Relight a few more chunks towards the new sun, nearest first. A
-        // chunk built just above already carries the current sun, so only
-        // chunks left over from before it moved are ever in this queue.
-        let pending = self.relight_queue.len().min(RELIGHTS_PER_FRAME);
-        for id in self.relight_queue.drain(..pending) {
-            if let Some(mesh) = self.chunks.get_mut(&id) {
-                relight_chunk(mesh, terrain, self.spec, id, sun);
-            }
+        if let Some(gpu) = &mut self.gpu {
+            gpu.remove(&id);
         }
-
-        // Re-check a rotating handful of already-resident chunks against the
-        // *current* scenery_radius and centre - see ChunkSpec::scenery_radius
-        // and ChunkCache::scenery_scan_cursor for why this has to be a
-        // continuous scan rather than a one-shot check at build time: a
-        // chunk can drift into or back out of scenery_radius purely from the
-        // centre moving, with its own terrain untouched. Only chunks whose
-        // baked answer no longer matches are actually rebuilt.
-        let mut resident: Vec<ChunkId> = self.chunks.keys().copied().collect();
-        if !resident.is_empty() {
-            resident.sort_unstable();
-            let take = SCENERY_RESCANS_PER_FRAME.min(resident.len());
-            for offset in 0..take {
-                let id = resident[(self.scenery_scan_cursor + offset) % resident.len()];
-                let should_have = scenery_here(self.spec, id, centre);
-                let has = self.scenery_included.contains(&id);
-                if should_have != has {
-                    self.chunks
-                        .insert(id, build_chunk(terrain, self.spec, id, sun, centre));
-                    if should_have {
-                        self.scenery_included.insert(id);
-                    } else {
-                        self.scenery_included.remove(&id);
-                    }
-                }
-            }
-            self.scenery_scan_cursor = (self.scenery_scan_cursor + take) % resident.len();
+        if scenery {
+            self.scenery_included.insert(id);
+        } else {
+            self.scenery_included.remove(&id);
         }
     }
 
-    /// Forces every in-range chunk to exist right now. Used when a course is
-    /// loaded, so the first frame is not a half-built world.
-    pub fn prime(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
-        for _ in 0..(2 * self.spec.radius + 1).pow(2) {
-            self.update(terrain, centre, sun);
+    /// Relights a few chunks towards the current sun, nearest first. A
+    /// chunk built since the sun moved already carries it, so only chunks
+    /// left over from before are ever in this queue.
+    fn relight_some(&mut self, terrain: &Terrain) {
+        const RELIGHTS_PER_FRAME: usize = 6;
+        let pending = self.relight_queue.len().min(RELIGHTS_PER_FRAME);
+        let ids: Vec<ChunkId> = self.relight_queue.drain(..pending).collect();
+        for id in ids {
+            if let Some(mesh) = self.chunks.get_mut(&id) {
+                relight_chunk(mesh, terrain, self.spec, id, self.sun);
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.remove(&id);
+                }
+            }
         }
+    }
+
+    /// A rotating handful of resident chunks whose baked scenery no longer
+    /// matches `scenery_radius` at `centre` - see
+    /// [`ChunkSpec::scenery_radius`] and [`Self::scenery_scan_cursor`] for
+    /// why this has to be a continuous scan rather than a one-shot check at
+    /// build time: a chunk can drift into or back out of scenery_radius
+    /// purely from the centre moving, with its own terrain untouched. Only
+    /// chunks whose baked answer no longer matches are rebuilt.
+    fn scenery_mismatches(&mut self, centre: Vec3) -> Vec<ChunkId> {
+        const SCENERY_RESCANS_PER_FRAME: usize = 6;
+        let mut resident: Vec<ChunkId> = self.chunks.keys().copied().collect();
+        if resident.is_empty() {
+            return Vec::new();
+        }
+        resident.sort_unstable();
+        let take = SCENERY_RESCANS_PER_FRAME.min(resident.len());
+        let mut out = Vec::new();
+        for offset in 0..take {
+            let id = resident[(self.scenery_scan_cursor + offset) % resident.len()];
+            if scenery_here(self.spec, id, centre) != self.scenery_included.contains(&id) {
+                out.push(id);
+            }
+        }
+        self.scenery_scan_cursor = (self.scenery_scan_cursor + take) % resident.len();
+        out
+    }
+
+    /// Rebuilds the cache around `centre`, adding any chunk that has come into
+    /// range and dropping the ones that have left it, building on this
+    /// thread.
+    ///
+    /// To keep frame times even, at most a couple of chunks are built per call;
+    /// the rest arrive over the following frames, hidden by the distance fog.
+    /// The game itself uses [`Self::update_streaming`], which builds on
+    /// worker threads instead; this is for tools and tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn update(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
+        const BUILDS_PER_FRAME: usize = 2;
+        self.settle(terrain.seed, centre, sun);
+        for id in self.wanted(centre).into_iter().take(BUILDS_PER_FRAME) {
+            let (mesh, morph, scenery) =
+                build_full(terrain, self.spec, self.morph_to, id, sun, centre);
+            self.install(id, mesh, morph, scenery);
+        }
+        self.relight_some(terrain);
+        for id in self.scenery_mismatches(centre) {
+            let (mesh, morph, scenery) =
+                build_full(terrain, self.spec, self.morph_to, id, sun, centre);
+            self.install(id, mesh, morph, scenery);
+        }
+    }
+
+    /// [`Self::update`], with the building done on the shared worker pool
+    /// (see [`pool`]) so a frame never waits for a chunk: finished chunks
+    /// are collected, and the nearest missing ones handed out, only a few in
+    /// flight at a time so the queue never runs far behind a moving centre.
+    /// Building on the main thread a couple of chunks a frame cost 20-80 ms
+    /// whenever new ground came into range, and that was the hitch.
+    pub fn update_streaming(&mut self, terrain: &Arc<Terrain>, centre: Vec3, sun: Vec3) {
+        let in_flight_cap = worker_count() + 2;
+        self.settle(terrain.seed, centre, sun);
+        let streaming = self.streaming.get_or_insert_with(|| {
+            let (sender, receiver) = channel();
+            Streaming {
+                sender,
+                receiver,
+                in_flight: HashSet::new(),
+            }
+        });
+
+        let mut arrived = Vec::new();
+        while let Ok(built) = streaming.receiver.try_recv() {
+            streaming.in_flight.remove(&built.id);
+            arrived.push(built);
+        }
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
+        for built in arrived {
+            let (x, z) = built.id;
+            let in_range = (x - cx).abs() <= self.spec.radius
+                && (z - cz).abs() <= self.spec.radius
+                && !self.spec.excludes_for_drop(centre, built.id);
+            if built.generation != self.generation || !in_range {
+                continue;
+            }
+            let stale_sun = self.sun.dot(built.sun) < 0.9999;
+            self.install(built.id, built.mesh, built.morph, built.scenery);
+            if stale_sun {
+                self.relight_queue.push(built.id);
+            }
+        }
+
+        let mut jobs: Vec<ChunkId> = self.wanted(centre);
+        jobs.extend(self.scenery_mismatches(centre));
+        for id in jobs {
+            let streaming = self.streaming.as_mut().expect("set above");
+            if streaming.in_flight.len() >= in_flight_cap {
+                break;
+            }
+            if !streaming.in_flight.insert(id) {
+                continue;
+            }
+            let (terrain, spec, morph_to, generation) = (
+                Arc::clone(terrain),
+                self.spec,
+                self.morph_to,
+                self.generation,
+            );
+            let sender = streaming.sender.clone();
+            let job: Job = Box::new(move || {
+                let (mesh, morph, scenery) = build_full(&terrain, spec, morph_to, id, sun, centre);
+                let _ = sender.send(Built {
+                    generation,
+                    id,
+                    mesh,
+                    morph,
+                    scenery,
+                    sun,
+                });
+            });
+            if let Ok(pool) = pool().lock() {
+                let _ = pool.send(job);
+            }
+        }
+
+        self.relight_some(terrain);
+    }
+
+    /// Forces every in-range chunk to exist right now. Used when a course is
+    /// loaded, so the first frame is not a half-built world. The chunks are
+    /// built in parallel across the machine's cores.
+    pub fn prime(&mut self, terrain: &Terrain, centre: Vec3, sun: Vec3) {
+        self.prime_with(terrain, centre, sun, &|_| {});
+    }
+
+    /// [`Self::prime`], calling `progress` with the fraction done as chunks
+    /// finish.
+    pub fn prime_with(
+        &mut self,
+        terrain: &Terrain,
+        centre: Vec3,
+        sun: Vec3,
+        progress: &(dyn Fn(f32) + Sync),
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        self.settle(terrain.seed, centre, sun);
+        // Everything missing, and every resident chunk whose scenery no
+        // longer matches where the centre now is.
+        let mut wanted = self.wanted(centre);
+        let spec = self.spec;
+        wanted.extend(
+            self.chunks
+                .keys()
+                .filter(|&&id| scenery_here(spec, id, centre) != self.scenery_included.contains(&id))
+                .copied(),
+        );
+        let total = wanted.len().max(1);
+        let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (spec, morph_to) = (self.spec, self.morph_to);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 16);
+        type Piece = (ChunkId, Mesh, Option<Vec<f32>>, bool);
+        let built: Vec<Piece> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut out = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&id) = wanted.get(i) else { break };
+                            let (mesh, morph, scenery) =
+                                build_full(terrain, spec, morph_to, id, sun, centre);
+                            out.push((id, mesh, morph, scenery));
+                            let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                            progress(finished as f32 / total as f32);
+                        }
+                        out
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("chunk builder panicked"))
+                .collect()
+        });
+        for (id, mesh, morph, scenery) in built {
+            self.install(id, mesh, morph, scenery);
+        }
+        while !self.relight_queue.is_empty() {
+            self.relight_some(terrain);
+        }
+    }
+
+    /// Uploads chunks that have no GPU copy yet. Main thread only; a no-op
+    /// until [`Self::enable_gpu`].
+    ///
+    /// While driving only a few go up per call: streamed chunks arrive at
+    /// the ring's far edge, where a frame's delay goes unseen, and a burst of
+    /// uploads in one frame was itself a 4 ms stall. A cache with nothing on
+    /// the GPU yet - a world just loaded - uploads everything at once.
+    pub(crate) fn upload(&mut self) {
+        const UPLOADS_PER_FRAME: usize = 2;
+        let Some(gpu) = &mut self.gpu else { return };
+        let limit = if gpu.is_empty() {
+            usize::MAX
+        } else {
+            UPLOADS_PER_FRAME
+        };
+        let pending: Vec<ChunkId> = self
+            .chunks
+            .keys()
+            .filter(|id| !gpu.contains_key(id))
+            .copied()
+            .take(limit)
+            .collect();
+        for id in pending {
+            let mesh = &self.chunks[&id];
+            // An empty mesh has nothing to draw, but is done all the same.
+            let uploaded = GpuMesh::upload(mesh, self.morphs.get(&id).map(|m| m.as_slice()));
+            gpu.insert(id, uploaded);
+        }
+    }
+
+    /// The GPU copies of the chunks [`Self::meshes_visible`] would return.
+    pub(crate) fn gpu_visible(&self, eye: Vec3, forward: Vec2) -> Vec<&GpuMesh> {
+        let Some(gpu) = &self.gpu else {
+            return Vec::new();
+        };
+        self.visible_ids(eye, forward)
+            .filter_map(|id| gpu.get(&id).and_then(|m| m.as_ref()))
+            .collect()
+    }
+
+    /// The GPU copies of the chunks [`Self::meshes_near`] would return.
+    pub(crate) fn gpu_near(&self, centre: Vec3, radius: f32) -> Vec<&GpuMesh> {
+        let Some(gpu) = &self.gpu else {
+            return Vec::new();
+        };
+        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
+        let reach = (radius / self.spec.tile_size).ceil() as i32 + 1;
+        gpu.iter()
+            .filter(move |((x, z), _)| (x - cx).abs() <= reach && (z - cz).abs() <= reach)
+            .filter_map(|(_, mesh)| mesh.as_ref())
+            .collect()
+    }
+
+    /// Half the side of this ring's square of tiles - where the geomorph
+    /// band (see [`morph_deltas`]) has reached the far ring's surface.
+    pub(crate) fn half_extent(&self) -> f32 {
+        self.spec.radius as f32 * self.spec.tile_size
     }
 
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
@@ -554,29 +925,30 @@ impl ChunkCache {
     /// the reflection pass, which looks a different direction this cull was
     /// not built to reason about) uses.
     pub fn meshes_visible(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = &Mesh> {
+        self.visible_ids(eye, forward)
+            .filter_map(move |id| self.chunks.get(&id))
+    }
+
+    fn visible_ids(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = ChunkId> + '_ {
         let forward = forward.normalize_or(Vec2::X);
         let tile_size = self.spec.tile_size;
         // Half the tile's diagonal: the radius of a circle guaranteed to
         // contain the whole tile, so the angular test below only ever
         // under-culls (draws a tile it did not need to), never over-culls.
         let bounding_radius = tile_size * std::f32::consts::SQRT_2 * 0.5;
-        self.chunks
-            .iter()
-            .filter(move |(&(tx, tz), _)| {
-                let centre =
-                    Vec2::new((tx as f32 + 0.5) * tile_size, (tz as f32 + 0.5) * tile_size);
-                let to_tile = centre - Vec2::new(eye.x, eye.z);
-                let dist = to_tile.length();
-                // The camera is inside (or right next to) this tile's own
-                // footprint - direction is meaningless at that range, and it
-                // is almost certainly on screen anyway.
-                if dist <= bounding_radius {
-                    return true;
-                }
-                let half_angle = FAR_RING_CULL_HALF_ANGLE + (bounding_radius / dist).atan();
-                to_tile.normalize_or(forward).dot(forward) >= half_angle.cos()
-            })
-            .map(|(_, mesh)| mesh)
+        self.chunks.keys().copied().filter(move |&(tx, tz)| {
+            let centre = Vec2::new((tx as f32 + 0.5) * tile_size, (tz as f32 + 0.5) * tile_size);
+            let to_tile = centre - Vec2::new(eye.x, eye.z);
+            let dist = to_tile.length();
+            // The camera is inside (or right next to) this tile's own
+            // footprint - direction is meaningless at that range, and it
+            // is almost certainly on screen anyway.
+            if dist <= bounding_radius {
+                return true;
+            }
+            let half_angle = FAR_RING_CULL_HALF_ANGLE + (bounding_radius / dist).atan();
+            to_tile.normalize_or(forward).dot(forward) >= half_angle.cos()
+        })
     }
 
     /// The chunks within `radius` metres of `centre`, for the shadow pass.
@@ -605,6 +977,7 @@ impl ChunkCache {
     /// blend a neighbouring level's edge towards what this cache is
     /// *actually drawing* at that point, not towards a value that could
     /// drift from it.
+    #[cfg(test)]
     pub(crate) fn sample_height(&self, x: f32, z: f32) -> Option<f32> {
         let tile_size = self.spec.tile_size;
         let cells = self.spec.cells;
@@ -799,13 +1172,26 @@ fn blend_road_normal(smoothed: Vec3, natural: Vec3, weight: f32) -> Vec3 {
     (smoothed * weight + natural * (1.0 - weight)).normalize()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_chunk(
+    terrain: &Terrain,
+    spec: ChunkSpec,
+    id: ChunkId,
+    sun: Vec3,
+    centre: Vec3,
+) -> Mesh {
+    build_chunk_counted(terrain, spec, id, sun, centre).0
+}
+
+/// [`build_chunk`], also returning how many of the mesh's vertices are
+/// ground - grid, road and skirt - rather than scenery appended after.
+fn build_chunk_counted(
     terrain: &Terrain,
     spec: ChunkSpec,
     (cx, cz): ChunkId,
     sun: Vec3,
     centre: Vec3,
-) -> Mesh {
+) -> (Mesh, usize) {
     let origin_x = cx as f32 * spec.tile_size;
     let origin_z = cz as f32 * spec.tile_size;
     let cell = spec.tile_size / spec.cells as f32;
@@ -1066,16 +1452,20 @@ fn build_chunk(
         add_skirt(&mut vertices, &mut indices, stride);
     }
 
+    let ground = vertices.len();
     if scenery_here(spec, (cx, cz), centre) {
         let mut scenery = scenery(terrain, spec, (cx, cz));
         bake_static_lighting(&mut scenery, terrain, sun);
         append(&mut vertices, &mut indices, scenery);
     }
-    Mesh {
-        vertices,
-        indices,
-        texture: None,
-    }
+    (
+        Mesh {
+            vertices,
+            indices,
+            texture: None,
+        },
+        ground,
+    )
 }
 
 /// Vertices a mesh may hold before its `u16` indices run out, less headroom
@@ -1639,203 +2029,89 @@ fn relight_chunk(
 
 /// Width, in world metres, of the strip just inside the near ring's own
 /// outer edge whose vertices blend towards the far ring instead of holding
-/// their pure fine height right up to the boundary - see [`geomorph_seam`].
-const GEOMORPH_BAND: f32 = 16.0;
+/// their pure fine height right up to the boundary - see [`morph_deltas`].
+pub(crate) const GEOMORPH_BAND: f32 = 16.0;
 
-/// Blends near-ring terrain vertices within [`GEOMORPH_BAND`] metres of the
-/// near ring's own outer edge towards whatever the far ring is actually
-/// drawing at that same point, so a straight run towards the seam sees a
-/// smooth height ramp instead of the height popping the instant a tile drops
-/// from the near ring to the (height-biased-down) far one.
+/// The height the far ring `far` draws at its vertex-grid point `(gx, gz)`:
+/// the terrain's height, dipped by the ring's seam bias - see `build_chunk`.
+fn far_grid_height(terrain: &Terrain, far: ChunkSpec, gx: i32, gz: i32) -> f32 {
+    let cell = far.tile_size / far.cells as f32;
+    let (px, pz) = (gx as f32 * cell, gz as f32 * cell);
+    let steepness = 1.0 - terrain.normal(px, pz).y.clamp(0.0, 1.0);
+    terrain.height(px, pz) - (far.height_bias + far.height_bias_steepness_scale * steepness)
+}
+
+/// Per-vertex geomorph deltas for a near-ring chunk: how far each ground
+/// vertex would have to move to sit on the far ring `far`'s surface. The
+/// world shader moves it that far by how deep into the [`GEOMORPH_BAND`] at
+/// the near ring's outer edge it lies (see `shaders::world_vertex_retained`),
+/// so a straight run towards the seam sees a smooth height ramp instead of
+/// the height popping the instant a tile drops from the near ring to the
+/// (height-biased-down) far one.
 ///
-/// `near` is expected to be built against [`ChunkSpec::LOD0`] and `far`
-/// against a [`ChunkSpec::lod1_tuned`] variant of [`ChunkSpec::LOD1`] - call
-/// this once per frame, after both caches' own [`ChunkCache::update`] has
-/// run against the same `centre`.
+/// The delta is a property of the vertex alone - only the blend weight
+/// depends on where the camera is, and the shader works that out - so a
+/// chunk's deltas are computed once, when it is built, and two tiles that
+/// share an edge agree along it by construction. The far surface is read
+/// from the terrain at the far ring's own grid points rather than from its
+/// meshes, so a near chunk can be built without them. (An earlier version
+/// rewrote the vertex heights on the CPU every frame, which cost 3 ms and
+/// ruled out keeping the meshes on the GPU.)
 ///
-/// Every candidate vertex is reprocessed from scratch on every call (the
-/// true fine height outside the band, a blend inside it, unconditionally) -
-/// **not** staggered across frames the way `ChunkCache::update`'s own
-/// `BUILDS_PER_FRAME`/`RELIGHTS_PER_FRAME` budget their own work. An earlier
-/// version did stagger this, processing only a handful of candidate tiles
-/// per call on a rotating cursor - which is safe for those two (a chunk
-/// either exists or does not, and a stale sun term is still a valid colour,
-/// just an outdated one), but not for this: two tiles sharing an edge must
-/// agree on that edge's height exactly, and staggering meant they could be
-/// evaluated against a different, stale `centre` from whenever each was
-/// last touched - a real, visible crack along the tile boundary, worse than
-/// the pop this function exists to remove. Every vertex's height is a pure
-/// function of `(x, z, centre)` regardless of which tile it is read from,
-/// so as long as both neighbours are evaluated against the *same* `centre`
-/// in the *same* call, they agree by construction - which requires doing
-/// every candidate every time.
-///
-/// What keeps that affordable is two things together. `axis_band` below
-/// narrows each candidate tile down to the columns/rows actually within
-/// [`GEOMORPH_BAND`] of its outward-facing edge(s) before touching any
-/// vertex, rather than visiting the full `(cells + 1)^2` grid and rejecting
-/// most of it one vertex at a time - but because `GEOMORPH_BAND` is metres
-/// wide while a tile is `tile_size` (64 m) across, and the near ring's own
-/// radius lands exactly on a tile boundary, a candidate tile often still
-/// qualifies along nearly its *entire* outward-facing edge, not a thin
-/// strip - so the second, larger part of the fix is reading the fine side
-/// of the blend off a coarse `Lattice` (see below) instead of calling
-/// `Terrain::height` per vertex. Both were needed: with only the first, the
-/// near ring's outermost shell still measured a real double-digit-
-/// millisecond hit; see `--render-bench` in the `graphics-perf-benchmark`
-/// skill.
-///
-/// The far ring's own vertex height is read directly via
-/// [`ChunkCache::sample_height`] rather than recomputed, so the blend target
-/// always matches what the far ring actually renders there, bias included -
-/// and if that tile has not streamed in yet (a brief possibility right after
-/// a seed change or a fast teleport), the vertex is simply left at its fine
-/// height for one more call rather than blending towards nothing.
-///
-/// Height only: the vertex's baked normal, albedo and lighting terms are
-/// left exactly as [`build_chunk`] wrote them. The band is thin and the
-/// blend usually small, so the shading mismatch this leaves on the steepest
-/// terrain is a smaller residue than the pop it replaces, not a fully
-/// resolved seam - true per-vertex normal geomorphing is further polish on
-/// top of this, not required to meet "no visible seam, no height pop."
-pub(crate) fn geomorph_seam(
-    near: &mut ChunkCache,
-    far: &ChunkCache,
-    terrain: &Terrain,
-    centre: Vec3,
-) {
-    let half_extent = near.spec.radius as f32 * near.spec.tile_size;
-    let band_start = half_extent - GEOMORPH_BAND;
-    let cells = near.spec.cells;
-    let stride = cells + 1;
-    let tile_size = near.spec.tile_size;
-    let cell = tile_size / cells as f32;
-
-    // Chebyshev distance from `centre` to a world point - the same square,
-    // per-axis-max metric `ChunkSpec::excludes_within` already uses for the
-    // near/far exclusion boundary itself, so the blend reaches 1.0 right at
-    // the same edge that boundary is defined against.
-    let chebyshev = |x: f32, z: f32| (x - centre.x).abs().max((z - centre.z).abs());
-
-    // Along one axis, a tile's `[0, stride)` grid indices split into at most
-    // three stretches: a prefix within `band_start` of `axis_centre` on the
-    // low side, a suffix within it on the high side, and (usually) a middle
-    // stretch that is not in band from this axis at all. `prefix_end` is the
-    // index just past the prefix (0 if there is none - `axis_min` itself is
-    // already far enough on the low side to have no "still fine" prefix at
-    // all); `suffix_start` is the index the suffix begins at (`stride` if
-    // there is none). A linear scan rather than solving each cut point
-    // algebraically: `stride` is only a few dozen, so the scan costs
-    // nothing, and it cannot be off by one the way solving for a fractional
-    // index and rounding it could - the exact thing that would reopen the
-    // crack this function exists to close.
-    let axis_band = |axis_min: f32, axis_centre: f32| -> (usize, usize) {
-        let mut prefix_end = 0;
-        while prefix_end < stride {
-            let pos = axis_min + prefix_end as f32 * cell;
-            if pos > axis_centre - band_start {
-                break;
-            }
-            prefix_end += 1;
-        }
-        let mut suffix_start = stride;
-        while suffix_start > 0 {
-            let pos = axis_min + (suffix_start - 1) as f32 * cell;
-            if pos < axis_centre + band_start {
-                break;
-            }
-            suffix_start -= 1;
-        }
-        (prefix_end, suffix_start)
-    };
-
-    let lattice_step = 1.0 / near.spec.lightmap_step as f32;
-
-    for (&(tx, tz), mesh) in near.chunks.iter_mut() {
-        let min_x = tx as f32 * tile_size;
-        let min_z = tz as f32 * tile_size;
-        let max_x = min_x + tile_size;
-        let max_z = min_z + tile_size;
-
-        // Tile-level pre-filter, cheap (four corners, no vertex touched):
-        // does this tile's footprint reach at all inside the band, and is
-        // it still within the near ring's own edge at all. Chebyshev
-        // distance is convex, so its extremes over an axis-aligned box are
-        // always at a corner - checking all four is exact, not a heuristic.
-        let corners = [
-            (min_x, min_z),
-            (max_x, min_z),
-            (min_x, max_z),
-            (max_x, max_z),
-        ];
-        let closest = corners
-            .iter()
-            .map(|&(x, z)| chebyshev(x, z))
-            .fold(f32::INFINITY, f32::min);
-        let farthest = corners
-            .iter()
-            .map(|&(x, z)| chebyshev(x, z))
-            .fold(0.0, f32::max);
-        if farthest < band_start || closest > half_extent {
-            // Every vertex in this tile is either comfortably inside the
-            // band's start (pure fine height, and was never touched to
-            // begin with, so it is already correct) or already past the
-            // near ring's own edge (about to be dropped by streaming).
-            continue;
-        }
-
-        // Because `GEOMORPH_BAND` is metres wide but a tile is `tile_size`
-        // (64 m) across, and the near ring's own radius lands on a tile
-        // boundary, a tile that qualifies at all often qualifies almost
-        // entirely along whichever axis faces outward - not just a thin
-        // strip of it. Evaluating `Terrain::height` per vertex for that
-        // much of the outermost ring measured as a real double-digit-
-        // millisecond hit. So the fine side of the blend is read off a
-        // coarse lattice instead, exactly the way `build_chunk` already
-        // bakes sky openness and sun visibility (see [`Lattice`]) rather
-        // than paying full per-vertex cost for a value that does not need
-        // vertex-level precision - here, because it only feeds a blend
-        // towards an even coarser far-ring target, not the mesh's real
-        // geometry.
-        let height_lattice = Lattice::build(near.spec, min_x, min_z, |x, z| terrain.height(x, z));
-
-        let (col_prefix_end, col_suffix_start) = axis_band(min_x, centre.x);
-        let (row_prefix_end, row_suffix_start) = axis_band(min_z, centre.z);
-        // A column/row only needs visiting if it is NOT in the "definitely
-        // fine" middle stretch on that axis - i.e. in the low-side prefix or
-        // the high-side suffix.
-        let col_in_band = |col: usize| col < col_prefix_end || col >= col_suffix_start;
-        let row_in_band = |row: usize| row < row_prefix_end || row >= row_suffix_start;
-
-        for row in 0..stride {
-            let z = min_z + row as f32 * cell;
-            let whole_row = row_in_band(row);
-            for col in 0..stride {
-                if !whole_row && !col_in_band(col) {
-                    continue;
-                }
-                let x = min_x + col as f32 * cell;
-                let vertex = &mut mesh.vertices[row * stride + col];
-                let dist = chebyshev(x, z);
-                let fine_y =
-                    height_lattice.sample(col as f32 * lattice_step, row as f32 * lattice_step);
-                if dist <= band_start {
-                    vertex.position.y = fine_y;
-                    continue;
-                }
-                let Some(coarse_y) = far.sample_height(x, z) else {
-                    vertex.position.y = fine_y;
-                    continue;
-                };
-                let weight = ((dist - band_start) / GEOMORPH_BAND).clamp(0.0, 1.0);
-                // Smoothstep rather than a linear ramp, so the blend's own
-                // slope reaches zero at both ends of the band instead of
-                // kinking the surface where the band starts and ends.
-                let weight = weight * weight * (3.0 - 2.0 * weight);
-                vertex.position.y = fine_y + (coarse_y - fine_y) * weight;
-            }
+/// Scenery, past the first `ground` vertices, gets no delta: blending a
+/// boulder's or a tree's own vertices independently would tear the model
+/// apart, and anything that far out is deep in the fog.
+fn morph_deltas(terrain: &Terrain, far: ChunkSpec, mesh: &Mesh, ground: usize) -> Vec<f32> {
+    if ground == 0 {
+        return Vec::new();
+    }
+    // The far grid points this tile spans, sampled once each rather than
+    // four times per vertex.
+    let cell = far.tile_size / far.cells as f32;
+    let (min, max) = mesh.vertices[..ground].iter().fold(
+        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+        |(lo, hi), v| {
+            let p = Vec2::new(v.position.x, v.position.z);
+            (lo.min(p), hi.max(p))
+        },
+    );
+    let (gx0, gz0) = ((min.x / cell).floor() as i32, (min.y / cell).floor() as i32);
+    let (gx1, gz1) = (
+        (max.x / cell).floor() as i32 + 1,
+        (max.y / cell).floor() as i32 + 1,
+    );
+    let width = (gx1 - gx0 + 1) as usize;
+    let mut grid = Vec::with_capacity(width * (gz1 - gz0 + 1) as usize);
+    for gz in gz0..=gz1 {
+        for gx in gx0..=gx1 {
+            grid.push(far_grid_height(terrain, far, gx, gz));
         }
     }
+    let at = |gx: i32, gz: i32| grid[(gz - gz0) as usize * width + (gx - gx0) as usize];
+    mesh.vertices[..ground]
+        .iter()
+        .map(|v| {
+            let (fx, fz) = (v.position.x / cell, v.position.z / cell);
+            let (gx, gz) = (
+                (fx.floor() as i32).clamp(gx0, gx1 - 1),
+                (fz.floor() as i32).clamp(gz0, gz1 - 1),
+            );
+            let (tx, tz) = (fx - gx as f32, fz - gz as f32);
+            let top = at(gx, gz) * (1.0 - tx) + at(gx + 1, gz) * tx;
+            let bottom = at(gx, gz + 1) * (1.0 - tx) + at(gx + 1, gz + 1) * tx;
+            top * (1.0 - tz) + bottom * tz - v.position.y
+        })
+        .collect()
+}
+
+/// Where the world shader puts a vertex of height `y` and geomorph delta
+/// `morph` at `(x, z)`, for a near ring of half-width `half_extent` round
+/// `centre` - the CPU twin of `shaders::world_vertex_retained`, for tests.
+#[cfg(test)]
+fn morphed(y: f32, morph: f32, x: f32, z: f32, centre: Vec3, half_extent: f32) -> f32 {
+    let dist = (x - centre.x).abs().max((z - centre.z).abs());
+    let w = ((dist - (half_extent - GEOMORPH_BAND)) / GEOMORPH_BAND).clamp(0.0, 1.0);
+    y + morph * w * w * (3.0 - 2.0 * w)
 }
 
 /// One archetype's tree character: what a tree rolled in that biome looks
@@ -2487,6 +2763,28 @@ mod tests {
         assert!(far.sample_height(far_away, far_away).is_none());
     }
 
+    /// A near-ring cache built to morph towards the default far ring,
+    /// primed round `centre`.
+    fn morphing_near(terrain: &Terrain, centre: Vec3) -> ChunkCache {
+        let sun = sun_direction(34.0, 60.0);
+        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
+        near.set_morph_target(Some(far_for_morph()));
+        near.prime(terrain, centre, sun);
+        near
+    }
+
+    /// The far ring the near one morphs towards in the game, at its default
+    /// tuning.
+    fn far_for_morph() -> ChunkSpec {
+        let near = ChunkSpec::LOD0;
+        ChunkSpec::lod1_tuned(
+            ChunkSpec::LOD1.radius,
+            ChunkSpec::LOD1.height_bias,
+            ChunkSpec::LOD1.height_bias_steepness_scale,
+            near.radius as f32 * near.tile_size,
+        )
+    }
+
     /// A near-ring vertex well inside the geomorph band's start must end up
     /// at its exact fine height, untouched by the far ring at all - the
     /// blend only exists right at the seam, not in the interior LOD0 is
@@ -2494,52 +2792,47 @@ mod tests {
     #[test]
     fn a_vertex_deep_inside_lod0_keeps_its_pure_fine_height() {
         let terrain = Terrain::new(7);
-        let sun = sun_direction(34.0, 60.0);
-        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
-        near.prime(&terrain, Vec3::ZERO, sun);
-        let far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
-
-        geomorph_seam(&mut near, &far, &terrain, Vec3::ZERO);
-
+        let near = morphing_near(&terrain, Vec3::ZERO);
         let mesh = near.chunks.get(&(0, 0)).expect("tile (0, 0) not primed");
-        // Near the tile's own origin corner - about as far from LOD0's
-        // outer edge (hundreds of metres away) as a point can be.
+        let morph = &near.morphs[&(0, 0)];
         let vertex = &mesh.vertices[0];
-        let expected = terrain.height(vertex.position.x, vertex.position.z);
+        let (x, z) = (vertex.position.x, vertex.position.z);
+        let placed = morphed(
+            vertex.position.y,
+            morph[0],
+            x,
+            z,
+            Vec3::ZERO,
+            near.half_extent(),
+        );
+        let expected = terrain.height(x, z);
         assert!(
-            (vertex.position.y - expected).abs() < 1e-3,
-            "an interior vertex drifted from its fine height: {} vs {expected}",
-            vertex.position.y
+            (placed - expected).abs() < 1e-3,
+            "an interior vertex drifted from its fine height: {placed} vs {expected}"
         );
     }
 
     /// A near-ring vertex sitting right at LOD0's own outer edge - where
     /// [`ChunkSpec::LOD1`]'s exclusion boundary is defined - must land on
     /// (or extremely close to) the far ring's own actual rendered height
-    /// there, once the blend has fully settled: that is the entire point of
-    /// geomorphing the seam, a continuous surface with no pop at the
-    /// boundary the two rings hand off at.
+    /// there: that is the entire point of geomorphing the seam, a continuous
+    /// surface with no pop at the boundary the two rings hand off at.
     #[test]
     fn a_vertex_at_lod0s_outer_edge_matches_the_far_rings_rendered_height() {
         let terrain = Terrain::new(7);
         let sun = sun_direction(34.0, 60.0);
-        let half_extent = ChunkSpec::LOD0.radius as f32 * ChunkSpec::LOD0.tile_size;
-
-        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
-        near.prime(&terrain, Vec3::ZERO, sun);
-        let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
+        let near = morphing_near(&terrain, Vec3::ZERO);
+        let mut far = ChunkCache::with_spec(terrain.seed, sun, far_for_morph());
         far.prime(&terrain, Vec3::ZERO, sun);
-
-        geomorph_seam(&mut near, &far, &terrain, Vec3::ZERO);
+        let half_extent = near.half_extent();
 
         let stride = ChunkSpec::LOD0.cells + 1;
         let mut checked = 0;
-        for mesh in near.chunks.values() {
-            for vertex in &mesh.vertices[..stride * stride] {
+        for (id, mesh) in &near.chunks {
+            let morph = &near.morphs[id];
+            for (vertex, &delta) in mesh.vertices[..stride * stride].iter().zip(morph) {
                 let (x, z) = (vertex.position.x, vertex.position.z);
                 let dist = x.abs().max(z.abs());
-                // Right at the edge, within one geomorph band's worth of
-                // slack for floating point / grid alignment.
                 if (dist - half_extent).abs() > 1.0 {
                     continue;
                 }
@@ -2547,92 +2840,65 @@ mod tests {
                     continue;
                 };
                 checked += 1;
+                let placed = morphed(vertex.position.y, delta, x, z, Vec3::ZERO, half_extent);
                 assert!(
-                    (vertex.position.y - far_y).abs() < 0.5,
-                    "edge vertex at ({x}, {z}) sits {} above true ground vs. the far ring's \
-                     {far_y} - the seam has not fully closed",
-                    vertex.position.y
+                    (placed - far_y).abs() < 0.5,
+                    "edge vertex at ({x}, {z}) sits at {placed} against the far ring's \
+                     {far_y} - the seam has not closed",
                 );
             }
         }
         assert!(checked > 0, "no edge vertex was actually found to check");
     }
 
-    /// [`build_chunk`]'s scenery - appended after the terrain grid's
-    /// `stride * stride` vertices - must never be touched by
-    /// `geomorph_seam`: blending a boulder or a tree's own local geometry
-    /// vertex-by-vertex independently of its neighbours would tear the
-    /// model apart, not smooth a seam.
+    /// Scenery - appended after the ground's vertices - never morphs:
+    /// blending a boulder or a tree's own local geometry vertex-by-vertex
+    /// independently of its neighbours would tear the model apart.
     #[test]
-    fn geomorph_seam_never_touches_scenery_vertices() {
+    fn scenery_vertices_carry_no_geomorph() {
         let terrain = Terrain::new(7);
-        let sun = sun_direction(34.0, 60.0);
-        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
-        near.prime(&terrain, Vec3::ZERO, sun);
-        let far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
-
-        let stride = ChunkSpec::LOD0.cells + 1;
-        let before: HashMap<ChunkId, Vec<Vec3>> = near
-            .chunks
-            .iter()
-            .map(|(&id, mesh)| {
-                (
-                    id,
-                    mesh.vertices[stride * stride..]
-                        .iter()
-                        .map(|v| v.position)
-                        .collect(),
-                )
-            })
-            .collect();
-
-        geomorph_seam(&mut near, &far, &terrain, Vec3::ZERO);
-
+        let near = morphing_near(&terrain, Vec3::ZERO);
+        let mut with_scenery = 0;
         for (id, mesh) in &near.chunks {
-            let expected = &before[id];
-            let actual: Vec<Vec3> = mesh.vertices[stride * stride..]
-                .iter()
-                .map(|v| v.position)
-                .collect();
-            assert_eq!(&actual, expected, "chunk {id:?}'s scenery moved");
+            let morph = &near.morphs[id];
+            assert!(morph.len() <= mesh.vertices.len());
+            if morph.len() < mesh.vertices.len() {
+                with_scenery += 1;
+            }
         }
+        assert!(with_scenery > 0, "no chunk had any scenery to check");
     }
 
-    /// The actual bug an earlier, staggered version of `geomorph_seam` had:
-    /// two adjacent tiles share their edge vertices' `(x, z)` exactly, so
-    /// whatever height each side computes for that edge must agree, or the
-    /// seam between them shows as a visible crack - independent of, and on
-    /// top of, the near/far seam this function exists to smooth in the
-    /// first place. Staggering which tiles got reprocessed each call broke
-    /// this: a tile touched this frame and its untouched neighbour could
-    /// end up evaluated against different `centre` values, disagreeing at
-    /// the shared edge. A single, un-staggered pass cannot have this
-    /// problem - every vertex `geomorph_seam` writes this call is a pure
-    /// function of `(x, z, centre)`, the same `centre` for the whole cache -
-    /// but this pins that down directly rather than trusting the reasoning.
+    /// Two adjacent tiles share their edge vertices' `(x, z)` exactly, so
+    /// wherever the camera is, both sides must put that edge at the same
+    /// height after the morph, or the seam between them cracks.
     #[test]
-    fn geomorph_seam_agrees_with_neighbours_at_shared_edges() {
+    fn morphed_tiles_agree_with_their_neighbours_at_shared_edges() {
         let terrain = Terrain::new(7);
-        let sun = sun_direction(34.0, 60.0);
-        // A centre away from the origin, so the geomorph band actually
-        // falls across some of the resident tiles rather than sitting
-        // entirely past the edge of a cache primed around the origin.
+        // A centre away from the origin, and an eye nearer still to one
+        // side, so the band falls across resident tiles at an angle.
         let centre = Vec3::new(120.0, 0.0, 80.0);
-        let mut near = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD0);
-        near.prime(&terrain, centre, sun);
-        let mut far = ChunkCache::with_spec(terrain.seed, sun, ChunkSpec::LOD1);
-        far.prime(&terrain, centre, sun);
-
-        geomorph_seam(&mut near, &far, &terrain, centre);
-
+        let near = morphing_near(&terrain, centre);
+        let eye = centre + Vec3::new(37.0, 0.0, -21.0);
+        let half_extent = near.half_extent();
         let stride = ChunkSpec::LOD0.cells + 1;
+        let place = |id: &ChunkId, index: usize| {
+            let v = &near.chunks[id].vertices[index];
+            morphed(
+                v.position.y,
+                near.morphs[id][index],
+                v.position.x,
+                v.position.z,
+                eye,
+                half_extent,
+            )
+        };
         let mut checked_edges = 0;
-        for (&(tx, tz), mesh) in &near.chunks {
-            // Right edge against the tile one step over in +x.
-            if let Some(neighbour) = near.chunks.get(&(tx + 1, tz)) {
+        for &(tx, tz) in near.chunks.keys() {
+            if near.chunks.contains_key(&(tx + 1, tz)) {
                 for row in 0..stride {
-                    let here = mesh.vertices[row * stride + (stride - 1)].position.y;
-                    let there = neighbour.vertices[row * stride].position.y;
+                    let here = place(&(tx, tz), row * stride + (stride - 1));
+                    let there = place(&(tx + 1, tz), row * stride);
                     assert!(
                         (here - there).abs() < 1e-3,
                         "tiles ({tx}, {tz}) and ({}, {tz}) disagree at row {row}: {here} vs {there}",
@@ -2641,11 +2907,10 @@ mod tests {
                     checked_edges += 1;
                 }
             }
-            // Bottom edge against the tile one step over in +z.
-            if let Some(neighbour) = near.chunks.get(&(tx, tz + 1)) {
+            if near.chunks.contains_key(&(tx, tz + 1)) {
                 for col in 0..stride {
-                    let here = mesh.vertices[(stride - 1) * stride + col].position.y;
-                    let there = neighbour.vertices[col].position.y;
+                    let here = place(&(tx, tz), (stride - 1) * stride + col);
+                    let there = place(&(tx, tz + 1), col);
                     assert!(
                         (here - there).abs() < 1e-3,
                         "tiles ({tx}, {tz}) and ({tx}, {}) disagree at col {col}: {here} vs {there}",
@@ -2655,10 +2920,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            checked_edges > 0,
-            "no adjacent tile pair was actually checked"
-        );
+        assert!(checked_edges > 0, "no adjacent tile pair was actually checked");
     }
 
     /// Finds a chunk near the seed's origin whose scenery scatter actually

@@ -75,12 +75,26 @@ background-load drift from landing on one side.
   room) changed nothing measurable, because the base already builds about one
   chunk per frame - the cost is the single 13 ms build itself. It was reverted.
 
-## What would actually fix the hitching
+## What fixed the hitching
 
-Build chunks on a worker thread. `build_chunk` only reads the `Terrain`, so it
-is a good fit: give the worker an `Arc<Terrain>`, send it `(id, spec, sun,
-centre)` jobs and collect finished `Mesh`es each frame. It is not done here
-because it needs `Game::terrain` to become an `Arc`, a stale-result rule for
-when the spec or seed changes mid-flight, and a synchronous fallback for
-`prime` and any wasm build. Cheaper wins exist too: the scenery lighting bake
-is more than half of a chunk's build cost.
+Chunks are now built on worker threads (`ChunkCache::update_streaming`): the
+game shares its terrain as an `Arc<Terrain>`, hands out the nearest missing
+chunks a few at a time, and installs finished ones as they arrive. A
+generation counter discards chunks built for a seed or spec that has since
+been thrown away. `ChunkCache::update` still builds inline for the tools and
+tests, and `prime` builds in parallel across every core.
+
+With that, and the terrain drawn from GPU-resident buffers rather than
+re-uploaded through macroquad every frame (see [Rendering](rendering.md)), a
+demo race on seed 1000 measured with `PERF_LOG=1`:
+
+| | before | after |
+|---|---|---|
+| frame rate (vsync on a 240 Hz display) | 55-72 fps | 238-241 fps |
+| chunk streaming, worst frame | 80 ms | 5 ms |
+| CPU draw time per frame | ~10 ms | ~1.8 ms |
+
+`PERF_LOG=1` prints, once a second, each named section's average and worst
+time, and every frame over 20 ms with its breakdown (`src/perf.rs`).
+`WINDOW=3840x2160` opens the window at another size and `VSYNC=0` turns off
+vsync, for measuring what a big screen costs.

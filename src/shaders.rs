@@ -108,6 +108,33 @@ void main() {
     gl_Position = clip;
 }"#;
 
+/// [`WORLD_VERTEX`] for retained geometry (see [`crate::gpu`]), which adds a
+/// geomorph: each vertex carries in `morph` how far it would have to move to
+/// sit on the far ring's coarser surface, and is moved that far by how deep
+/// into the band at the near ring's outer edge it lies. The band is a square
+/// round `morph_centre`, starting `morph_band.x` metres out and `morph_band.y`
+/// wide - the same square the far ring's exclusion is cut by - so the near
+/// ring meets the far ring at the far ring's own height and nothing pops as
+/// tiles change hands.
+pub fn world_vertex_retained() -> String {
+    WORLD_VERTEX
+        .replace(
+            "attribute vec4 normal;\n",
+            "attribute vec4 normal;\n\
+             attribute float morph;\n\
+             uniform vec2 morph_centre;\n\
+             uniform vec2 morph_band;\n",
+        )
+        .replace(
+            "    highp vec4 world = Model * vec4(position, 1.0);",
+            "    highp vec3 placed = position;\n\
+             highp vec2 off = abs(position.xz - morph_centre);\n\
+             highp float blend = clamp((max(off.x, off.y) - morph_band.x) / morph_band.y, 0.0, 1.0);\n\
+             placed.y += morph * blend * blend * (3.0 - 2.0 * blend);\n\
+             highp vec4 world = Model * vec4(placed, 1.0);",
+        )
+}
+
 /// Procedural surface detail, shared by the shaders that need it.
 ///
 /// Everything in this game is untextured: the world is a few hundred thousand

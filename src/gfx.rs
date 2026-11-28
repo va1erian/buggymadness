@@ -217,6 +217,10 @@ pub struct Renderer {
     /// the new lake.
     water_mesh: Option<Mesh>,
     water_cell: Option<(u64, i32, i32)>,
+    /// Seabed heights already sampled for the water grid, by lattice point,
+    /// and the seed they belong to. Consecutive grids overlap almost
+    /// entirely, so each rebuild only samples the strip it newly covers.
+    seabed: (u64, std::collections::HashMap<(i32, i32), f32>),
 
     bright: Option<Material>,
     blur: Option<Material>,
@@ -233,6 +237,16 @@ pub struct Renderer {
     /// row count, row spacing and lane offset. See [`Renderer::set_track`].
     track_start: f32,
     track_grid: Vec3,
+    /// The pipelines retained geometry is drawn with - see [`crate::gpu`].
+    retained: crate::gpu::Retained,
+    /// The render pass and view-projection the current pass draws with,
+    /// for retained geometry, which does not go through macroquad's camera.
+    pass: Option<macroquad::window::miniquad::RenderPass>,
+    projection: Mat4,
+    /// Centre and inner edge of the near ring's geomorph band - see
+    /// [`Renderer::set_morph`].
+    morph_centre: Vec2,
+    morph_start: f32,
 }
 
 impl Renderer {
@@ -266,6 +280,7 @@ impl Renderer {
             dome_directions,
             water_mesh: None,
             water_cell: None,
+            seabed: (u64::MAX, std::collections::HashMap::new()),
 
             bright: build_bright_material(),
             blur: build_blur_material(),
@@ -276,7 +291,69 @@ impl Renderer {
             detail: crate::texgen::DetailTextures::bake(),
             track_start: -1.0e6,
             track_grid: Vec3::ZERO,
+            retained: crate::gpu::Retained::new(),
+            pass: None,
+            projection: Mat4::IDENTITY,
+            morph_centre: Vec2::ZERO,
+            morph_start: 1.0e9,
         }
+    }
+
+    /// Whether retained geometry can be drawn at all on this machine.
+    pub fn retained_available(&self) -> bool {
+        self.retained.available()
+    }
+
+    /// Where the near ring blends into the far one: a square of half-width
+    /// `half_extent` round `centre` - see `chunks::morph_deltas`.
+    pub fn set_morph(&mut self, centre: Vec3, half_extent: f32) {
+        self.morph_centre = Vec2::new(centre.x, centre.z);
+        self.morph_start = half_extent - crate::chunks::GEOMORPH_BAND;
+    }
+
+    /// Draws retained `meshes` lit, into the current pass - the same
+    /// shading [`Renderer::bind_world`] sets up for macroquad meshes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_retained(
+        &self,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+        meshes: &[&crate::gpu::GpuMesh],
+    ) {
+        let block = crate::gpu::Block::default()
+            .mat4(self.projection)
+            .mat4(Mat4::IDENTITY)
+            .mat4(self.light_matrix)
+            .f1(2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5)
+            .f2(self.morph_centre)
+            .f2(Vec2::new(self.morph_start, crate::chunks::GEOMORPH_BAND))
+            .f1(self.track_start)
+            .f3(self.track_grid)
+            .f3(sun)
+            .f3(palette.sun_color)
+            .f3(palette.sky_ambient)
+            .f3(palette.ground_ambient)
+            .f3(camera_position)
+            .f4(palette.haze.extend(1.0))
+            .f2(fog_range)
+            .f2(Vec2::splat(1.0 / SHADOW_RESOLUTION as f32))
+            .f1(specular)
+            .f1(detail)
+            .f1(self.clip_height);
+        self.retained.draw_world(
+            self.pass,
+            block,
+            [
+                self.shadow_map.texture.raw_miniquad_id(),
+                self.detail.ground.raw_miniquad_id(),
+                self.detail.rock.raw_miniquad_id(),
+            ],
+            meshes.iter().copied(),
+        );
     }
 
     /// Rebuilds the offscreen targets when the window changes size.
@@ -318,6 +395,10 @@ impl Renderer {
             render_target: self.post_enabled().then(|| self.scene.clone()),
             viewport: camera.viewport,
         };
+        self.pass = self
+            .post_enabled()
+            .then(|| self.scene.render_pass.raw_miniquad_id());
+        self.projection = scene_camera.matrix();
         set_camera(&scene_camera);
         clear_background(BLACK);
     }
@@ -418,6 +499,7 @@ impl Renderer {
         &mut self,
         focus: Vec3,
         casters: impl Iterator<Item = &'a Mesh>,
+        retained: &[&crate::gpu::GpuMesh],
         sun: Vec3,
         extent: f32,
     ) {
@@ -461,6 +543,11 @@ impl Renderer {
         if self.depth.is_some() {
             gl_use_default_material();
         }
+        self.retained.draw_depth(
+            Some(self.shadow_map.render_pass.raw_miniquad_id()),
+            self.light_matrix,
+            retained.iter().copied(),
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -492,6 +579,8 @@ impl Renderer {
             target: self.reflection.clone(),
         };
 
+        self.pass = Some(self.reflection.render_pass.raw_miniquad_id());
+        self.projection = mirrored.matrix();
         set_camera(&mirrored);
         // Haze, not black: the water samples this buffer through a distorted
         // lookup, so the pixels it reaches for past the edge of the geometry
@@ -652,7 +741,10 @@ impl Renderer {
         if self.water_cell == Some(key) && self.water_mesh.is_some() {
             return;
         }
-        self.water_mesh = Some(water_grid(terrain, origin, cell));
+        if self.seabed.0 != terrain.seed || self.seabed.1.len() > 200_000 {
+            self.seabed = (terrain.seed, std::collections::HashMap::new());
+        }
+        self.water_mesh = Some(water_grid(terrain, origin, cell, &mut self.seabed.1));
         self.water_cell = Some(key);
     }
 
@@ -1058,7 +1150,12 @@ fn build_sky_dome() -> (Mesh, Vec<Vec3>) {
 /// that fight in the water's favour every time, invisible on the water
 /// itself (its own waves move it far more than this) and imperceptible as a
 /// "float" at the shoreline.
-fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
+fn water_grid(
+    terrain: &Terrain,
+    origin: (i32, i32),
+    cell: f32,
+    seabed_cache: &mut std::collections::HashMap<(i32, i32), f32>,
+) -> Mesh {
     // `Mesh::indices` is `Vec<u16>`: past this, indices silently wrap and the
     // mesh scrambles rather than failing loudly.
     const _: () = assert!((WATER_CELLS + 1) * (WATER_CELLS + 1) <= u16::MAX as usize + 1);
@@ -1085,12 +1182,17 @@ fn water_grid(terrain: &Terrain, origin: (i32, i32), cell: f32) -> Mesh {
     // and the far edge still needs a cell to interpolate into.
     let lattice = WATER_CELLS / SEABED_STRIDE + 2;
     let mut seabed = Vec::with_capacity(lattice * lattice);
+    let (base_x, base_z) = (
+        (lattice_origin_x / span).round() as i32,
+        (lattice_origin_z / span).round() as i32,
+    );
     for row in 0..lattice {
         for column in 0..lattice {
-            seabed.push(terrain.height(
-                lattice_origin_x + column as f32 * span,
-                lattice_origin_z + row as f32 * span,
-            ));
+            let key = (base_x + column as i32, base_z + row as i32);
+            let height = *seabed_cache.entry(key).or_insert_with(|| {
+                terrain.height(key.0 as f32 * span, key.1 as f32 * span)
+            });
+            seabed.push(height);
         }
     }
 

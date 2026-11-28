@@ -21,10 +21,13 @@ mod course;
 mod debugview;
 mod effects;
 mod gfx;
+mod gpu;
 mod hud;
+mod loading;
 mod map;
 mod mesh;
 mod noise;
+mod perf;
 mod pregen;
 mod racesim;
 mod records;
@@ -46,6 +49,8 @@ use macroquad::window::gl_set_drawcall_buffer_capacity;
 use gilrs::{Axis, Button, Gilrs};
 
 use camera::{ChaseCamera, FreeCamera};
+use std::sync::Arc;
+
 use chunks::{ChunkCache, ChunkSpec};
 use config::{FAR_TILE_SIZE, MAX_PHYSICS_STEPS, PHYSICS_DT};
 use course::{Course, Mode, Progress};
@@ -73,6 +78,8 @@ const MAX_BATCH_INDICES: usize = 131_072;
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
     Title,
+    /// A new world is being generated - see [`Game::start_race`].
+    Loading,
     Racing,
     Results,
 }
@@ -84,7 +91,8 @@ struct Game {
     /// rally - so anything about the current race reads `course.mode`.
     mode: Mode,
     seed: u64,
-    terrain: Terrain,
+    /// Shared with the chunk builder threads.
+    terrain: Arc<Terrain>,
     course: Course,
     vehicle: Vehicle,
     camera: ChaseCamera,
@@ -165,6 +173,93 @@ struct Game {
     minimap_line: Vec<Vec2>,
     /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
     water_near: Option<((i32, i32), u64, bool)>,
+    /// The world being generated for the next race, if one is.
+    loading: Option<Loading>,
+}
+
+/// Everything that has to exist before a race can start on a seed: the
+/// terrain, the course on it, its furniture, and the ground round the start.
+struct World {
+    seed: u64,
+    terrain: Arc<Terrain>,
+    course: Course,
+    trackside: trackside::Trackside,
+    near: ChunkCache,
+    far: ChunkCache,
+}
+
+/// A world being generated on a thread of its own.
+struct Loading {
+    seed: u64,
+    handle: std::thread::JoinHandle<World>,
+}
+
+/// The near and far chunk rings for `seed`, empty, at the tuning panel's
+/// settings, the near one morphing into the far at its edge.
+fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache) {
+    let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+    let near_spec = ChunkSpec::lod0_tuned(
+        tuning.near_view_radius.round() as i32,
+        tuning.scenery_view_radius,
+    );
+    let far_spec = ChunkSpec::lod1_tuned(
+        tuning.far_view_radius.round() as i32,
+        tuning.far_height_bias,
+        tuning.far_height_bias_steep,
+        near_spec.radius as f32 * near_spec.tile_size,
+    );
+    let mut near = ChunkCache::with_spec(seed, sun, near_spec);
+    near.set_morph_target(Some(far_spec));
+    (near, ChunkCache::with_spec(seed, sun, far_spec))
+}
+
+/// Generates the world for `seed`, reporting its progress to [`loading`]:
+/// the terrain, a course on it (`mode`'s, or the default kind), and the
+/// chunks round the start line, built across every core.
+fn build_world(
+    seed: u64,
+    mode: Option<Mode>,
+    mut near: ChunkCache,
+    mut far: ChunkCache,
+    sun: Vec3,
+) -> World {
+    loading::reset();
+    let terrain = Arc::new(Terrain::new(seed));
+    loading::stage(loading::COURSE);
+    let course = match mode {
+        Some(mode) => Course::generate_for(mode, seed, &terrain),
+        None => Course::generate(seed, &terrain),
+    };
+    let trackside = trackside::Trackside::build(&course, &terrain);
+    loading::stage(loading::MESHING);
+    near.prime_with(&terrain, course.start, sun, &|f| loading::within(f * 0.8));
+    far.prime_with(&terrain, course.start, sun, &|f| {
+        loading::within(0.8 + f * 0.2)
+    });
+    World {
+        seed,
+        terrain,
+        course,
+        trackside,
+        near,
+        far,
+    }
+}
+
+/// [`build_world`] on a background thread, so the window keeps drawing -
+/// and the loading screen keeps moving - while it runs.
+fn spawn_world(
+    seed: u64,
+    mode: Option<Mode>,
+    near: ChunkCache,
+    far: ChunkCache,
+    sun: Vec3,
+) -> Loading {
+    let handle = std::thread::Builder::new()
+        .name("world-generation".to_owned())
+        .spawn(move || build_world(seed, mode, near, far, sun))
+        .expect("could not start the world generation thread");
+    Loading { seed, handle }
 }
 
 /// One CPU-driven buggy. On a flag rally the autopilot aims it at the flag the
@@ -184,29 +279,31 @@ struct CpuDriver {
 }
 
 impl Game {
+    /// Builds a game around a world generated here, on this thread - for the
+    /// tools, which have nothing to show while they wait. The game itself
+    /// generates on a thread of its own: see [`spawn_world`].
     fn new(seed: u64, font: Option<Font>) -> Self {
-        let terrain = Terrain::new(seed);
-        let course = Course::generate(seed, &terrain);
+        let tuning = Tuning::load();
+        let (near, far) = ring_caches(&tuning, seed);
+        let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+        Self::from_world(build_world(seed, None, near, far, sun), tuning, font)
+    }
+
+    fn from_world(world: World, tuning: Tuning, font: Option<Font>) -> Self {
+        let World {
+            seed,
+            terrain,
+            course,
+            trackside,
+            near: mut chunks,
+            far: mut chunks_far,
+        } = world;
+        chunks.enable_gpu();
+        chunks_far.enable_gpu();
         let vehicle = Vehicle::new(course.start, course.start_heading);
         let camera = ChaseCamera::new(&vehicle);
-        let tuning = Tuning::load();
         let far_clip = config::far_clip(tuning.far_view_radius.round() as i32);
         let free_cam = FreeCamera::from_camera3d(&camera.camera3d(far_clip));
-        let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-        let near_spec = ChunkSpec::lod0_tuned(
-            tuning.near_view_radius.round() as i32,
-            tuning.scenery_view_radius,
-        );
-        let mut chunks = ChunkCache::with_spec(seed, sun, near_spec);
-        chunks.prime(&terrain, vehicle.pos, sun);
-        let far_spec = ChunkSpec::lod1_tuned(
-            tuning.far_view_radius.round() as i32,
-            tuning.far_height_bias,
-            tuning.far_height_bias_steep,
-            near_spec.radius as f32 * near_spec.tile_size,
-        );
-        let mut chunks_far = ChunkCache::with_spec(seed, sun, far_spec);
-        chunks_far.prime(&terrain, vehicle.pos, sun);
 
         Self {
             screen: Screen::Title,
@@ -217,7 +314,7 @@ impl Game {
             vehicle,
             camera,
             chunks,
-            trackside: trackside::Trackside::empty(),
+            trackside,
             chunks_far,
             dust: Dust::new(),
             records: Records::load(),
@@ -248,27 +345,70 @@ impl Game {
             want_screenshot: false,
             water_near: None,
             minimap_line: Vec::new(),
+            loading: None,
         }
     }
 
-    /// Rebuilds the world for `seed` and puts the buggy on the start line.
+    /// Starts a race on `seed`. The same world as the one already loaded
+    /// starts at once; a new one is generated on a background thread while
+    /// the loading screen shows, and the race begins when it is ready (see
+    /// [`Self::update_loading`]).
     fn start_race(&mut self, seed: u64) {
-        self.seed = seed;
-        self.terrain = Terrain::new(seed);
-        self.course = Course::generate_for(self.mode, seed, &self.terrain);
+        if seed == self.seed {
+            self.course = Course::generate_for(self.mode, seed, &self.terrain);
+            self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
+            let (start, sun) = (self.course.start, self.sun());
+            self.chunks.set_spec(self.near_spec());
+            self.chunks.set_morph_target(Some(self.far_spec()));
+            self.chunks.prime(&self.terrain, start, sun);
+            self.chunks_far.set_spec(self.far_spec());
+            self.chunks_far.prime(&self.terrain, start, sun);
+            self.begin_race();
+            return;
+        }
+        let (near, far) = ring_caches(&self.tuning, seed);
+        self.loading = Some(spawn_world(seed, Some(self.mode), near, far, self.sun()));
+        self.screen = Screen::Loading;
+    }
+
+    /// Waits on the world being generated, and starts the race once it is.
+    fn update_loading(&mut self) {
+        let Some(loading) = &self.loading else {
+            self.screen = Screen::Title;
+            return;
+        };
+        if !loading.handle.is_finished() {
+            return;
+        }
+        let loading = self.loading.take().expect("checked above");
+        let world = match loading.handle.join() {
+            Ok(world) => world,
+            Err(_) => {
+                self.screen = Screen::Title;
+                self.banner("WORLD GENERATION FAILED", 4.0);
+                return;
+            }
+        };
+        self.seed = world.seed;
+        self.terrain = world.terrain;
+        self.course = world.course;
+        self.trackside = world.trackside;
+        self.chunks = world.near;
+        self.chunks.enable_gpu();
+        self.chunks_far = world.far;
+        self.chunks_far.enable_gpu();
+        self.water_near = None;
+        self.begin_race();
+    }
+
+    /// Puts the buggy on the start line of the course already generated.
+    fn begin_race(&mut self) {
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
-        self.chunks.set_spec(self.near_spec());
-        self.chunks
-            .prime(&self.terrain, self.vehicle.pos, self.sun());
-        self.chunks_far.set_spec(self.far_spec());
-        self.chunks_far
-            .prime(&self.terrain, self.vehicle.pos, self.sun());
         self.dust.clear();
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
         self.paint_track();
-        self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
         self.minimap_line = match &self.course.route {
             Some(route) => (0..)
                 .map(|i| i as f32 * 12.0)
@@ -462,6 +602,7 @@ impl Game {
         }
         match self.screen {
             Screen::Title => self.update_title(),
+            Screen::Loading => self.update_loading(),
             Screen::Racing => self.update_race(dt),
             Screen::Results => self.update_results(),
         }
@@ -630,7 +771,7 @@ impl Game {
         }
 
         self.last_controls = controls;
-        self.step_physics(controls, racing, dt);
+        perf::time("physics", || self.step_physics(controls, racing, dt));
 
         self.airtime = if self.vehicle.airborne() {
             self.airtime + dt
@@ -662,17 +803,18 @@ impl Game {
         } else {
             self.camera.position()
         };
-        self.chunks.set_spec(self.near_spec());
-        self.chunks.update(&self.terrain, stream_centre, self.sun());
-        self.chunks_far.set_spec(self.far_spec());
-        self.chunks_far
-            .update(&self.terrain, stream_centre, self.sun());
-        chunks::geomorph_seam(
-            &mut self.chunks,
-            &self.chunks_far,
-            &self.terrain,
-            stream_centre,
-        );
+        perf::time("stream", || {
+            let sun = self.sun();
+            self.chunks.set_spec(self.near_spec());
+            self.chunks.set_morph_target(Some(self.far_spec()));
+            self.chunks
+                .update_streaming(&self.terrain, stream_centre, sun);
+            self.chunks_far.set_spec(self.far_spec());
+            self.chunks_far
+                .update_streaming(&self.terrain, stream_centre, sun);
+        });
+        self.renderer
+            .set_morph(stream_centre, self.chunks.half_extent());
 
         if let Some((_, remaining)) = &mut self.message {
             *remaining -= dt;
@@ -802,6 +944,16 @@ impl Game {
             self.draw_field_view();
             return;
         }
+        if self.screen == Screen::Loading {
+            let (stage, fraction) = loading::current();
+            let seed = self.loading.as_ref().map_or(self.seed, |l| l.seed);
+            hud::draw_loading(seed, stage, fraction, get_time() as f32, self.font.as_ref());
+            return;
+        }
+        perf::time("upload", || {
+            self.chunks.upload();
+            self.chunks_far.upload();
+        });
 
         let camera3d = self.camera3d();
         let time = get_time() as f32;
@@ -811,22 +963,24 @@ impl Game {
         // Pass one: the world from the sun, into the shadow map. Only the near
         // chunks are drawn - the shadow volume does not reach any further, and
         // the rest would be wasted work.
-        self.shadow_pass(&camera3d, sun);
+        perf::time("shadow", || self.shadow_pass(&camera3d, sun));
 
         // Pass two: the world from the camera mirrored in the lake surface, into
         // the reflection buffer the water shader samples.
-        self.reflection_pass(&camera3d, time, sun, &sky);
+        perf::time("reflect", || self.reflection_pass(&camera3d, time, sun, &sky));
 
         // Pass three: the world from the camera, into the offscreen scene target.
         self.renderer.begin_scene(&camera3d);
-        self.draw_world(&camera3d, time, sun, &sky);
+        perf::time("world", || self.draw_world(&camera3d, time, sun, &sky));
 
         // Pass four: resolve the offscreen scene onto the screen through the
         // bloom and tone mapping chain, then the interface on top of that.
-        self.renderer
-            .present(self.vehicle.speed() / self.tuning.top_speed);
+        perf::time("present", || {
+            self.renderer
+                .present(self.vehicle.speed() / self.tuning.top_speed)
+        });
         hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
-        self.draw_interface(&camera3d);
+        perf::time("hud", || self.draw_interface(&camera3d));
 
         // Declared last, but macroquad renders root_ui at the very end of the
         // frame, so the panel lands on top of the world and the HUD alike.
@@ -860,13 +1014,17 @@ impl Game {
             .iter()
             .map(|driver| render::buggy_mesh_coloured(&driver.vehicle, driver.colour))
             .collect();
-        let casters = self
-            .chunks
-            .meshes_near(focus, extent)
+        let retained = self.renderer.retained_available();
+        let ground = (!retained).then(|| self.chunks.meshes_near(focus, extent));
+        let casters = ground
+            .into_iter()
+            .flatten()
             .chain(self.trackside.meshes_near(focus))
             .chain(std::iter::once(&buggy))
             .chain(cpu_buggies.iter());
-        self.renderer.shadow_pass(focus, casters, sun, extent);
+        let retained_ground = self.chunks.gpu_near(focus, extent);
+        self.renderer
+            .shadow_pass(focus, casters, &retained_ground, sun, extent);
     }
 
     /// Draws the world into the reflection buffer, from underneath the lake.
@@ -925,8 +1083,14 @@ impl Game {
             .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
         // Only what is in front of the camera: the mirror flips height, not
         // heading, so the same cone the main pass draws covers it.
-        for mesh in self.chunks.meshes_visible(eye, forward) {
-            draw_mesh(mesh);
+        if self.renderer.retained_available() {
+            let ground = self.chunks.gpu_visible(eye, forward);
+            self.renderer
+                .draw_retained(eye, 0.15, 0.0, sun, sky, fog_range, &ground);
+        } else {
+            for mesh in self.chunks.meshes_visible(eye, forward) {
+                draw_mesh(mesh);
+            }
         }
         draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
 
@@ -964,11 +1128,18 @@ impl Game {
             .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         let forward = camera3d.target - camera3d.position;
         let forward = Vec2::new(forward.x, forward.z);
-        for mesh in self.chunks_far.meshes_visible(eye, forward) {
-            draw_mesh(mesh);
-        }
-        for mesh in self.chunks.meshes_visible(eye, forward) {
-            draw_mesh(mesh);
+        if self.renderer.retained_available() {
+            let mut ground = self.chunks_far.gpu_visible(eye, forward);
+            ground.extend(self.chunks.gpu_visible(eye, forward));
+            self.renderer
+                .draw_retained(eye, 0.15, 1.0, sun, sky, fog_range, &ground);
+        } else {
+            for mesh in self.chunks_far.meshes_visible(eye, forward) {
+                draw_mesh(mesh);
+            }
+            for mesh in self.chunks.meshes_visible(eye, forward) {
+                draw_mesh(mesh);
+            }
         }
         draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
 
@@ -1027,6 +1198,7 @@ impl Game {
                     font,
                 );
             }
+            Screen::Loading => {}
             Screen::Racing => self.draw_race_hud(camera3d),
             Screen::Results => {
                 let splits: Vec<f32> = self.course.flags.iter().filter_map(|f| f.split).collect();
@@ -2850,11 +3022,28 @@ async fn render_bench(seed: u64) {
 }
 
 fn window_conf() -> Conf {
+    // `WINDOW=WIDTHxHEIGHT` opens the window at another size - for measuring
+    // what a big screen costs.
+    let (width, height) = std::env::var("WINDOW")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1280, 720));
     Conf {
         window_title: "Buggy Madness".to_owned(),
-        window_width: 1280,
-        window_height: 720,
+        window_width: width,
+        window_height: height,
         window_resizable: true,
+        // `VSYNC=0` lets frames run as fast as they can, so a benchmark
+        // measures the work rather than the display's refresh.
+        platform: miniquad::conf::Platform {
+            swap_interval: std::env::var("VSYNC")
+                .ok()
+                .and_then(|v| v.parse().ok()),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -2972,7 +3161,23 @@ async fn main() {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
 
     let font = load_display_font().await;
-    let mut game = Game::new(seed, font);
+    // The first world is generated on a thread of its own like any other,
+    // so the window opens straight away onto the loading screen.
+    let tuning = Tuning::load();
+    let (near, far) = ring_caches(&tuning, seed);
+    let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+    let loading = spawn_world(seed, None, near, far, sun);
+    hud::warm_font(font.as_ref());
+    while !loading.handle.is_finished() {
+        let (stage, fraction) = loading::current();
+        hud::draw_loading(seed, stage, fraction, get_time() as f32, font.as_ref());
+        next_frame().await;
+    }
+    let world = loading
+        .handle
+        .join()
+        .expect("world generation panicked");
+    let mut game = Game::from_world(world, tuning, font);
     if options.road_race {
         game.mode = Mode::Road;
     }
@@ -3026,8 +3231,8 @@ async fn main() {
     let (mut elapsed, mut next_shot) = (0.0f32, 0.0f32);
     loop {
         let dt = get_frame_time().min(MAX_FRAME_TIME);
-        game.update(dt);
-        game.draw();
+        perf::time("update", || game.update(dt));
+        perf::time("draw", || game.draw());
         if let Some(every) = shot_every {
             elapsed += dt;
             if elapsed >= next_shot {
@@ -3046,6 +3251,7 @@ async fn main() {
             save_screenshot("manual", camera3d.position, forward);
         }
         next_frame().await;
+        perf::frame();
     }
 }
 

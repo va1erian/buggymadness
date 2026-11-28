@@ -240,7 +240,9 @@ impl Terrain {
     /// write to disjoint grids, so the order between them does not matter.
     pub fn new(seed: u64) -> Self {
         let mut field = WorldField::empty(seed);
+        crate::loading::stage(crate::loading::TERRAIN);
         crate::world::erosion::generate(&mut field, seed);
+        crate::loading::stage(crate::loading::BIOMES);
         biomes::generate(&mut field, seed);
         let mut terrain = Self {
             seed,
@@ -263,16 +265,19 @@ impl Terrain {
         // doc for why the network and the corridor stamp are computed
         // against the *pristine* terrain (no overlay yet) rather than
         // reading and writing the same field at once.
+        crate::loading::stage(crate::loading::NETWORK);
         let mut network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
         // The race circuit is laid out on purpose (see `world::circuit`); the
         // network's own roads give way to it wherever they would come near,
         // so the circuit never shares ground with a junction or a crossing.
+        crate::loading::stage(crate::loading::CIRCUIT);
         let circuit = crate::world::circuit::generate(&terrain);
         if let Some(circuit) = &circuit {
             network
                 .edges
                 .retain(|edge| !comes_near(&edge.polyline, circuit, CIRCUIT_CLEARANCE));
         }
+        crate::loading::stage(crate::loading::GRADING);
         let mut stamped = crate::world::road_geometry::stamp_network_full(
             &terrain,
             &network,

@@ -93,14 +93,23 @@ that matters:
   sharply by local steepness on mountains, where the far ring's much
   coarser 16 m lattice can otherwise sit metres above the true heightfield
   and poke through the near ring's finer one. On top of that,
-  `chunks::geomorph_seam` blends near-ring vertices within a thin band of
-  the near ring's own outer edge towards the far ring's actual rendered
-  height at that point, every frame, so a straight run towards the
-  boundary sees a smooth ramp rather than a pop the instant a tile streams
-  out - reading the blend's fine-height side off a coarse lattice (the same
-  bake-then-interpolate trick used for baked sky/sun lighting) rather than
-  evaluating the true heightfield per vertex is what keeps a full-tile,
-  every-frame pass affordable.
+  near-ring vertices within a thin band of the near ring's own outer edge
+  blend towards the far ring's rendered height there, so a straight run
+  towards the boundary sees a smooth ramp rather than a pop the instant a
+  tile streams out. Each near-ring vertex is built with its delta to the
+  far surface (`chunks::morph_deltas`, a second vertex stream), and the
+  vertex shader applies it by how deep into the band the vertex lies
+  relative to the camera. Only the weight depends on the camera, so the
+  meshes themselves never change after they are built.
+
+  Chunks are built on a pool of worker threads (`ChunkCache::update_streaming`)
+  and uploaded once into immutable GPU buffers (`gpu::GpuMesh`), then drawn
+  straight through miniquad in one render pass per frame pass. macroquad's
+  `draw_mesh` re-copies and re-uploads every vertex on every call and ends
+  its render pass after each batch, which on the multisampled scene target
+  also meant a full-screen resolve per batch: together they held the game
+  under 60 fps. Small, changing meshes (the buggies, flags, dust, water,
+  sky) still go through macroquad.
 
   Both rings can reach into the hundreds of resident tiles, so both are
   frustum-culled at draw time (a coarse horizontal cone test around the

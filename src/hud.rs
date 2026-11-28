@@ -374,6 +374,45 @@ pub fn draw_title(
     );
 }
 
+/// Rasterises every printable ASCII glyph at every size the HUD draws text
+/// at, up front. macroquad otherwise does it the first time each glyph
+/// appears at each size - the first "CHECKPOINT 7" banner, say - and the
+/// atlas update that comes with it stalled that frame for 20 ms.
+pub fn warm_font(font: Option<&Font>) {
+    // Every size passed to `text`/`centred_text`/`text_width` in this file;
+    // a new size added there belongs here too.
+    const SIZES: &[u16] = &[
+        16, 18, 20, 22, 24, 26, 28, 30, 32, 36, 40, 44, 48, 54, 56, 62, 72, 84, 88,
+    ];
+    let glyphs: Vec<char> = (' '..='~').collect();
+    let font = font.cloned().unwrap_or_else(get_default_font);
+    for &size in SIZES {
+        font.populate_font_cache(&glyphs, size);
+    }
+}
+
+/// The loading screen, while a world is generated: what is happening, and
+/// a bar for how far along it is.
+pub fn draw_loading(seed: u64, stage: &str, fraction: f32, time: f32, font: Option<&Font>) {
+    clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
+    let (width, height) = (screen_width(), screen_height());
+    centred_text("BUGGY MADNESS", height * 0.34, 72.0, ACCENT, font);
+    centred_text(
+        &format!("generating seed {seed}"),
+        height * 0.42,
+        28.0,
+        DIM,
+        font,
+    );
+    let dots = ".".repeat(1 + (time * 2.5) as usize % 3);
+    centred_text(&format!("{stage}{dots:<3}"), height * 0.55, 30.0, INK, font);
+
+    let bar_w = (width * 0.4).clamp(240.0, 640.0);
+    let (x, y, h) = ((width - bar_w) * 0.5, height * 0.6, 10.0);
+    draw_rectangle(x, y, bar_w, h, Color::new(1.0, 1.0, 1.0, 0.12));
+    draw_rectangle(x, y, bar_w * fraction.clamp(0.0, 1.0), h, ACCENT);
+}
+
 /// Results screen shown once the last flag is taken.
 /// "1st", "2nd", "3rd", "4th"...
 pub fn ordinal(n: usize) -> String {
