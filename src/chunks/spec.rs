@@ -201,12 +201,13 @@ impl ChunkSpec {
         // ground - see `height_bias_steepness_scale` for the far larger
         // gap this alone leaves open on steep terrain.
         height_bias: 2.0,
-        // Covers the worst measured coarse-vs-true divergence (~12.8 m,
-        // scanned across ten seeds - see that field's doc comment) with
-        // margin, scaled down to nothing on flat ground by steepness so it
+        // Covers the worst measured coarse-vs-true divergence (~22 m once
+        // mountain massifs arrived - `world::WorldScale::GRAND`; ~12.8 m
+        // before, scanned across ten seeds - see that field's doc comment)
+        // with margin, scaled down to nothing on flat ground by steepness so it
         // never shows up as a step where the flat `height_bias` above
         // already had no problem.
-        height_bias_steepness_scale: 20.0,
+        height_bias_steepness_scale: 26.0,
         scenery_radius: 0.0,
         corridor_tessellation: false,
     };

@@ -28,14 +28,18 @@
 use macroquad::math::Vec2;
 
 use super::biomes::ARCHETYPES;
-use super::roads::{self, RoadProfile, EDGE_MARGIN_CELLS, ROUTE_RESOLUTION, ROUTE_SPACING};
+use super::roads::{
+    self, RoadProfile, RouteCells, EDGE_MARGIN_CELLS, ROUTE_RESOLUTION, ROUTE_SPACING,
+};
 use crate::config::WATER_LEVEL;
 use crate::noise::Rng;
 use crate::route::Route;
 use crate::terrain::Terrain;
 
 mod dirt;
+mod routing;
 pub(crate) use dirt::*;
+use routing::*;
 
 /// Routing profile for the circuit: the graded road's width and curvature,
 /// with a steeper aversion to grade, since every climb is driven flat out.
@@ -66,6 +70,29 @@ const SNAP_RADIUS: f32 = 64.0;
 const CROWDING_COST: f32 = 30.0;
 /// ...within this many metres of it.
 const CROWDING_RADIUS: f32 = 70.0;
+
+/// Extra cost per metre of a leg at the heart of a mountain massif.
+const MOUNTAIN_COST: f32 = 12.0;
+/// Closest two separate stretches of a lap may come, in metres, before it is
+/// thrown out: closer, and their corridors (each 9 m half-width plus its
+/// embankment) stamp over each other.
+const MIN_APPROACH: f32 = 40.0;
+
+/// Biomes a lap must pass through to count as a tour, and what that is
+/// worth to its score.
+const TOUR_BIOMES: usize = 3;
+const TOUR_BONUS: f32 = 8.0;
+/// Batches routed looking for a lap that tours before settling for the best
+/// that does not.
+const TOUR_BATCHES: usize = 3;
+/// Shortest stretch in one province that counts towards a tour, in metres.
+const TOUR_MIN_RUN: f32 = 120.0;
+/// How far past the race profile's curvature bound the built lap may bend
+/// anywhere before it is thrown out: a hairpin the relaxation could not
+/// open up folds the track's own ribbon over itself.
+const MAX_KINK: f32 = 1.5;
+/// Score lost per control point a loop had to skip (see `route_shape`).
+const SKIP_PENALTY: f32 = 4.0;
 
 const SALT: u64 = 0xC1C0_17A0_5EED_0001;
 
@@ -156,6 +183,7 @@ fn prescore(terrain: &Terrain, shape: &Shape) -> Option<f32> {
     let outline = shape.outline(240);
     let mut wet = 0usize;
     let mut steep = 0.0f32;
+    let mut mountain = 0.0f32;
     for p in &outline {
         if p.x.abs() > half || p.y.abs() > half {
             return None;
@@ -164,11 +192,20 @@ fn prescore(terrain: &Terrain, shape: &Shape) -> Option<f32> {
             wet += 1;
         }
         steep += terrain.steepness(p.x, p.y);
+        mountain += terrain.field().massif_at(p.x, p.y);
     }
     let wet = wet as f32 / outline.len() as f32;
     let steep = steep / outline.len() as f32;
+    // A lap over a massif cannot hold the race grade, and the outline's own
+    // slope samples miss it on the gentle uplift below the ridges.
+    let mountain = mountain / outline.len() as f32;
     let (biomes, changes) = biome_tour(terrain, &outline, 120.0);
-    Some(biomes as f32 * 3.0 + changes.min(8) as f32 * 0.5 - wet * 40.0 - steep * 30.0)
+    Some(
+        biomes as f32 * 3.0 + changes.min(8) as f32 * 0.5
+            - wet * 40.0
+            - steep * 30.0
+            - mountain * 30.0,
+    )
 }
 
 fn random_shape(rng: &mut Rng) -> Shape {
@@ -203,187 +240,6 @@ fn random_shape(rng: &mut Rng) -> Shape {
     }
 }
 
-fn world_cell(p: Vec2) -> (usize, usize) {
-    let half = (ROUTE_RESOLUTION - 1) as f32 * ROUTE_SPACING / 2.0;
-    let clamp = |v: f32| {
-        (((v + half) / ROUTE_SPACING).round() as i32).clamp(0, ROUTE_RESOLUTION as i32 - 1) as usize
-    };
-    (clamp(p.x), clamp(p.y))
-}
-
-/// The cell near `ideal` with the gentlest, driest ground, mildly preferring
-/// to stay put.
-fn snap(terrain: &Terrain, ideal: Vec2) -> (usize, usize) {
-    let (cx, cz) = world_cell(ideal);
-    let reach = (SNAP_RADIUS / ROUTE_SPACING).ceil() as i32;
-    let mut best = ((cx, cz), f32::INFINITY);
-    for dz in -reach..=reach {
-        for dx in -reach..=reach {
-            let (ix, iz) = (cx as i32 + dx, cz as i32 + dz);
-            if ix < 0 || iz < 0 || ix >= ROUTE_RESOLUTION as i32 || iz >= ROUTE_RESOLUTION as i32 {
-                continue;
-            }
-            let p = roads::cell_world(ix as usize, iz as usize);
-            let d = p.distance(ideal);
-            if d > SNAP_RADIUS {
-                continue;
-            }
-            let mut cost = terrain.steepness(p.x, p.y) * 10.0 + d / SNAP_RADIUS;
-            if terrain.height(p.x, p.y) < WATER_LEVEL + 1.0 {
-                cost += 100.0;
-            }
-            if cost < best.1 {
-                best = ((ix as usize, iz as usize), cost);
-            }
-        }
-    }
-    best.0
-}
-
-/// A coarse occupancy grid over the routing grid: which cells sit near a leg
-/// that has already been routed.
-struct Crowding {
-    near: Vec<bool>,
-}
-
-impl Crowding {
-    fn new() -> Self {
-        Self {
-            near: vec![false; ROUTE_RESOLUTION * ROUTE_RESOLUTION],
-        }
-    }
-
-    fn mark(&mut self, path: &[Vec2]) {
-        let reach = (CROWDING_RADIUS / ROUTE_SPACING).ceil() as i32;
-        for &p in path {
-            let (cx, cz) = world_cell(p);
-            for dz in -reach..=reach {
-                for dx in -reach..=reach {
-                    let (ix, iz) = (cx as i32 + dx, cz as i32 + dz);
-                    if ix < 0
-                        || iz < 0
-                        || ix >= ROUTE_RESOLUTION as i32
-                        || iz >= ROUTE_RESOLUTION as i32
-                    {
-                        continue;
-                    }
-                    if ((dx * dx + dz * dz) as f32).sqrt() * ROUTE_SPACING <= CROWDING_RADIUS {
-                        self.near[iz as usize * ROUTE_RESOLUTION + ix as usize] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    fn is_near(&self, p: Vec2) -> bool {
-        let (ix, iz) = world_cell(p);
-        self.near[iz * ROUTE_RESOLUTION + ix]
-    }
-}
-
-/// Routes a loop through the shape's control points; `None` if any leg is
-/// unroutable.
-fn route_shape(terrain: &Terrain, shape: &Shape) -> Option<Vec<Vec2>> {
-    let perimeter: f32 = {
-        let outline = shape.outline(120);
-        (0..outline.len())
-            .map(|i| outline[i].distance(outline[(i + 1) % outline.len()]))
-            .sum()
-    };
-    let count = ((perimeter / CONTROL_SPACING).round() as usize).clamp(8, 18);
-    let controls: Vec<(usize, usize)> = (0..count)
-        .map(|i| {
-            snap(
-                terrain,
-                shape.point(i as f32 / count as f32 * std::f32::consts::TAU),
-            )
-        })
-        .collect();
-
-    let mut crowding = Crowding::new();
-    let mut loop_points: Vec<Vec2> = Vec::new();
-    for i in 0..count {
-        let (a, b) = (controls[i], controls[(i + 1) % count]);
-        if a == b {
-            continue;
-        }
-        let (start, goal) = (roads::cell_world(a.0, a.1), roads::cell_world(b.0, b.1));
-        let extra = |p: Vec2| {
-            let mut cost = 0.0;
-            // Free near this leg's own ends, where it must meet its
-            // neighbours anyway.
-            if crowding.is_near(p)
-                && p.distance(start) > CROWDING_RADIUS
-                && p.distance(goal) > CROWDING_RADIUS
-            {
-                cost += CROWDING_COST;
-            }
-            if terrain.height(p.x, p.y) < WATER_LEVEL + 0.5 {
-                cost += 40.0;
-            }
-            cost
-        };
-        let (path, _) = roads::astar_with(terrain, &RACE, a, b, &extra)?;
-        let world: Vec<Vec2> = path.iter().map(|&(x, z)| roads::cell_world(x, z)).collect();
-        crowding.mark(&world);
-        if !loop_points.is_empty() {
-            loop_points.pop(); // shared with this leg's start
-        }
-        loop_points.extend(world);
-    }
-    // The last leg ends where the first began.
-    if loop_points.len() > 1 && loop_points[0] == loop_points[loop_points.len() - 1] {
-        loop_points.pop();
-    }
-    if loop_points.len() < 8 {
-        return None;
-    }
-    Some(untangle(loop_points))
-}
-
-/// Removes out-and-back spikes where two legs meet: wherever the loop
-/// revisits a point it passed shortly before, the excursion between the two
-/// visits is cut out.
-fn untangle(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    const WINDOW: usize = 24; // 24 routing cells ~ 380 m of path
-    loop {
-        let n = points.len();
-        let mut cut = None;
-        'search: for i in 0..n {
-            for k in 2..WINDOW.min(n / 2) {
-                let j = (i + k) % n;
-                if points[i].distance(points[j]) < ROUTE_SPACING * 1.5 {
-                    // Keep the shortcut only if the excursion really went away.
-                    let far = (1..k)
-                        .map(|m| points[(i + m) % n].distance(points[i]))
-                        .fold(0.0, f32::max);
-                    if far > ROUTE_SPACING * 3.0 {
-                        cut = Some((i, k));
-                        break 'search;
-                    }
-                }
-            }
-        }
-        let Some((i, k)) = cut else {
-            return points;
-        };
-        // Remove points i+1 ..= i+k-1 (cyclically).
-        let doomed: Vec<usize> = (1..k).map(|m| (i + m) % n).collect();
-        let mut keep = vec![true; n];
-        for d in doomed {
-            keep[d] = false;
-        }
-        points = points
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(p, k)| k.then_some(p))
-            .collect();
-        if points.len() < 8 {
-            return points;
-        }
-    }
-}
-
 /// Score of a routed loop, higher is better, plus the reasons it was given,
 /// for diagnostics.
 pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
@@ -391,7 +247,7 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
         return f32::NEG_INFINITY;
     };
     let length = route.length();
-    let (biomes, changes) = biome_tour(terrain, points, 120.0);
+    let (biomes, changes) = biome_tour(terrain, points, TOUR_MIN_RUN);
     let mut wet = 0.0;
     let mut s = 0.0;
     while s < length {
@@ -403,6 +259,12 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
     }
     let approach = route.closest_approach();
     let mut score = biomes as f32 * 3.0 + changes.min(10) as f32 * 0.4;
+    // A lap is meant to be a tour. Provinces kilometres across make one
+    // that stays in a single country far easier to find, so touring three
+    // or more is worth more than any lap-length preference below.
+    if biomes >= TOUR_BIOMES {
+        score += TOUR_BONUS;
+    }
     score -= (length - TARGET_LENGTH).abs() / 400.0;
     // A lap much past 4 km is a slog, whatever it passes through.
     score -= ((length - 4000.0).max(0.0) / 250.0).powi(2);
@@ -428,38 +290,91 @@ pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
 
     // Each candidate is routed and scored on its own thread: they only read
     // the terrain, and the results are compared in candidate order, so the
-    // pick is the same however the threads are scheduled.
-    let scored: Vec<Option<(f32, Vec<Vec2>)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = shapes
-            .iter()
-            .take(ROUTED)
-            .map(|(_, shape)| {
-                scope.spawn(move || {
-                    let points = route_shape(terrain, shape)?;
-                    let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
-                    // Score what will actually be built: the relaxed spline,
-                    // not the grid path it was fitted to.
-                    let built: Vec<Vec2> =
-                        super::road_geometry::circuit_stations(terrain, &points, &RACE)
-                            .iter()
-                            .map(|s| s.pos)
-                            .collect();
-                    Some((final_score(terrain, &built), points))
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("circuit routing thread panicked"))
-            .collect()
-    });
-    let mut best: Option<(f32, Vec<Vec2>)> = None;
-    for (score, points) in scored.into_iter().flatten() {
-        if best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, points));
+    // pick is the same however the threads are scheduled. A batch where
+    // nothing routes (mountain country can wall every one in), or nothing
+    // tours, moves on to the next-best batch rather than settling.
+    let cells = RouteCells::build(terrain);
+    let cells = &cells;
+    let mut best: Option<Routed> = None;
+    for (round, batch) in shapes.chunks(ROUTED).enumerate() {
+        let scored: Vec<Option<Routed>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|(_, shape)| scope.spawn(move || route_and_score(terrain, cells, shape)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("circuit routing thread panicked"))
+                .collect()
+        });
+        for routed in scored.into_iter().flatten() {
+            if best.as_ref().is_none_or(|b| routed.score > b.score) {
+                best = Some(routed);
+            }
+        }
+        // Done once something tours; a lap that stays in one or two
+        // provinces is kept only if no batch within `TOUR_BATCHES` routes a
+        // better one - every batch costs a few hundred milliseconds.
+        let toured = best.as_ref().is_some_and(|b| b.toured);
+        if toured || (best.is_some() && round + 1 >= TOUR_BATCHES) {
+            break;
         }
     }
-    best.map(|(_, points)| points)
+    best.map(|b| b.points)
+}
+
+/// One candidate that routed: its score, its centreline, and whether the lap
+/// built from it tours enough country to stop looking - both judged on the
+/// relaxed spline, not the grid path.
+struct Routed {
+    score: f32,
+    points: Vec<Vec2>,
+    toured: bool,
+}
+
+/// Routes one candidate and scores what would actually be built: the
+/// relaxed spline, not the grid path it was fitted to.
+fn route_and_score(terrain: &Terrain, cells: &RouteCells, shape: &Shape) -> Option<Routed> {
+    let (points, skipped) = route_shape(terrain, cells, shape)?;
+    let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
+    let built: Vec<Vec2> = super::road_geometry::circuit_stations(terrain, &points, &RACE)
+        .iter()
+        .map(|s| s.pos)
+        .collect();
+    let approach = Route::new(built.clone(), true)?.closest_approach();
+    if approach < MIN_APPROACH || sharpest_turn(&built) > RACE.max_curvature * MAX_KINK {
+        return None;
+    }
+    // A loop that had to skip control points has drifted from the outline
+    // its pre-score judged; it wins only if nothing truer routes as well.
+    let score = final_score(terrain, &built) - skipped as f32 * SKIP_PENALTY;
+    let toured = biome_tour(terrain, &built, TOUR_MIN_RUN).0 >= TOUR_BIOMES;
+    Some(Routed {
+        score,
+        points,
+        toured,
+    })
+}
+
+/// Tightest turn along a closed station loop, as curvature (1 / radius).
+fn sharpest_turn(stations: &[Vec2]) -> f32 {
+    let n = stations.len();
+    (0..n)
+        .map(|i| {
+            let (a, b, c) = (
+                stations[(i + n - 1) % n],
+                stations[i],
+                stations[(i + 1) % n],
+            );
+            let (ab, bc) = (b - a, c - b);
+            let run = (ab.length() + bc.length()) * 0.5;
+            if run < 1e-3 {
+                return 0.0;
+            }
+            let (t1, t2) = (ab.normalize_or_zero(), bc.normalize_or_zero());
+            t1.perp_dot(t2).atan2(t1.dot(t2)).abs() / run
+        })
+        .fold(0.0, f32::max)
 }
 
 #[cfg(test)]

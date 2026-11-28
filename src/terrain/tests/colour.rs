@@ -207,19 +207,31 @@ fn alpine_ridge_and_biome_tint_are_wired_to_the_edge_fade() {
                 .set_at(ix, iz, [biomes::ALPINE as u8, 255, 0, 0]);
         }
     }
-    let half = terrain.field().biome().half_extent();
-
+    // The massif term reads its own, far wider mountain mask: full
+    // strength everywhere, so its fade is the only thing left to fall.
+    let full = biomes::MASK_ONE as i16;
+    let resolution = terrain.field().massif().resolution();
+    for iz in 0..resolution {
+        for ix in 0..resolution {
+            terrain.field_mut().massif_mut().set_at(ix, iz, full);
+        }
+    }
+    let massif_half = terrain.field().massif().half_extent();
+    let ridge = |x: f32| alpine_ridge_term(terrain.field(), &terrain.params, terrain.seed, x, 0.0);
     assert_eq!(
-        alpine_ridge_term(
-            terrain.field(),
-            &terrain.params,
-            terrain.seed,
-            half + 500.0,
-            0.0
-        ),
+        ridge(massif_half + 500.0),
         0.0,
-        "alpine ridge term did not reach exactly zero well past the biome grid"
+        "alpine ridge term did not reach exactly zero well past the mountain mask"
     );
+    assert!(
+        ridge(massif_half - 10.0) < 0.1 * terrain.scale().mountain_height,
+        "expected the massif to have nearly faded just inside the mask's edge"
+    );
+    assert!(
+        ridge(0.0) > 0.0,
+        "a full mask should raise a massif in the middle"
+    );
+    let half = terrain.field().biome().half_extent();
     let just_inside = terrain.biome_signal(half - 10.0, 0.0);
     let just_outside = terrain.biome_signal(half + 10.0, 0.0);
     assert!(

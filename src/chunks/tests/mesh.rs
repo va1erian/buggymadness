@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// A LOD0 chunk a network road (not the race circuit) runs through: the
+/// one holding the middle station of the network's longest road, so the
+/// fixture follows the road wherever a change to the world moves it.
+fn road_chunk(terrain: &Terrain, spec: ChunkSpec) -> (i32, i32) {
+    let skip = usize::from(terrain.race_circuit().is_some());
+    let road = terrain.road_centrelines()[skip..]
+        .iter()
+        .max_by_key(|stations| stations.len())
+        .expect("seed 1000 has network roads");
+    let mid = road[road.len() / 2];
+    (
+        (mid.x / spec.tile_size).floor() as i32,
+        (mid.y / spec.tile_size).floor() as i32,
+    )
+}
+
 /// #78 gap 6: the road the buggy drives on is `Terrain::height`, so the
 /// ribbon that draws it must not drift from that. Every vertex is sampled
 /// from it, which leaves only the flat facets between vertices - checked
@@ -12,7 +28,7 @@ fn the_drawn_road_surface_matches_the_height_physics_reads() {
     let terrain = Terrain::new(1000);
     let spec = ChunkSpec::LOD0;
     let cell = spec.tile_size / spec.cells as f32;
-    let id = (10, 10);
+    let id = road_chunk(&terrain, spec);
     let (origin_x, origin_z) = (id.0 as f32 * spec.tile_size, id.1 as f32 * spec.tile_size);
     let margin = Vec2::splat(cell);
     let ribbons = terrain.road_ribbons_in(
@@ -27,7 +43,7 @@ fn the_drawn_road_surface_matches_the_height_physics_reads() {
             cells: spec.cells,
         },
     )
-    .expect("chunk (10, 10) is crossed by a road");
+    .expect("road_chunk picks a chunk a road crosses");
 
     let height_at = |p: Vec2| terrain.height(origin_x + p.x, origin_z + p.y);
     let mut worst = 0.0f32;
@@ -207,7 +223,8 @@ fn a_road_corridor_leaves_no_t_junctions_in_the_real_mesh() {
     };
     let key = |v: Vec3| -> Cell { ((v.x * 500.0).round() as i64, (v.z * 500.0).round() as i64) };
     let mut corridor_cells = 0;
-    for id in [(10, 10), (10, 9), (9, 10)] {
+    let (cx, cz) = road_chunk(&terrain, spec);
+    for id in [(cx, cz), (cx, cz - 1), (cx - 1, cz)] {
         let mesh = build_chunk(&terrain, spec, id, sun, Vec3::ZERO);
         let (origin_x, origin_z) = (id.0 as f32 * spec.tile_size, id.1 as f32 * spec.tile_size);
         let mut edges: HashMap<(Cell, Cell), (u32, Vec3, Vec3)> = HashMap::new();

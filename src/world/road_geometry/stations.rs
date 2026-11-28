@@ -31,7 +31,7 @@ fn drop_cusps(points: &mut Vec<Vec2>) {
 /// shared pipeline [`stamp_edge`] and this module's tests both need,
 /// without either duplicating the fit/relax steps or `stamp_edge` needing
 /// to return its intermediate stations just so a test can inspect them.
-pub(super) fn relaxed_centreline(
+pub(crate) fn relaxed_centreline(
     terrain: &Terrain,
     edge: &RoadEdge,
     profile: &RoadProfile,
@@ -75,7 +75,7 @@ const NETWORK_HEIGHT_BLUR: usize = 6;
 const END_EASE: f32 = 40.0;
 /// Steepest a built network road may climb, rise over run - gentler than
 /// the routing limit, since cut and fill can take up the difference.
-const NETWORK_MAX_GRADE: f32 = 0.2;
+pub(crate) const NETWORK_MAX_GRADE: f32 = 0.2;
 
 /// Shortest gap [`drop_near_duplicate_stations`] leaves between two
 /// consecutive stations, in metres.

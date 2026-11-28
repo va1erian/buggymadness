@@ -14,6 +14,7 @@ use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
 use crate::vehicle::{Controls, Vehicle};
+use crate::world::WorldScale;
 use crate::COUNTDOWN;
 use crate::{config, gfx, loading, trackside};
 
@@ -58,13 +59,14 @@ pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache
 /// chunks round the start line, built across every core.
 pub(crate) fn build_world(
     seed: u64,
+    scale: WorldScale,
     mode: Option<Mode>,
     mut near: ChunkCache,
     mut far: ChunkCache,
     sun: Vec3,
 ) -> World {
     loading::reset();
-    let terrain = Arc::new(Terrain::new(seed));
+    let terrain = Arc::new(Terrain::with_scale(seed, scale));
     loading::stage(loading::COURSE);
     let course = match mode {
         Some(mode) => Course::generate_for(mode, seed, &terrain),
@@ -90,6 +92,7 @@ pub(crate) fn build_world(
 /// and the loading screen keeps moving - while it runs.
 pub(crate) fn spawn_world(
     seed: u64,
+    scale: WorldScale,
     mode: Option<Mode>,
     near: ChunkCache,
     far: ChunkCache,
@@ -97,7 +100,7 @@ pub(crate) fn spawn_world(
 ) -> Loading {
     let handle = std::thread::Builder::new()
         .name("world-generation".to_owned())
-        .spawn(move || build_world(seed, mode, near, far, sun))
+        .spawn(move || build_world(seed, scale, mode, near, far, sun))
         .expect("could not start the world generation thread");
     Loading { seed, handle }
 }
@@ -110,7 +113,12 @@ impl Game {
         let tuning = Tuning::load();
         let (near, far) = ring_caches(&tuning, seed);
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-        Self::from_world(build_world(seed, None, near, far, sun), tuning, fonts)
+        let scale = tuning.world_scale();
+        Self::from_world(
+            build_world(seed, scale, None, near, far, sun),
+            tuning,
+            fonts,
+        )
     }
 
     pub(crate) fn from_world(world: World, tuning: Tuning, fonts: Fonts) -> Self {
@@ -185,7 +193,8 @@ impl Game {
     /// [`Self::update_loading`]). With `preview`, the fly-over of the course
     /// shows first, and the race waits for the player to commit to it.
     pub(crate) fn start_race(&mut self, seed: u64, preview: bool) {
-        if seed == self.seed {
+        let scale = self.tuning.world_scale();
+        if seed == self.seed && *self.terrain.scale() == scale {
             self.course = Course::generate_for(self.mode, seed, &self.terrain);
             self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
             self.prime_start();
@@ -194,7 +203,14 @@ impl Game {
         }
         self.preview_after_load = preview;
         let (near, far) = ring_caches(&self.tuning, seed);
-        self.loading = Some(spawn_world(seed, Some(self.mode), near, far, self.sun()));
+        self.loading = Some(spawn_world(
+            seed,
+            scale,
+            Some(self.mode),
+            near,
+            far,
+            self.sun(),
+        ));
         self.screen = Screen::Loading;
     }
 

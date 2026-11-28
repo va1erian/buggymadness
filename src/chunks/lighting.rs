@@ -83,11 +83,49 @@ impl Lattice {
 /// wrongly pinned to its base's shadow otherwise - a tall object's top can
 /// clear a ridge shadow its foot sits inside. Doing it right now, while it is
 /// cheap, is what lets that later code reuse this function unchanged.
+///
+/// The long-range halves - a massif's shadow, a valley's slot of sky - vary
+/// only over hundreds of metres, and march kilometres to find out; they are
+/// taken once per [`LONG_RANGE_CELL`] and shared by every vertex in it (a
+/// tree's few dozen), at the ground's height there.
 pub(super) fn bake_static_lighting(builder: &mut MeshBuilder, terrain: &Terrain, sun: Vec3) {
+    let mut long_range = LongRange::default();
     for vertex in &mut builder.vertices {
         let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
-        vertex.uv.x = terrain.sky_openness_at(x, z, y);
-        vertex.uv.y = terrain.sun_visibility_at(x, z, y, sun);
+        let (sky, sun_far) = long_range.at(terrain, x, z, sun);
+        vertex.uv.x = terrain.sky_openness_near_at(x, z, y) * sky;
+        vertex.uv.y = terrain.sun_visibility_near_at(x, z, y, sun).min(sun_far);
+    }
+}
+
+/// Side of the cells [`LongRange`] shares one long-range sample across, in
+/// metres.
+const LONG_RANGE_CELL: f32 = 4.0;
+
+/// Memoised long-range lighting terms - broad sky openness and far sun
+/// visibility - keyed by [`LONG_RANGE_CELL`].
+#[derive(Default)]
+struct LongRange {
+    cells: std::collections::HashMap<(i32, i32), (f32, f32)>,
+}
+
+impl LongRange {
+    fn at(&mut self, terrain: &Terrain, x: f32, z: f32, sun: Vec3) -> (f32, f32) {
+        let key = (
+            (x / LONG_RANGE_CELL).floor() as i32,
+            (z / LONG_RANGE_CELL).floor() as i32,
+        );
+        *self.cells.entry(key).or_insert_with(|| {
+            let (cx, cz) = (
+                (key.0 as f32 + 0.5) * LONG_RANGE_CELL,
+                (key.1 as f32 + 0.5) * LONG_RANGE_CELL,
+            );
+            let ground = terrain.height(cx, cz);
+            (
+                terrain.sky_openness_broad_at(cx, cz, ground),
+                terrain.sun_visibility_far_at(cx, cz, ground, sun),
+            )
+        })
     }
 }
 
@@ -119,6 +157,7 @@ pub(super) fn relight_chunk(
 
     let stride = spec.cells + 1;
     let lattice = 1.0 / spec.lightmap_step as f32;
+    let mut long_range = LongRange::default();
     // The first stride*stride vertices are the terrain grid, written in this
     // exact row-major order by build_chunk; anything past that is scenery.
     for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
@@ -127,7 +166,8 @@ pub(super) fn relight_chunk(
             vertex.uv.y = sun_lattice.sample(column as f32 * lattice, row as f32 * lattice);
         } else {
             let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
-            vertex.uv.y = terrain.sun_visibility_at(x, z, y, sun);
+            let (_, sun_far) = long_range.at(terrain, x, z, sun);
+            vertex.uv.y = terrain.sun_visibility_near_at(x, z, y, sun).min(sun_far);
         }
     }
 }

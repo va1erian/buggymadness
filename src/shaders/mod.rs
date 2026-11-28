@@ -68,6 +68,31 @@ highp float unpack_depth(lowp vec2 encoded) {
 }
 "#;
 
+/// Aerial perspective, shared by the world and water shaders so a lake and
+/// its shore haze over identically. Air scatters light exponentially with
+/// the depth of it a ray crosses, and is densest low down: a valley a
+/// kilometre off is already veiled while a peak twice as far stands out
+/// against the sky. The veil is bluer than the horizon, which is what stacks
+/// one range behind another, and warms towards the sun so distant hills look
+/// lit by the same sky as the near ones. Returns the haze colour in `rgb` and
+/// how much of it to mix in, `0..1`, in `a`.
+const AERIAL: &str = r#"
+vec4 aerial_perspective(float depth, vec3 world, vec3 eye, vec3 view,
+                        vec2 range, vec3 horizon, vec3 sun_dir, vec3 sun_col) {
+    float span = max(range.y - range.x, 1.0);
+    float into_fog = max(depth - range.x, 0.0) / span;
+    float mean_height = 0.5 * (world.y + eye.y);
+    float density = mix(0.4, 1.0, exp(-max(mean_height, 0.0) / 240.0));
+    float fog = 1.0 - exp(-into_fog * 3.2 * density);
+    // Whatever the density, nothing past `range.y` may show: that is where
+    // the far ring's streamed ground ends.
+    fog = max(fog, smoothstep(0.8, 1.0, into_fog));
+    float towards_sun = pow(max(dot(-view, sun_dir), 0.0), 6.0);
+    vec3 veil = mix(horizon * vec3(0.80, 0.90, 1.06), horizon, fog * fog);
+    return vec4(mix(veil, sun_col, towards_sun * 0.45), fog);
+}
+"#;
+
 /// Procedural surface detail, shared by the shaders that need it.
 ///
 /// Everything in this game is untextured: the world is a few hundred thousand

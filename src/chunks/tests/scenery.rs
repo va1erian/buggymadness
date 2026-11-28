@@ -14,17 +14,24 @@ fn static_scenery_carries_the_terrains_own_baked_lighting() {
     let mut builder = a_chunk_with_scenery(&terrain);
     bake_static_lighting(&mut builder, &terrain, sun);
 
+    // The long-range halves (a massif's shadow, a valley's slot of sky) are
+    // shared across a few metres - see `bake_static_lighting` - so they
+    // match a per-vertex sample only closely, not exactly; the near halves
+    // bound each term exactly from above.
+    const LONG_RANGE_TOLERANCE: f32 = 0.03;
     let mut any_shaded = false;
     for vertex in &builder.vertices {
         let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
         let expected_sky = terrain.sky_openness_at(x, z, y);
         let expected_sun = terrain.sun_visibility_at(x, z, y, sun);
         assert!(
-            (vertex.uv.x - expected_sky).abs() < 1e-5,
+            (vertex.uv.x - expected_sky).abs() < LONG_RANGE_TOLERANCE
+                && vertex.uv.x <= terrain.sky_openness_near_at(x, z, y) + 1e-5,
             "sky term at ({x}, {y}, {z}) was not sampled from the terrain"
         );
         assert!(
-            (vertex.uv.y - expected_sun).abs() < 1e-5,
+            (vertex.uv.y - expected_sun).abs() < LONG_RANGE_TOLERANCE
+                && vertex.uv.y <= terrain.sun_visibility_near_at(x, z, y, sun) + 1e-5,
             "sun term at ({x}, {y}, {z}) was not sampled from the terrain"
         );
         if expected_sun < 0.999 || expected_sky < 0.999 {
