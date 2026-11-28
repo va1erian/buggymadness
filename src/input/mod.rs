@@ -129,24 +129,23 @@ pub(crate) struct Input {
     touch: Touch,
     /// What the touch buttons tapped this frame did.
     taps: Vec<Tap>,
+    /// Whether the touch controls were showing going into this frame.
+    touch_shown: bool,
 }
 
 impl Input {
     pub(crate) fn new() -> Self {
+        let device = Self::default_device();
         Self {
             backend: Backend::new(),
             connected: false,
             values: [0.0; PadInput::ALL.len()],
             held_before: [false; PadInput::ALL.len()],
-            // A phone starts on its touchscreen.
-            device: if cfg!(target_os = "android") {
-                Device::Touch
-            } else {
-                Device::Keyboard
-            },
+            device,
             events: VecDeque::new(),
             touch: Touch::default(),
             taps: Vec::new(),
+            touch_shown: device == Device::Touch,
         }
     }
 
@@ -157,9 +156,12 @@ impl Input {
             *before = value > PRESS_THRESHOLD;
         }
         self.values = [0.0; PadInput::ALL.len()];
-        // Android's Back gesture arrives as a key, but a phone being used by
-        // touch has not switched to a keyboard because of it.
-        let key_pressed = get_keys_pressed().iter().any(|&key| key != KeyCode::Back);
+        // Android's Back gesture arrives as a key, and keys miniquad cannot
+        // name (a phone's side buttons) as `Unknown`; neither means a phone
+        // being used by touch has switched to a keyboard.
+        let key_pressed = get_keys_pressed()
+            .iter()
+            .any(|&key| !matches!(key, KeyCode::Back | KeyCode::Unknown));
         let poll = self.backend.poll(&mut self.values, &mut self.events);
         if poll.switched {
             // A different pad (or none): nothing it holds is a fresh press.
@@ -168,23 +170,43 @@ impl Input {
         self.connected = poll.connected;
         self.touch.poll();
         self.taps.clear();
+        self.touch_shown = self.device == Device::Touch;
         let pad_pressed = self.connected && self.any_pad_pressed().is_some();
         self.device = if self.touch.active() {
             Device::Touch
         } else if self.connected {
             next_device(self.device, key_pressed, pad_pressed)
-        } else if key_pressed || self.device == Device::Pad {
+        } else if key_pressed {
             Device::Keyboard
+        } else if self.device == Device::Pad {
+            // The pad went away: back to whatever the machine is driven by
+            // without one.
+            Self::default_device()
         } else {
             self.device
         };
     }
 
+    /// A phone starts on its touchscreen, anything else on its keyboard.
+    fn default_device() -> Device {
+        if cfg!(target_os = "android") {
+            Device::Touch
+        } else {
+            Device::Keyboard
+        }
+    }
+
     /// Hit-tests this frame's taps against `buttons`, the current screen's
     /// touch buttons, so [`Input::menu`] and [`Input::pressed`] see them.
     /// Call once a frame, after [`Input::begin_frame`].
+    ///
+    /// Buttons only take taps while they were showing: the first touch after
+    /// a pad or keyboard just brings the controls back, rather than pressing
+    /// a button that was not drawn.
     pub(crate) fn touch_buttons(&mut self, buttons: &[TouchButton]) {
-        self.taps = self.touch.tapped(buttons);
+        if self.touch_shown {
+            self.taps = self.touch.tapped(buttons);
+        }
     }
 
     /// Whether a touch button doing `tap` was tapped this frame.

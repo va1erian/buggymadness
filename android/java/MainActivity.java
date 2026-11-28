@@ -133,17 +133,24 @@ class QuadSurface
     public boolean onKey(View v, int keyCode, KeyEvent event) {
         int action = event.getAction();
 
+        // Volume, media and headset keys belong to the system.
+        if (isSystemKey(keyCode)) {
+            return false;
+        }
+
         // Pad buttons (and a pad's d-pad) go to the game's bridge. Swallowing
-        // them also stops Android turning the B button into "back".
+        // them also stops Android turning the B button into "back". A pad
+        // button the game does not use is swallowed too, rather than typed
+        // as a keyboard key - except Back, which some pads send for Select.
         if (fromPad(event.getSource()) || KeyEvent.isGamepadButton(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP) {
-                if (event.getRepeatCount() == 0 || action == KeyEvent.ACTION_UP) {
-                    if (QuadNative.padButton(keyCode, action == KeyEvent.ACTION_DOWN)) {
-                        return true;
-                    }
-                } else {
+                boolean fresh = event.getRepeatCount() == 0 || action == KeyEvent.ACTION_UP;
+                if (fresh && QuadNative.padButton(keyCode, action == KeyEvent.ACTION_DOWN)) {
                     return true;
                 }
+            }
+            if (keyCode != KeyEvent.KEYCODE_BACK) {
+                return true;
             }
         }
 
@@ -170,6 +177,30 @@ class QuadSurface
         }
 
         return true;
+    }
+
+    /** Keys the system acts on, which the game must let through. */
+    private static boolean isSystemKey(int keyCode) {
+        switch (keyCode) {
+        case KeyEvent.KEYCODE_VOLUME_UP:
+        case KeyEvent.KEYCODE_VOLUME_DOWN:
+        case KeyEvent.KEYCODE_VOLUME_MUTE:
+        case KeyEvent.KEYCODE_MUTE:
+        case KeyEvent.KEYCODE_HEADSETHOOK:
+        case KeyEvent.KEYCODE_MEDIA_PLAY:
+        case KeyEvent.KEYCODE_MEDIA_PAUSE:
+        case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+        case KeyEvent.KEYCODE_MEDIA_STOP:
+        case KeyEvent.KEYCODE_MEDIA_NEXT:
+        case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+        case KeyEvent.KEYCODE_MEDIA_REWIND:
+        case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+        case KeyEvent.KEYCODE_CAMERA:
+        case KeyEvent.KEYCODE_POWER:
+            return true;
+        default:
+            return false;
+        }
     }
 
     /** Larger of two axes: pads report triggers as either pair. */

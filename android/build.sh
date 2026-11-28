@@ -26,11 +26,24 @@ if [[ -z "$sdk" || ! -d "$sdk" ]]; then
     echo "set ANDROID_HOME to the Android SDK" >&2
     exit 1
 fi
-newest() { ls -d "$1"/* 2>/dev/null | sort -V | tail -n 1; }
+# The newest entry in an SDK directory, or nothing if it is missing.
+newest() { ls -d "$1"/* 2>/dev/null | sort -V | tail -n 1 || true; }
+# Stops with a message when an SDK piece ($1) at $2 is missing.
+need() {
+    if [[ -z "$2" || ! -e "$2" ]]; then
+        echo "no $1 found - install it with the SDK manager, or set $3" >&2
+        exit 1
+    fi
+}
 export ANDROID_HOME="$sdk"
-export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(newest "$sdk/ndk")}"
+ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(newest "$sdk/ndk")}"
+need NDK "$ANDROID_NDK_HOME" ANDROID_NDK_HOME
+export ANDROID_NDK_HOME
 build_tools="${BUILD_TOOLS:-$(newest "$sdk/build-tools")}"
-android_jar="${ANDROID_JAR:-$(newest "$sdk/platforms")/android.jar}"
+need build-tools "$build_tools" BUILD_TOOLS
+platform="$(newest "$sdk/platforms")"
+android_jar="${ANDROID_JAR:-$platform/android.jar}"
+need "platform android.jar" "$android_jar" ANDROID_JAR
 abis="${ABIS:-arm64-v8a}"
 min_sdk=26
 
@@ -69,8 +82,10 @@ done
 # --- Java glue --------------------------------------------------------------
 javac -nowarn -Xlint:-options -source 11 -target 11 \
     -classpath "$android_jar" -d "$out/classes" "$here"/java/*.java
+# One jar for d8, so paths with spaces in them survive.
+(cd "$out/classes" && jar cf "$out/classes.jar" .)
 "$d8" --release --min-api "$min_sdk" --lib "$android_jar" --output "$out/dex" \
-    $(find "$out/classes" -name '*.class')
+    "$out/classes.jar"
 
 # --- Package ----------------------------------------------------------------
 "$aapt2" compile --dir "$here/res" -o "$out/res.zip"
