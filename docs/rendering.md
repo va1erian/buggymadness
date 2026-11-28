@@ -29,9 +29,13 @@ that matters:
   sun-tinted aerial perspective.
 - **Surface detail** - baked procedural textures, after the approach of the
   [miniscent](https://github.com/va1erian/miniscent) texture generator:
-  [`src/texgen.rs`](../src/texgen.rs) stacks tiling operators (gradient fBm,
-  ridged and stretched noise, Worley F1, cell edges and per-cell shade) into
-  two 256x256 RGBA textures at start-up - *ground* (soil grain, grass tufts,
+  each texture is a plain-text recipe
+  ([`assets/textures/ground.recipe`](../assets/textures/ground.recipe),
+  [`rock.recipe`](../assets/textures/rock.recipe)) that stacks tiling
+  operators (gradient fBm, ridged and stretched noise, Worley F1, cell edges
+  and per-cell shade, warps, remaps and merges), interpreted by
+  [`src/texgen/recipe.rs`](../src/texgen/recipe.rs), whose module doc lists
+  the language. They bake into two 256x256 RGBA textures at start-up - *ground* (soil grain, grass tufts,
   pebbles, dried-mud cracks) and *rock* (strata, asphalt aggregate, sand
   ripples, stains) - uploaded mipmapped with repeat wrapping. The world shader
   mixes channels per material: grass, bare earth, sand (the dune archetype's
@@ -40,7 +44,9 @@ that matters:
   no tile reads as a repeat. The bump comes from the same texels (two extra
   taps for the gradient) and fades out close in; the albedo detail, being
   mipmapped, holds to a few hundred metres. `--textures` writes every channel
-  out as a PNG. There are still no image assets anywhere in the project.
+  out as a PNG; the recipes are built into the executable, but a copy in
+  `assets/textures/` under the working directory overrides them, so one can
+  be edited and re-exported without a rebuild. There are still no image assets anywhere in the project.
 - **The race track** - the circuit's carriageway is its own corridor kind;
   each of its vertices carries its lateral offset and arc length in the texture
   coordinate (its sun visibility moves to the normal's `w`, which also flags

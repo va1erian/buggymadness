@@ -10,7 +10,7 @@
 | `loading` | Progress of world generation, for the loading screen | - |
 | `perf` | `PERF_LOG=1` frame profiler | [Performance](performance.md) |
 | `gfx`, `shaders` | Materials, shadow pass, sky, water, post chain | [Rendering](rendering.md) |
-| `texgen` | Procedural detail textures baked on the CPU at start-up | [Rendering](rendering.md) |
+| `texgen` | Procedural detail textures baked at start-up from plain-text recipes | [Rendering](rendering.md) |
 | `ribbon`, `clip` | The road ribbon mesh and the terrain grid cut around it | [World generation](world-generation.md) |
 | `mesh`, `render` | Model assembly for the buggy, flags, checkpoint gates and start lights | [Rendering](rendering.md) |
 | `trackside` | Race furniture along the circuit: gantry, grandstand, posts, tyre walls, billboards | [Rendering](rendering.md) |

@@ -14,6 +14,12 @@
 //! - **rock** - `r` horizontal strata, `g` asphalt aggregate, `b` sand ripples,
 //!   `a` large stains.
 //!
+//! Each texture is a plain-text recipe, as in miniscent, in
+//! `assets/textures/*.recipe` - see [`recipe`] for the language. The recipes
+//! are built into the executable; a copy of `assets/textures` beside the
+//! working directory overrides them, so a recipe can be edited and seen
+//! (`--textures` exports the channels as PNGs) without a rebuild.
+//!
 //! Every operator tiles: the lattice of each noise wraps at a whole number of
 //! cells across the tile, so a texture repeats seamlessly under `Repeat`
 //! wrapping. Textures are uploaded with mipmaps, so they never shimmer at a
@@ -22,8 +28,9 @@
 use macroquad::miniquad;
 use macroquad::prelude::*;
 
-/// Side of every baked texture, in texels. A power of two, for mipmaps.
-pub const SIZE: usize = 256;
+pub mod recipe;
+
+use recipe::Recipe;
 
 /// Stateless integer hash of a lattice point, the same mix miniscent uses.
 fn hash(ix: u32, iy: u32, seed: u32) -> u32 {
@@ -79,7 +86,7 @@ fn gradient(u: f32, v: f32, cells: (u32, u32), seed: u32) -> f32 {
 
 /// Fractal sum of [`gradient`] octaves, doubling the cell count each time.
 /// `ridged` folds each octave to `1 - 2|n|`, for sharp crests and cracks.
-fn fbm(
+pub(crate) fn fbm(
     u: f32,
     v: f32,
     cells: (u32, u32),
@@ -103,7 +110,7 @@ fn fbm(
 /// Tiling Worley noise with one jittered point per cell: distance to the
 /// nearest point (F1), to the second nearest (F2), both in cell units, and a
 /// random value for the nearest point's cell.
-fn worley(u: f32, v: f32, cells: u32, jitter: f32, seed: u32) -> (f32, f32, f32) {
+pub(crate) fn worley(u: f32, v: f32, cells: u32, jitter: f32, seed: u32) -> (f32, f32, f32) {
     let (x, y) = (u * cells as f32, v * cells as f32);
     let (cx, cy) = (x.floor() as i64, y.floor() as i64);
     let (mut f1, mut f2, mut id) = (f32::INFINITY, f32::INFINITY, 0.0);
@@ -130,14 +137,43 @@ fn worley(u: f32, v: f32, cells: u32, jitter: f32, seed: u32) -> (f32, f32, f32)
     (f1, f2, id)
 }
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Bakes `f(u, v) -> [r, g, b, a]` (each `0..1`) into RGBA8 bytes.
-fn bake(f: impl Fn(f32, f32) -> [f32; 4] + Sync) -> Vec<u8> {
-    let mut bytes = vec![0u8; SIZE * SIZE * 4];
+/// The recipes built into the executable, by name.
+const BUILT_IN: [(&str, &str); 2] = [
+    ("ground", include_str!("../../assets/textures/ground.recipe")),
+    ("rock", include_str!("../../assets/textures/rock.recipe")),
+];
+
+/// The recipe called `name`: `assets/textures/<name>.recipe` from the
+/// working directory if there is one and it reads cleanly, the built-in one
+/// otherwise. A broken override is reported and skipped, never fatal.
+pub fn load(name: &str) -> Recipe {
+    let built_in = BUILT_IN
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| *text)
+        .unwrap_or_else(|| panic!("no built-in texture recipe called `{name}`"));
+    let path = format!("assets/textures/{name}.recipe");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if text != built_in {
+            match recipe::parse(&text) {
+                Ok(recipe) => return recipe,
+                Err(error) => eprintln!("{path}: {error} - using the built-in recipe"),
+            }
+        }
+    }
+    recipe::parse(built_in).unwrap_or_else(|error| panic!("built-in recipe `{name}`: {error}"))
+}
+
+/// Bakes a recipe into RGBA8 bytes, `recipe.size` texels square.
+fn bake(recipe: &Recipe) -> Vec<u8> {
+    let size = recipe.size;
+    let f = |u: f32, v: f32| recipe.texel(u, v);
+    let mut bytes = vec![0u8; size * size * 4];
     // Rows in parallel: the bake is a few tens of milliseconds per texture
     // single-threaded, and start-up is already paying for world generation.
     let rows: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
@@ -150,10 +186,10 @@ fn bake(f: impl Fn(f32, f32) -> [f32; 4] + Sync) -> Vec<u8> {
             .map(|t| {
                 scope.spawn(move || {
                     let mut out = Vec::new();
-                    for y in (t..SIZE).step_by(threads) {
-                        let mut row = vec![0u8; SIZE * 4];
-                        for x in 0..SIZE {
-                            let c = f(x as f32 / SIZE as f32, y as f32 / SIZE as f32);
+                    for y in (t..size).step_by(threads) {
+                        let mut row = vec![0u8; size * 4];
+                        for x in 0..size {
+                            let c = f(x as f32 / size as f32, y as f32 / size as f32);
                             for k in 0..4 {
                                 row[x * 4 + k] = (c[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                             }
@@ -170,69 +206,9 @@ fn bake(f: impl Fn(f32, f32) -> [f32; 4] + Sync) -> Vec<u8> {
             .collect()
     });
     for (y, row) in rows {
-        bytes[y * SIZE * 4..(y + 1) * SIZE * 4].copy_from_slice(&row);
+        bytes[y * size * 4..(y + 1) * size * 4].copy_from_slice(&row);
     }
     bytes
-}
-
-/// The ground texture's channels at `(u, v)`.
-pub fn ground_texel(u: f32, v: f32) -> [f32; 4] {
-    // Soil grain: busy fbm, a little contrast.
-    let grain = fbm(u, v, (16, 16), 5, 0.55, false, 11) * 0.5 + 0.5;
-    let grain = smoothstep(0.15, 0.85, grain);
-
-    // Grass tufts: clumps (ridged, fine) gated by a coarser clump mask, so
-    // there are thick patches and thin ones.
-    let clumps = fbm(u, v, (6, 6), 2, 0.5, false, 23) * 0.5 + 0.5;
-    let blades = fbm(u, v, (48, 48), 2, 0.5, true, 29) * 0.5 + 0.5;
-    let tufts = (blades * 0.7 + clumps * 0.6 - 0.25).clamp(0.0, 1.0);
-
-    // Pebbles: inverted F1, so each stone is a dome; per-stone shade so
-    // gravel reads as many stones rather than one bumpy sheet.
-    let (f1, _, id) = worley(u, v, 40, 0.9, 37);
-    let dome = (1.0 - f1 * 1.6).clamp(0.0, 1.0);
-    let pebbles = dome.sqrt() * (0.55 + 0.45 * id);
-
-    // Cracks: thin dark lines where two Worley cells meet, warped a little
-    // by noise so they wander.
-    let wu = u + fbm(u, v, (8, 8), 2, 0.5, false, 41) * 0.012;
-    let wv = v + fbm(u, v, (8, 8), 2, 0.5, false, 43) * 0.012;
-    let (c1, c2, _) = worley(wu, wv, 9, 0.85, 47);
-    let cracks = 1.0 - smoothstep(0.0, 0.09, c2 - c1);
-
-    [grain, tufts, pebbles, cracks]
-}
-
-/// The rock texture's channels at `(u, v)`.
-pub fn rock_texel(u: f32, v: f32) -> [f32; 4] {
-    // Strata: noise stretched far along `u`, so it forms layers across
-    // `v` (the shader maps `v` to height on a cliff), plus ridged cracks.
-    let layers = fbm(u, v, (2, 14), 4, 0.55, false, 53) * 0.5 + 0.5;
-    let chips = fbm(u, v, (8, 8), 4, 0.5, true, 59) * 0.5 + 0.5;
-    let strata = (layers * 0.75 + chips * 0.35 - 0.05).clamp(0.0, 1.0);
-
-    // Asphalt: a mix of light and dark aggregate on a fine base.
-    let (f1, _, id) = worley(u, v, 96, 1.0, 61);
-    let stone = if id > 0.82 {
-        1.0 - smoothstep(0.25, 0.45, f1)
-    } else if id < 0.15 {
-        -(1.0 - smoothstep(0.2, 0.4, f1))
-    } else {
-        0.0
-    };
-    let base = fbm(u, v, (64, 64), 2, 0.5, false, 67) * 0.5 + 0.5;
-    let asphalt = (0.5 + stone * 0.35 + (base - 0.5) * 0.3).clamp(0.0, 1.0);
-
-    // Sand ripples: a warped sine across `v`, crests sharpened.
-    let warp = fbm(u, v, (3, 3), 3, 0.5, false, 71) * 0.9;
-    let phase = (v * 22.0 + warp * 3.0) * std::f32::consts::TAU;
-    let ripple = (phase.sin() * 0.5 + 0.5).powf(1.6);
-    let ripples = ripple * 0.8 + (fbm(u, v, (32, 32), 2, 0.5, false, 73) * 0.5 + 0.5) * 0.2;
-
-    // Stains: soft, large, low contrast.
-    let stains = fbm(u, v, (3, 3), 4, 0.6, false, 79) * 0.5 + 0.5;
-
-    [strata, asphalt, ripples, stains]
 }
 
 /// The baked textures, uploaded and ready to bind.
@@ -241,8 +217,9 @@ pub struct DetailTextures {
     pub rock: Texture2D,
 }
 
-/// Uploads RGBA8 `bytes` as a mipmapped, repeating texture.
-fn upload(bytes: &[u8]) -> Texture2D {
+/// Uploads RGBA8 `bytes`, `size` texels square, as a mipmapped, repeating
+/// texture.
+fn upload(bytes: &[u8], size: usize) -> Texture2D {
     let gl = unsafe { get_internal_gl() };
     let id = gl.quad_context.new_texture(
         miniquad::TextureAccess::Static,
@@ -254,8 +231,8 @@ fn upload(bytes: &[u8]) -> Texture2D {
             min_filter: miniquad::FilterMode::Linear,
             mag_filter: miniquad::FilterMode::Linear,
             mipmap_filter: miniquad::MipmapFilterMode::Linear,
-            width: SIZE as u32,
-            height: SIZE as u32,
+            width: size as u32,
+            height: size as u32,
             allocate_mipmaps: true,
             sample_count: 1,
         },
@@ -266,26 +243,25 @@ fn upload(bytes: &[u8]) -> Texture2D {
 
 impl DetailTextures {
     pub fn bake() -> Self {
-        Self {
-            ground: upload(&bake(ground_texel)),
-            rock: upload(&bake(rock_texel)),
-        }
+        let [ground, rock] = ["ground", "rock"].map(|name| {
+            let recipe = load(name);
+            upload(&bake(&recipe), recipe.size)
+        });
+        Self { ground, rock }
     }
 }
 
 /// `--textures`: writes the baked textures out as PNGs for inspection.
 pub fn export() {
     let _ = std::fs::create_dir_all("screenshots");
-    for (name, f) in [
-        ("ground", ground_texel as fn(f32, f32) -> [f32; 4]),
-        ("rock", rock_texel),
-    ] {
-        let bytes = bake(f);
+    for (name, _) in BUILT_IN {
+        let recipe = load(name);
+        let (bytes, size) = (bake(&recipe), recipe.size);
         for (k, channel) in ["r", "g", "b", "a"].iter().enumerate() {
-            let mut image = Image::gen_image_color(SIZE as u16, SIZE as u16, BLACK);
-            for y in 0..SIZE {
-                for x in 0..SIZE {
-                    let v = bytes[(y * SIZE + x) * 4 + k] as f32 / 255.0;
+            let mut image = Image::gen_image_color(size as u16, size as u16, BLACK);
+            for y in 0..size {
+                for x in 0..size {
+                    let v = bytes[(y * size + x) * 4 + k] as f32 / 255.0;
                     image.set_pixel(x as u32, y as u32, Color::new(v, v, v, 1.0));
                 }
             }
@@ -297,32 +273,4 @@ pub fn export() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every channel tiles: shifting a lookup by one whole tile, either way
-    /// on either axis, gives the same value - so the right edge continues
-    /// into the left with no seam.
-    #[test]
-    fn the_textures_tile() {
-        for f in [ground_texel as fn(f32, f32) -> [f32; 4], rock_texel] {
-            for i in 0..24 {
-                for j in 0..24 {
-                    let (u, v) = (i as f32 / 24.0 + 0.013, j as f32 / 24.0 + 0.007);
-                    let here = f(u, v);
-                    for (du, dv) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
-                        let there = f(u + du, v + dv);
-                        for k in 0..4 {
-                            assert!(
-                                (here[k] - there[k]).abs() < 0.01,
-                                "channel {k} at ({u}, {v}) shifted by ({du}, {dv}): {} vs {}",
-                                here[k],
-                                there[k]
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+mod tests;
