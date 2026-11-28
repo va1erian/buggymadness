@@ -94,9 +94,7 @@ fn window_conf() -> Conf {
         // `VSYNC=0` lets frames run as fast as they can, so a benchmark
         // measures the work rather than the display's refresh.
         platform: miniquad::conf::Platform {
-            swap_interval: std::env::var("VSYNC")
-                .ok()
-                .and_then(|v| v.parse().ok()),
+            swap_interval: std::env::var("VSYNC").ok().and_then(|v| v.parse().ok()),
             ..Default::default()
         },
         ..Default::default()
@@ -228,10 +226,7 @@ async fn main() {
         hud::draw_loading(seed, stage, fraction, get_time() as f32, font.as_ref());
         next_frame().await;
     }
-    let world = loading
-        .handle
-        .join()
-        .expect("world generation panicked");
+    let world = loading.handle.join().expect("world generation panicked");
     let mut game = Game::from_world(world, tuning, font);
     if options.road_race {
         game.mode = Mode::Road;

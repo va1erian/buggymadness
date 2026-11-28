@@ -55,8 +55,8 @@ that matters:
   tight bends, the chequered start line and the grid boxes behind it. The
   checkpoint gates, start gantry and lights, grandstand, marker posts, tyre
   walls and billboards are ordinary lit geometry
-  ([`src/trackside.rs`](../src/trackside.rs), [`src/render.rs`](../src/render.rs)).
-- **Scenery** - scattered per biome ([`chunks::scenery`](../src/chunks.rs)):
+  ([`src/trackside.rs`](../src/trackside.rs), [`src/render/`](../src/render/)).
+- **Scenery** - scattered per biome ([`chunks::scenery`](../src/chunks/)):
   conifers, cacti, dry scrub, grass clumps, reeds, broadleaf trees and
   boulders, each archetype with its own density and mix. Foliage lobes and
   stones are faceted blobs (`MeshBuilder::blob`) rather than boxes.

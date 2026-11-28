@@ -37,7 +37,9 @@ impl Game {
 
         // Pass two: the world from the camera mirrored in the lake surface, into
         // the reflection buffer the water shader samples.
-        perf::time("reflect", || self.reflection_pass(&camera3d, time, sun, &sky));
+        perf::time("reflect", || {
+            self.reflection_pass(&camera3d, time, sun, &sky)
+        });
 
         // Pass three: the world from the camera, into the offscreen scene target.
         self.renderer.begin_scene(&camera3d);

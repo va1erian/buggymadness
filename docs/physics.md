@@ -27,7 +27,7 @@ wheelspin and sliding - there is no separate drift mode. The springs are
 deliberately under-damped, which is where the bounce comes from.
 
 `mu` and rolling resistance both scale with whatever surface class
-[`Terrain::surface_class`](../src/terrain.rs) reports under a wheel's own
+[`Terrain::surface_class`](../src/terrain/) reports under a wheel's own
 contact point - the same per-wheel hook `in_water` already used. A road
 corridor grips better and drags less than open ground; wetland grips worse
 and drags more. Grip alone only makes a road easier to *hold a line on*;
@@ -36,7 +36,7 @@ scaling rolling resistance too is what makes a lap along the network
 
 ## Where you drive matters
 
-Above and beyond ordinary terrain, [`src/world/road_geometry.rs`](../src/world/road_geometry.rs)
+Above and beyond ordinary terrain, [`src/world/road_geometry/`](../src/world/road_geometry/)
 stamps drivable road corridors into the ground itself (see
 [`docs/world-generation.md`](world-generation.md)'s "Road network"
 section) - flat, wide, graded, and read directly by the physics with no

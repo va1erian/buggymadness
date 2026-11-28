@@ -13,7 +13,7 @@ analytic terrain over the last few hundred metres before its edge - the world
 stays infinite outside it, just uninhabited. Two passes write into it at load:
 
 - **Erosion and hydrology**
-  ([`src/world/erosion.rs`](../src/world/erosion.rs)) - droplet hydraulic
+  ([`src/world/erosion/`](../src/world/erosion/)) - droplet hydraulic
   erosion (350,000 droplets, each stepping downhill and eroding or depositing
   by how much sediment it can carry) carves the height residual; a few sweeps
   of thermal relaxation cap slope at a repose angle so the eroded terrain stays
@@ -23,7 +23,7 @@ stays infinite outside it, just uninhabited. Two passes write into it at load:
   the water system is a single global plane with a planar reflection, with
   nowhere for a river at varying altitude to live - reading instead as gravel
   washes, which are their own kind of route.
-- **Biome provinces** ([`src/world/biomes.rs`](../src/world/biomes.rs)) -
+- **Biome provinces** ([`src/world/biomes/`](../src/world/biomes/)) -
   jittered Worley cells each draw one of six archetypes (alpine, mesa,
   savannah, boreal, dune, wetland), weighted by two low-frequency climate
   fields so provinces cluster the way a real Whittaker diagram groups biomes
@@ -55,7 +55,7 @@ surface once the terrain mesher's own coarser tessellation sampled it.
 reading the fully-baked `Terrain` those two leave behind (not the bare
 `WorldField` they themselves work from):
 
-- **Route finding** ([`src/world/roads.rs`](../src/world/roads.rs)) picks
+- **Route finding** ([`src/world/roads/`](../src/world/roads/)) picks
   candidate sites by scanning a dedicated 16 m routing grid for three terrain
   features - saddles between the surrounding high ground (passes), crossings
   over a channel the hydrology pass considers a real river (fords, shallow
@@ -82,7 +82,7 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
   didn't use are added back wherever both endpoints are already connected,
   closing loops so the network circulates rather than radiating from one hub.
 
-- **Road geometry** ([`src/world/road_geometry.rs`](../src/world/road_geometry.rs))
+- **Road geometry** ([`src/world/road_geometry/`](../src/world/road_geometry/))
   turns each edge's Douglas-Peucker-simplified path into an actual drivable
   shape: a Catmull-Rom spline fit and arc-length resample, iterative
   curvature relaxation holding turns to a bound derived from the tyre
@@ -208,7 +208,7 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     shading normal - is what a dark, jagged facet on steep ground next to a
     road cut turned out to be (anxietism/buggymadness#75), not a height bug.
   - **A dedicated ribbon mesh** (anxietism/buggymadness#74, #78;
-    [`src/ribbon.rs`](../src/ribbon.rs)). The drivable surface is no longer
+    [`src/ribbon/`](../src/ribbon/)). The drivable surface is no longer
     tessellated by the shared terrain grid at all. `Terrain` keeps one
     `Ribbon` per edge, built from the very cross-sections the stamp used
     (rows every 2 m, six 3 m columns across the carriageway), so the outline
@@ -264,7 +264,7 @@ the network offered nothing worth racing: its loops are whatever the minimum
 spanning tree plus a few extra edges happened to close, often a thin spur with
 a hairpin at the end or a few hundred metres round a junction. So each seed
 also lays out a circuit on purpose
-([`src/world/circuit.rs`](../src/world/circuit.rs)), loop first and terrain
+([`src/world/circuit/`](../src/world/circuit/)), loop first and terrain
 second:
 
 1. **Shape.** Candidate loops are star-shaped blobs - a circle of 340-520 m
@@ -304,7 +304,7 @@ off the carriageway, rescues and the steepest grade actually stamped.
 
 ## Settlements
 
-[`src/world/settlements.rs`](../src/world/settlements.rs) sites and grows
+[`src/world/settlements/`](../src/world/settlements/) sites and grows
 settlements from the road network, purely as data - it never touches the
 overlay or a mesh, the same "where, not what" split the road passes settled.
 
@@ -328,7 +328,7 @@ Each resulting parcel is inset once more by a setback to produce a
 footprint, checked again directly against the road corridor and open water
 rather than only trusted from how the block it sits in was placed.
 
-[`src/world/terrain_adapt.rs`](../src/world/terrain_adapt.rs) turns each of
+[`src/world/terrain_adapt/`](../src/world/terrain_adapt/) turns each of
 those parcel footprints into a levelled pad, the same "where does the
 ground end up" job road geometry does for a corridor: sample the
 footprint's own four corners and average them into one pad height, stamp it

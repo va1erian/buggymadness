@@ -109,9 +109,9 @@ pub(super) fn water_grid(
     for row in 0..lattice {
         for column in 0..lattice {
             let key = (base_x + column as i32, base_z + row as i32);
-            let height = *seabed_cache.entry(key).or_insert_with(|| {
-                terrain.height(key.0 as f32 * span, key.1 as f32 * span)
-            });
+            let height = *seabed_cache
+                .entry(key)
+                .or_insert_with(|| terrain.height(key.0 as f32 * span, key.1 as f32 * span));
             seabed.push(height);
         }
     }
