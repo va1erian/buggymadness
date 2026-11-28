@@ -20,7 +20,7 @@ jobs:
             bin: buggymadness.exe
             deps: false
           - os: macos-latest
-            target: macos-x86_64
+            target: macos-aarch64
             bin: buggymadness
             deps: false
     runs-on: ${{ matrix.os }}
@@ -65,33 +65,20 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
 
-      - name: Create Gitea release and upload assets
-        shell: bash
+      - name: Create the GitHub release and upload assets
         env:
-          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          API_BASE: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-
-          release_id=$(curl -sf -X POST "$API_BASE/releases" \
-            -H "Authorization: token $GITEA_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"tag_name\":\"$TAG\",\"name\":\"$TAG\",\"draft\":false,\"prerelease\":false}" \
-            | grep -o '"id":[0-9]*' | head -n1 | grep -o '[0-9]*')
-
-          echo "Created release $TAG (id=$release_id)"
-
-          find dist -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 |
-            while IFS= read -r -d '' file; do
-              echo "Uploading $file"
-              curl -sf -X POST "$API_BASE/releases/$release_id/assets?name=$(basename "$file")" \
-                -H "Authorization: token $GITEA_TOKEN" \
-                -F "attachment=@$file"
-            done
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --title "$TAG" \
+            $(find dist -type f \( -name '*.tar.gz' -o -name '*.zip' \))

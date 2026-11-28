@@ -18,7 +18,7 @@ No source file may exceed 500 lines, tests included (`wc -l`).
 ## The build must be clean
 
 Before every commit, all of these must pass with no warnings, from the
-repository root - the same checks CI runs (`.gitea/workflows/ci.yml`):
+repository root - the same checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
 cargo fmt --all -- --check
