@@ -289,6 +289,7 @@ impl Game {
                 );
             }
         }
+        self.draw_touch();
         // The race HUD draws its own banners; elsewhere only gamepad notices
         // and the like reach here.
         if let (true, Some((label, remaining))) = (self.screen != Screen::Racing, &self.message) {

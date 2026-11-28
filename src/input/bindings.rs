@@ -288,5 +288,5 @@ impl Bindings {
 }
 
 fn path() -> PathBuf {
-    PathBuf::from(FILE_NAME)
+    crate::storage::data_path(FILE_NAME)
 }

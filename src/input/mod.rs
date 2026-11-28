@@ -4,27 +4,49 @@
 //! [`Action`], and [`Bindings`] says which keys and pad inputs perform it.
 //! Menus ask about a [`MenuAction`], which has fixed keys and pad buttons so
 //! a bad rebind can never lock the player out of the options screen.
+//!
+//! A touchscreen joins in through [`TouchButton`]s, which each screen lays out
+//! and hands to [`Input::touch_buttons`]: a tap on one then reads as its
+//! menu action or binding, so the screens need no touch logic of their own.
 
 use std::collections::VecDeque;
 
 use macroquad::prelude::*;
 
-use gilrs::{EventType, GamepadId, Gilrs};
-
 use crate::vehicle::Controls;
 
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(not(target_os = "android"))]
+mod backend;
 mod bindings;
 mod device;
 mod keys;
 mod pad;
+#[cfg(not(target_os = "android"))]
 mod rumble;
 #[cfg(test)]
 mod tests;
+mod touch;
 
 pub(crate) use bindings::{Action, Binding, Bindings, KEY_SLOTS, PAD_SLOTS};
 pub(crate) use device::{next_device, Device, HoldRepeat, PadEvent};
 pub(crate) use keys::key_name;
 pub(crate) use pad::PadInput;
+pub(crate) use touch::{button_row, race_layout, ui_scale, RaceLayout, Tap, Touch, TouchButton};
+
+#[cfg(target_os = "android")]
+use android::Backend;
+#[cfg(not(target_os = "android"))]
+use backend::Backend;
+
+/// What a pad backend found this frame.
+#[derive(Clone, Copy, Debug, Default)]
+struct PadPoll {
+    connected: bool,
+    /// A different pad (or none) from last frame.
+    switched: bool,
+}
 
 /// An input counts as held, for edge detection and digital actions, past
 /// this much travel - halfway down a trigger or across a stick.
@@ -52,7 +74,8 @@ impl MenuAction {
             MenuAction::Left => &[KeyCode::Left],
             MenuAction::Right => &[KeyCode::Right],
             MenuAction::Confirm => &[KeyCode::Enter, KeyCode::KpEnter],
-            MenuAction::Back => &[KeyCode::Escape],
+            // Android's Back key or gesture reads as Back too.
+            MenuAction::Back => &[KeyCode::Escape, KeyCode::Back],
             MenuAction::Alternate => &[KeyCode::Tab],
         }
     }
@@ -73,7 +96,7 @@ impl MenuAction {
     pub(crate) fn label(self, device: Device) -> &'static str {
         match device {
             Device::Pad => self.pads()[0].label(),
-            Device::Keyboard => match self {
+            Device::Keyboard | Device::Touch => match self {
                 MenuAction::Up => "UP",
                 MenuAction::Down => "DOWN",
                 MenuAction::Left => "LEFT",
@@ -90,11 +113,10 @@ impl MenuAction {
 /// sampled once per frame by [`Input::begin_frame`] so every caller that
 /// frame sees the same presses.
 pub(crate) struct Input {
-    /// `None` when no gamepad backend works on this machine - the game is
-    /// keyboard-only then, not broken.
-    gilrs: Option<Gilrs>,
-    /// The pad being read, while one is connected.
-    pad: Option<GamepadId>,
+    /// The pad: gilrs on desktop, the JNI bridge on Android.
+    backend: Backend,
+    /// Whether a pad is connected.
+    connected: bool,
     /// Every pad input's value this frame, in [`PadInput::ALL`] order.
     values: [f32; PadInput::ALL.len()],
     /// Which inputs were held last frame, for edge detection.
@@ -103,19 +125,28 @@ pub(crate) struct Input {
     device: Device,
     /// Pads connected or disconnected and not yet announced.
     events: VecDeque<PadEvent>,
-    rumble: rumble::Rumble,
+    /// Fingers on the screen.
+    touch: Touch,
+    /// What the touch buttons tapped this frame did.
+    taps: Vec<Tap>,
 }
 
 impl Input {
     pub(crate) fn new() -> Self {
         Self {
-            gilrs: Gilrs::new().ok(),
-            pad: None,
+            backend: Backend::new(),
+            connected: false,
             values: [0.0; PadInput::ALL.len()],
             held_before: [false; PadInput::ALL.len()],
-            device: Device::Keyboard,
+            // A phone starts on its touchscreen.
+            device: if cfg!(target_os = "android") {
+                Device::Touch
+            } else {
+                Device::Keyboard
+            },
             events: VecDeque::new(),
-            rumble: rumble::Rumble::default(),
+            touch: Touch::default(),
+            taps: Vec::new(),
         }
     }
 
@@ -126,50 +157,63 @@ impl Input {
             *before = value > PRESS_THRESHOLD;
         }
         self.values = [0.0; PadInput::ALL.len()];
-        let key_pressed = !get_keys_pressed().is_empty();
-        let Some(gilrs) = &mut self.gilrs else {
-            self.device = next_device(self.device, key_pressed, false);
-            return;
-        };
-        // Draining the event queue is what keeps gilrs's per-pad state
-        // current; the comings and goings are kept for a banner.
-        while let Some(event) = gilrs.next_event() {
-            let name = || gilrs.gamepad(event.id).name().to_owned();
-            match event.event {
-                EventType::Connected => self.events.push_back(PadEvent::Connected(name())),
-                EventType::Disconnected => {
-                    let active = self.pad == Some(event.id);
-                    if active {
-                        self.rumble.stop();
-                    }
-                    self.events.push_back(PadEvent::Disconnected {
-                        name: name(),
-                        active,
-                    });
-                }
-                _ => {}
-            }
-        }
-        let gamepad = gilrs
-            .gamepads()
-            .find(|(_, pad)| pad.is_connected())
-            .map(|(id, _)| id);
-        if gamepad != self.pad {
+        // Android's Back gesture arrives as a key, but a phone being used by
+        // touch has not switched to a keyboard because of it.
+        let key_pressed = get_keys_pressed().iter().any(|&key| key != KeyCode::Back);
+        let poll = self.backend.poll(&mut self.values, &mut self.events);
+        if poll.switched {
             // A different pad (or none): nothing it holds is a fresh press.
             self.held_before = [true; PadInput::ALL.len()];
-            self.pad = gamepad;
         }
-        if let Some(id) = self.pad {
-            let gamepad = gilrs.gamepad(id);
-            for (value, input) in self.values.iter_mut().zip(PadInput::ALL) {
-                *value = input.value(&gamepad);
-            }
-        }
-        let pad_pressed = self.any_pad_pressed().is_some();
-        self.device = match self.pad {
-            Some(_) => next_device(self.device, key_pressed, pad_pressed),
-            None => Device::Keyboard,
+        self.connected = poll.connected;
+        self.touch.poll();
+        self.taps.clear();
+        let pad_pressed = self.connected && self.any_pad_pressed().is_some();
+        self.device = if self.touch.active() {
+            Device::Touch
+        } else if self.connected {
+            next_device(self.device, key_pressed, pad_pressed)
+        } else if key_pressed || self.device == Device::Pad {
+            Device::Keyboard
+        } else {
+            self.device
         };
+    }
+
+    /// Hit-tests this frame's taps against `buttons`, the current screen's
+    /// touch buttons, so [`Input::menu`] and [`Input::pressed`] see them.
+    /// Call once a frame, after [`Input::begin_frame`].
+    pub(crate) fn touch_buttons(&mut self, buttons: &[TouchButton]) {
+        self.taps = self.touch.tapped(buttons);
+    }
+
+    /// Whether a touch button doing `tap` was tapped this frame.
+    pub(crate) fn tapped(&self, tap: Tap) -> bool {
+        self.taps.contains(&tap)
+    }
+
+    /// Digits tapped on the seed keypad this frame.
+    pub(crate) fn tapped_digits(&self) -> impl Iterator<Item = char> + '_ {
+        self.taps.iter().filter_map(|tap| match tap {
+            Tap::Digit(digit) => Some(*digit),
+            _ => None,
+        })
+    }
+
+    /// The fingers on the screen, for drawing the driving pad.
+    pub(crate) fn touch(&self) -> &Touch {
+        &self.touch
+    }
+
+    /// The touch driving pad's controls, added to the bound ones while the
+    /// touchscreen is in use.
+    pub(crate) fn touch_controls(&mut self, layout: &RaceLayout) -> Option<Controls> {
+        (self.device == Device::Touch).then(|| self.touch.drive(layout))
+    }
+
+    /// Lets go of the touch steering stick - see [`Touch::release_stick`].
+    pub(crate) fn release_stick(&mut self) {
+        self.touch.release_stick();
     }
 
     /// The next pad connection or disconnection not yet announced.
@@ -186,15 +230,12 @@ impl Input {
     /// A short force-feedback pulse on the pad being read, `strength` 0 to
     /// 1, lasting `ms`. Does nothing without a pad that supports it.
     pub(crate) fn rumble(&mut self, strength: f32, ms: u32) {
-        if let (Some(gilrs), Some(id)) = (&mut self.gilrs, self.pad) {
-            self.rumble.pulse(gilrs, id, strength, ms, get_time());
-        }
+        self.backend.rumble(strength, ms);
     }
 
     /// The name of the gamepad being read, if one is connected.
     pub(crate) fn pad_name(&self) -> Option<String> {
-        let (gilrs, id) = (self.gilrs.as_ref()?, self.pad?);
-        Some(gilrs.gamepad(id).name().to_owned())
+        self.backend.pad_name()
     }
 
     fn pad_value(&self, input: PadInput) -> f32 {
@@ -223,11 +264,12 @@ impl Input {
     /// actions like respawning.
     pub(crate) fn pressed(&self, bindings: &Bindings, action: Action) -> bool {
         let binding = bindings.get(action);
-        binding
-            .keys
-            .iter()
-            .flatten()
-            .any(|&key| is_key_pressed(key))
+        self.tapped(Tap::Game(action))
+            || binding
+                .keys
+                .iter()
+                .flatten()
+                .any(|&key| is_key_pressed(key))
             || binding
                 .pads
                 .iter()
@@ -236,7 +278,8 @@ impl Input {
     }
 
     pub(crate) fn menu(&self, action: MenuAction) -> bool {
-        action.keys().iter().any(|&key| is_key_pressed(key))
+        self.tapped(Tap::Menu(action))
+            || action.keys().iter().any(|&key| is_key_pressed(key))
             || action.pads().iter().any(|&pad| self.pad_pressed(pad))
     }
 
@@ -295,6 +338,23 @@ fn controls_from(value: impl Fn(Action) -> f32) -> Controls {
         steer: (value(Action::SteerRight) - value(Action::SteerLeft)).clamp(-1.0, 1.0),
         handbrake: value(Action::Handbrake) > PRESS_THRESHOLD,
         boost: value(Action::Boost) > PRESS_THRESHOLD,
+        air_pitch: throttle,
+    }
+}
+
+/// The bound controls with the touch driving pad's added, when it is in use:
+/// either alone drives normally, and both at once saturate rather than one
+/// overriding the other.
+pub(crate) fn with_touch(bound: Controls, touch: Option<Controls>) -> Controls {
+    let Some(touch) = touch else {
+        return bound;
+    };
+    let throttle = (bound.throttle + touch.throttle).clamp(-1.0, 1.0);
+    Controls {
+        throttle,
+        steer: (bound.steer + touch.steer).clamp(-1.0, 1.0),
+        handbrake: bound.handbrake || touch.handbrake,
+        boost: bound.boost || touch.boost,
         air_pitch: throttle,
     }
 }

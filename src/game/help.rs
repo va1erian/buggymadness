@@ -10,7 +10,7 @@ fn menu(device: Device, action: MenuAction, does: &str) -> String {
 /// What `action` is bound to on `device`.
 fn bound(device: Device, bindings: &Bindings, action: Action) -> String {
     match device {
-        Device::Keyboard => bindings.describe_keys(action),
+        Device::Keyboard | Device::Touch => bindings.describe_keys(action),
         Device::Pad => bindings.describe_pads(action),
     }
 }
@@ -19,6 +19,10 @@ fn bound(device: Device, bindings: &Bindings, action: Action) -> String {
 /// driving ones.
 pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
     use MenuAction as M;
+    // The touch keypad and buttons take this space, and say it themselves.
+    if device == Device::Touch {
+        return Vec::new();
+    }
     let keys = |action| bound(device, bindings, action);
     let menu_line = match device {
         Device::Keyboard => format!(
@@ -36,15 +40,16 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
             menu(device, M::Alternate, "random"),
             menu(device, M::Back, "options"),
         ),
+        Device::Touch => String::new(),
     };
     let extras = match device {
         Device::Keyboard => {
             "     F1  input debug     F3  noclip     F12  free mouse     ESC  pause".to_owned()
         }
-        Device::Pad => format!("     {}  pause", keys(Action::Pause)),
+        Device::Pad | Device::Touch => format!("     {}  pause", keys(Action::Pause)),
     };
     let options = match device {
-        Device::Keyboard => "[O] options",
+        Device::Keyboard | Device::Touch => "[O] options",
         Device::Pad => "[B] options",
     };
     vec![
@@ -73,6 +78,9 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
 
 /// The track preview's footer.
 pub(super) fn preview(device: Device) -> String {
+    if device == Device::Touch {
+        return "tap RACE to drive this track".to_owned();
+    }
     [
         menu(device, MenuAction::Confirm, "race this track"),
         menu(device, MenuAction::Alternate, "another seed"),
@@ -83,6 +91,10 @@ pub(super) fn preview(device: Device) -> String {
 
 /// The results screen's footer.
 pub(super) fn results(device: Device) -> String {
+    // The screen's buttons say it.
+    if device == Device::Touch {
+        return String::new();
+    }
     [
         menu(device, MenuAction::Confirm, "same seed"),
         menu(device, MenuAction::Alternate, "new seed"),
@@ -93,6 +105,9 @@ pub(super) fn results(device: Device) -> String {
 
 /// The pause menu's footer, with the shortcuts that skip the menu.
 pub(super) fn pause(device: Device, bindings: &Bindings) -> String {
+    if device == Device::Touch {
+        return String::new();
+    }
     let choose = format!(
         "[{} / {}] choose",
         MenuAction::Up.label(device),
@@ -126,6 +141,10 @@ pub(super) fn options(device: Device, listening: bool, pad_column: bool) -> Stri
     let clear = match device {
         Device::Keyboard => "[DEL] clear".to_owned(),
         Device::Pad => menu(device, M::Alternate, "clear"),
+        Device::Touch => {
+            return "UP / DOWN choose    LEFT / RIGHT slot or value    OK pick    CLEAR    BACK"
+                .to_owned()
+        }
     };
     format!(
         "[{} / {}] choose    [{} / {}] slot or value    {}    {clear}    {}",

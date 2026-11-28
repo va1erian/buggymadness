@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | `main` | Module declarations, shared constants, `main` | |
 | `game` | The `Game` state: world loading, per-frame update, physics stepping, draw passes | |
-| `ai`, `input` | The autopilot and CPU drivers' pace; keyboard and gamepad controls | |
+| `ai`, `input` | The autopilot and CPU drivers' pace; keyboard, gamepad (gilrs, or the Android JNI bridge) and touchscreen controls | |
 | `cli`, `tools` | Command-line options; the benchmarks, tours and stats tools they start | [Performance](performance.md) |
 | `noise`, `terrain` | The seeded heightfield everything else sits on | [World generation](world-generation.md) |
 | `world` | The baked residual field: erosion, hydrology and biome provinces written at load; the road network and the race circuit (`world::circuit`) | [World generation](world-generation.md) |

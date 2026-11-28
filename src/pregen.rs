@@ -150,7 +150,11 @@ mod tests {
             .collect();
         assert_eq!(
             declared,
-            vec!["macroquad = \"0.4.16\"", "gilrs = \"0.11\""],
+            vec![
+                "macroquad = \"0.4.16\"",
+                "[target.'cfg(not(target_os = \"android\"))'.dependencies]",
+                "gilrs = \"0.11\""
+            ],
             "a dependency was added - re-check it does not embed image or data assets \
              before assuming this project's \"no assets anywhere\" rule still holds"
         );

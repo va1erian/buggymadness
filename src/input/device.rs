@@ -7,6 +7,8 @@ pub(crate) enum Device {
     #[default]
     Keyboard,
     Pad,
+    /// A touchscreen: the on-screen buttons and driving pad are showing.
+    Touch,
 }
 
 /// The device to show prompts for after a frame in which a key was pressed

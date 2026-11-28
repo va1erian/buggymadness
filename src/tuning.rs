@@ -352,7 +352,7 @@ impl Tuning {
 }
 
 fn path() -> PathBuf {
-    PathBuf::from(FILE_NAME)
+    crate::storage::data_path(FILE_NAME)
 }
 
 /// Fields that count something rather than measure it, so a fractional value

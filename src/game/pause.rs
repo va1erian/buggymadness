@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::hud::PauseView;
-use crate::input::{Action, MenuAction, PadEvent};
+use crate::input::{Action, Device, MenuAction, PadEvent, Tap};
 
 /// The pause menu's entries, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +27,14 @@ impl PauseItem {
             PauseItem::Restart => "RESTART",
             PauseItem::Options => "OPTIONS",
             PauseItem::Quit => "QUIT TO MENU",
+        }
+    }
+
+    /// The label on its touch button, which has less room.
+    pub(super) fn short_label(self) -> &'static str {
+        match self {
+            PauseItem::Quit => "QUIT",
+            item => item.label(),
         }
     }
 }
@@ -81,7 +89,10 @@ impl Game {
             return;
         }
         self.pause_selected = wrap_step(self.pause_selected, PauseItem::ALL.len(), delta);
-        let chosen = if confirm {
+        let tapped = (0..PauseItem::ALL.len()).find(|&i| self.input.tapped(Tap::Item(i)));
+        let chosen = if let Some(index) = tapped {
+            Some(PauseItem::ALL[index])
+        } else if confirm {
             Some(PauseItem::ALL[self.pause_selected])
         } else if menu_used {
             None
@@ -107,7 +118,12 @@ impl Game {
     /// What the pause overlay shows, while paused.
     pub(super) fn pause_view(&self) -> Option<PauseView> {
         self.paused.then(|| PauseView {
-            items: PauseItem::ALL.map(PauseItem::label).to_vec(),
+            // On a touchscreen the items are buttons instead.
+            items: if self.input.device() == Device::Touch {
+                Vec::new()
+            } else {
+                PauseItem::ALL.map(PauseItem::label).to_vec()
+            },
             selected: self.pause_selected,
             help: help::pause(self.input.device(), &self.bindings),
         })

@@ -24,7 +24,7 @@ pub struct Records {
 impl Records {
     /// Loads the table, treating any read or parse failure as "no records yet".
     pub fn load() -> Self {
-        let path = PathBuf::from(FILE_NAME);
+        let path = crate::storage::data_path(FILE_NAME);
         let mut best = BTreeMap::new();
 
         if let Ok(text) = fs::read_to_string(&path) {

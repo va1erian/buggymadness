@@ -1,0 +1,29 @@
+# Builds the game as the native library of the Android app: the same sources
+# as the desktop binary (`../src/main.rs`), as a `cdylib` miniquad's activity
+# loads. Kept out of the root package so desktop builds, tests and CI never see
+# it. Build the APK with `android/build.sh` - see `android/README.md`.
+
+[package]
+name = "buggymadness-android"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "buggymadness"
+crate-type = ["cdylib"]
+path = "../src/main.rs"
+
+[dependencies]
+# Keep in step with the root `Cargo.toml`.
+macroquad = "0.4.16"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# Panics are reported by miniquad's hook to logcat; a backtrace needs symbols.
+strip = false
+
+# Not part of any workspace above it.
+[workspace]

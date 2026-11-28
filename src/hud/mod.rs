@@ -17,6 +17,7 @@ mod flare;
 mod menus;
 mod minimap;
 mod options;
+mod touch;
 
 pub use flare::draw_sun_flare;
 pub use menus::{
@@ -25,6 +26,7 @@ pub use menus::{
 };
 use minimap::draw_minimap;
 pub use options::{draw_options, draw_preview, OptionsRow, OptionsView, PreviewInfo};
+pub use touch::{draw_drive_pad, draw_touch_buttons, DrivePad};
 
 const PANEL: Color = Color::new(0.05, 0.06, 0.09, 0.55);
 const INK: Color = Color::new(0.96, 0.97, 1.0, 1.0);

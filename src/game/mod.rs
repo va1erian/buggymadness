@@ -26,6 +26,7 @@ mod options;
 mod pause;
 mod preview;
 mod title;
+mod touch;
 mod update;
 mod worldgen;
 

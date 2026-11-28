@@ -68,20 +68,21 @@ pub fn draw_title(
     }
 }
 
+/// Every size passed to `text`/`centred_text`/`text_width` in the HUD; a new
+/// size added anywhere belongs here too.
+pub(super) const FONT_SIZES: &[u16] = &[
+    16, 18, 20, 22, 24, 26, 28, 30, 32, 36, 40, 44, 48, 54, 56, 62, 72, 84, 88,
+];
+
 /// Rasterises every printable ASCII glyph at every size the HUD draws text
 /// at, up front. macroquad otherwise does it the first time each glyph
 /// appears at each size - the first "CHECKPOINT 7" banner, say - and the
 /// atlas update that comes with it stalled that frame for 20 ms.
 pub fn warm_font(fonts: &Fonts) {
-    // Every size passed to `text`/`centred_text`/`text_width` in this file;
-    // a new size added there belongs here too.
-    const SIZES: &[u16] = &[
-        16, 18, 20, 22, 24, 26, 28, 30, 32, 36, 40, 44, 48, 54, 56, 62, 72, 84, 88,
-    ];
     let glyphs: Vec<char> = (' '..='~').collect();
     for font in [fonts.display(), fonts.body()] {
         let font = font.cloned().unwrap_or_else(get_default_font);
-        for &size in SIZES {
+        for &size in FONT_SIZES {
             font.populate_font_cache(&glyphs, size);
         }
     }
