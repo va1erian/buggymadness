@@ -23,6 +23,11 @@ use macroquad::math::vec2;
 use macroquad::ui::{root_ui, widgets};
 
 const FILE_NAME: &str = "tuning.txt";
+/// First line of a saved file. Bumped when a default changed for a reason
+/// an old saved value must not override - see [`RETUNED_FOR_WORLD_SCALE`].
+const HEADER: &str = "# buggymadness tuning v2";
+/// Fields whose saved values a file older than [`HEADER`] does not keep.
+const RETUNED_FOR_WORLD_SCALE: &[&str] = &["fog_near", "fog_far", "far_height_bias_steep"];
 
 /// One editable value: everything the panel and the save file need.
 pub struct TuningField<'a> {
@@ -366,16 +371,27 @@ impl Tuning {
             })
             .collect();
 
+        // A file from before the world grew to mountain scale holds the old
+        // defaults for these - a 400 m fog that hides every massif, and a
+        // seam bias too small for their slopes - and would pin them there
+        // for good. Such a file's values for them are dropped, once; the
+        // next save writes the current header, so later edits stick.
+        let current = text.lines().next() == Some(HEADER);
         for field in tuning.fields() {
+            if !current && RETUNED_FOR_WORLD_SCALE.contains(&field.name) {
+                continue;
+            }
             if let Some((_, value)) = saved.iter().find(|(name, _)| name == field.name) {
-                *field.value = *value;
+                if value.is_finite() {
+                    *field.value = *value;
+                }
             }
         }
         tuning
     }
 
     pub(crate) fn save(&mut self) {
-        let mut text = String::from("# buggymadness tuning\n");
+        let mut text = format!("{HEADER}\n");
         for field in self.fields() {
             text.push_str(&format!("{} {}\n", field.name, field.value));
         }

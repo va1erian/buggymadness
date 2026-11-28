@@ -68,13 +68,6 @@ highp float unpack_depth(lowp vec2 encoded) {
 }
 "#;
 
-/// Procedural surface detail, shared by the shaders that need it.
-///
-/// Everything in this game is untextured: the world is a few hundred thousand
-/// flat-shaded triangles with no image assets at all. Detail comes from noise
-/// evaluated in the fragment shader instead, which keeps the binary to a single
-/// executable with nothing beside it and still gives the ground grain that holds
-/// up when you are sitting on it.
 /// Aerial perspective, shared by the world and water shaders so a lake and
 /// its shore haze over identically. Air scatters light exponentially with
 /// the depth of it a ray crosses, and is densest low down: a valley a
@@ -100,6 +93,13 @@ vec4 aerial_perspective(float depth, vec3 world, vec3 eye, vec3 view,
 }
 "#;
 
+/// Procedural surface detail, shared by the shaders that need it.
+///
+/// Everything in this game is untextured: the world is a few hundred thousand
+/// flat-shaded triangles with no image assets at all. Detail comes from noise
+/// evaluated in the fragment shader instead, which keeps the binary to a single
+/// executable with nothing beside it and still gives the ground grain that holds
+/// up when you are sitting on it.
 const NOISE: &str = r#"
 highp float hash21(highp vec2 p) {
     p = fract(p * vec2(127.1, 311.7));

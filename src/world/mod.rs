@@ -150,15 +150,6 @@ impl WorldField {
         mask * edge_fade(self.massif.half_extent(), x, z)
     }
 
-    /// [`Self::massif_at`] from the nearest mask cell alone, unfaded: a
-    /// single lookup, for a router weighing a cost per step rather than
-    /// ground the suspension feels.
-    pub fn massif_rough(&self, x: f32, z: f32) -> f32 {
-        self.massif
-            .sample_nearest(x, z)
-            .map_or(0.0, |raw| (raw as f32 / biomes::MASK_ONE).clamp(0.0, 1.0))
-    }
-
     pub fn massif(&self) -> &Grid<i16> {
         &self.massif
     }

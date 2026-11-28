@@ -140,7 +140,11 @@ impl Terrain {
         let rock_band = ((height - rock_from) / (scale.snow_line * 0.3).max(8.0) + patch * 0.25)
             .clamp(0.0, 1.0);
         let alpine = ALPINE_ROCK * (0.85 + 0.3 * (patch * 0.5 + 0.5));
-        base = base.lerp(alpine, rock_band * 0.85);
+        // Only a world with real mountains gets the band: at the classic
+        // scale its snow line sits just over the hilltops, and the band
+        // would grey out every rise.
+        let massifs = ((scale.mountain_height - 60.0) / 200.0).clamp(0.0, 1.0);
+        base = base.lerp(alpine, rock_band * 0.85 * massifs);
         let snow_fade = (scale.snow_line * 0.25).max(16.0);
         let snow = ((height - scale.snow_line + patch * snow_fade) / snow_fade).clamp(0.0, 1.0);
         // Snow will not lie on a steep face: crags stay dark through it.

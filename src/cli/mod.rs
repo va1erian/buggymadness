@@ -92,6 +92,8 @@ pub(crate) fn parse_args() -> Options {
         world_scale: None,
     };
     let mut args = std::env::args().skip(1);
+    let mut world_preset: Option<WorldScale> = None;
+    let mut world_overrides: Vec<String> = Vec::new();
     // Holds an argument consumed while probing for an optional value.
     let mut leftover: Option<String> = None;
 
@@ -134,21 +136,16 @@ pub(crate) fn parse_args() -> Options {
             "--world" => {
                 let name = args.next().unwrap_or_default();
                 match WorldScale::preset(&name) {
-                    Some(preset) => options.world_scale = Some(preset),
+                    Some(preset) => world_preset = Some(preset),
                     None => eprintln!(
                         "--world: unknown preset `{name}`, expected one of {}",
                         preset_names()
                     ),
                 }
             }
-            "--world-scale" => {
-                let spec = args.next().unwrap_or_default();
-                let base = options.world_scale.unwrap_or_default();
-                match base.apply_overrides(&spec) {
-                    Ok(scale) => options.world_scale = Some(scale),
-                    Err(error) => eprintln!("--world-scale: {error}"),
-                }
-            }
+            // Collected and applied after the preset, so the two combine in
+            // either order on the command line.
+            "--world-scale" => world_overrides.push(args.next().unwrap_or_default()),
             "--seconds" => {
                 options.bench_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0);
             }
@@ -158,6 +155,16 @@ pub(crate) fn parse_args() -> Options {
                 }
             }
         }
+    }
+    if world_preset.is_some() || !world_overrides.is_empty() {
+        let mut scale = world_preset.unwrap_or_default();
+        for spec in &world_overrides {
+            match scale.apply_overrides(spec) {
+                Ok(applied) => scale = applied,
+                Err(error) => eprintln!("--world-scale: {error}"),
+            }
+        }
+        options.world_scale = Some(scale);
     }
     options
 }

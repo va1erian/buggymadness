@@ -136,17 +136,6 @@ pub(crate) struct RoadNetwork {
     pub edges: Vec<RoadEdge>,
 }
 
-/// Builds the road network for `terrain` under `profile`.
-///
-/// Candidate edges come from the union of the Gabriel graph and each site's
-/// `K_NEAREST` nearest neighbours (Euclidean, not path cost - route cost
-/// isn't known until A* has actually run) rather than every possible site
-/// pair: with up to [`MAX_SITES`] sites that would be `O(n^2)` real A*
-/// searches over a grid already sized for dozens of them, not hundreds.
-/// Kruskal's algorithm then picks the minimum spanning tree from the
-/// candidates A* actually found a path for, and a handful of the remaining
-/// Gabriel edges whose endpoints the tree already connects are added back
-/// to close loops - see [`max_loop_edges`].
 /// Deepest cut or highest fill a built road may need anywhere along it, in
 /// metres. Past this the road is a canyon through a mountain's flank, not
 /// a road along it - and a notch far narrower than the far terrain ring's
@@ -184,6 +173,17 @@ fn can_be_built(terrain: &Terrain, profile: &RoadProfile, polyline: &[Vec2]) -> 
         })
 }
 
+/// Builds the road network for `terrain` under `profile`.
+///
+/// Candidate edges come from the union of the Gabriel graph and each site's
+/// `K_NEAREST` nearest neighbours (Euclidean, not path cost - route cost
+/// isn't known until A* has actually run) rather than every possible site
+/// pair: with up to [`MAX_SITES`] sites that would be `O(n^2)` real A*
+/// searches over a grid already sized for dozens of them, not hundreds.
+/// Kruskal's algorithm then picks the minimum spanning tree from the
+/// candidates A* actually found a path for, and a handful of the remaining
+/// Gabriel edges whose endpoints the tree already connects are added back
+/// to close loops - see [`max_loop_edges`].
 pub(crate) fn generate(terrain: &Terrain, profile: &RoadProfile) -> RoadNetwork {
     let sites = select_sites(terrain);
     if sites.len() < 2 {

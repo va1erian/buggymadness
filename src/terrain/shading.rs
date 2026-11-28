@@ -99,7 +99,9 @@ impl Terrain {
     /// near march, so it costs them nothing.
     fn long_shadow_reach(&self, sun_slope: f32) -> f32 {
         let scale = self.scale();
-        let relief = scale.mountain_height + scale.basin_relief + 30.0 * scale.hill_size;
+        // The basin swings `basin_relief` either side of its mean, and the
+        // hills reach up to 38 m a side per unit of `hill_size`.
+        let relief = scale.mountain_height + 2.0 * scale.basin_relief + 38.0 * scale.hill_size;
         (relief / sun_slope.max(0.05)).min(LONG_SHADOW_MAX)
     }
 

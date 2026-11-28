@@ -5,7 +5,9 @@
 //! changing one mid-race would leave the ground disagreeing with itself. The
 //! tuning panel's "World" group (see [`crate::tuning::Tuning`]) edits them for
 //! the *next* world; `--world <preset>` and `--world-scale key=value,...`
-//! override them from the command line for the tools.
+//! override them from the command line. The tools that build a terrain
+//! without a game around it (`--map`, the benches, `--race-sim`) never read
+//! the panel: they take the command line's scale, or [`WorldScale::default`].
 //!
 //! The horizontal and vertical knobs of a feature are deliberately separate,
 //! but scaling both by the same factor keeps its slopes unchanged. `hill_size`
@@ -23,9 +25,11 @@ pub struct WorldScale {
     pub mountain_height: f32,
     /// Wavelength of a massif's ridge lines, metres.
     pub mountain_width: f32,
-    /// Peak-to-trough height of the continental basins, metres. Lakes are
-    /// what of a basin sinks below [`crate::config::WATER_LEVEL`], so this is
-    /// what decides how deep they get and how high the uplands between sit.
+    /// Amplitude of the continental basins, metres: the ground swings up to
+    /// about this far above and below its mean, so the full range is twice
+    /// it. Lakes are what of a basin sinks below
+    /// [`crate::config::WATER_LEVEL`], so this decides how deep they get and
+    /// how high the uplands between sit.
     pub basin_relief: f32,
     /// Basin wavelength, as a multiple of the original ~450 m - how wide a
     /// lake is, and how far apart two of them sit.
@@ -119,18 +123,45 @@ impl WorldScale {
         Ok(self.sanitised())
     }
 
+    /// A short, stable identity for this scale: two worlds of the same seed
+    /// share a course only if this matches. FNV-1a over every knob's bits.
+    pub fn fingerprint(&self) -> u32 {
+        self.knobs().iter().fold(0x811C_9DC5u32, |hash, knob| {
+            knob.to_bits()
+                .to_le_bytes()
+                .iter()
+                .fold(hash, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+        })
+    }
+
+    fn knobs(&self) -> [f32; 7] {
+        [
+            self.biome_size,
+            self.mountain_height,
+            self.mountain_width,
+            self.basin_relief,
+            self.basin_size,
+            self.hill_size,
+            self.snow_line,
+        ]
+    }
+
     /// Clamps every knob into a range the generators can work with: a zero
     /// wavelength would divide by zero, and a province smaller than the
-    /// biome grid's own cells would alias.
+    /// biome grid's own cells would alias. A knob that is not a number at
+    /// all (a hand-edited `nan`) falls back to the default's, since a clamp
+    /// passes NaN straight through.
     pub fn sanitised(self) -> Self {
+        let d = Self::GRAND;
+        let ok = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         Self {
-            biome_size: self.biome_size.clamp(0.25, 8.0),
-            mountain_height: self.mountain_height.clamp(0.0, 2000.0),
-            mountain_width: self.mountain_width.clamp(100.0, 6000.0),
-            basin_relief: self.basin_relief.clamp(0.0, 400.0),
-            basin_size: self.basin_size.clamp(0.25, 10.0),
-            hill_size: self.hill_size.clamp(0.25, 4.0),
-            snow_line: self.snow_line.max(0.0),
+            biome_size: ok(self.biome_size, d.biome_size).clamp(0.25, 8.0),
+            mountain_height: ok(self.mountain_height, d.mountain_height).clamp(0.0, 2000.0),
+            mountain_width: ok(self.mountain_width, d.mountain_width).clamp(100.0, 6000.0),
+            basin_relief: ok(self.basin_relief, d.basin_relief).clamp(0.0, 400.0),
+            basin_size: ok(self.basin_size, d.basin_size).clamp(0.25, 10.0),
+            hill_size: ok(self.hill_size, d.hill_size).clamp(0.25, 4.0),
+            snow_line: ok(self.snow_line, d.snow_line).max(0.0),
         }
     }
 
@@ -208,6 +239,28 @@ mod tests {
         assert!(WorldScale::GRAND.apply_overrides("mountian=600").is_err());
         assert!(WorldScale::GRAND.apply_overrides("mountain=tall").is_err());
         assert!(WorldScale::GRAND.apply_overrides("mountain").is_err());
+    }
+
+    #[test]
+    fn sanitising_replaces_nan_rather_than_passing_it_on() {
+        let scale = WorldScale {
+            mountain_width: f32::NAN,
+            ..WorldScale::CLASSIC
+        }
+        .sanitised();
+        assert!(scale.mountain_width.is_finite());
+    }
+
+    #[test]
+    fn a_different_scale_has_a_different_fingerprint() {
+        assert_ne!(
+            WorldScale::GRAND.fingerprint(),
+            WorldScale::EPIC.fingerprint()
+        );
+        assert_eq!(
+            WorldScale::GRAND.fingerprint(),
+            WorldScale::GRAND.fingerprint()
+        );
     }
 
     #[test]

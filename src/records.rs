@@ -4,20 +4,31 @@
 //! directory. Human-readable and trivially editable on purpose - it is a lap
 //! time table, not a save game worth protecting. Road race times are the same
 //! line with the seed written `road:<seed>`, so a file from before that mode
-//! existed still reads as flag rally times.
+//! existed still reads as flag rally times. The seed carries an `@<world>`
+//! suffix too - [`WorldScale::fingerprint`] - since the same seed at another
+//! world scale is another course; a line without one dates from before the
+//! world grew, was set on terrain that no longer exists, and is kept in the
+//! file but never matched.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use crate::course::Mode;
+use crate::world::WorldScale;
 
 const FILE_NAME: &str = "records.txt";
 /// Written before the seed of a road race time.
 const ROAD_PREFIX: &str = "road:";
+/// Separates a seed from its world fingerprint.
+const WORLD_SEPARATOR: char = '@';
+
+/// One table row's identity: mode, seed, and the world scale's fingerprint
+/// (`None` for a legacy line from before world scales existed).
+type Key = (Mode, u64, Option<u32>);
 
 pub struct Records {
-    best: BTreeMap<(Mode, u64), f32>,
+    best: BTreeMap<Key, f32>,
     path: PathBuf,
 }
 
@@ -37,8 +48,15 @@ impl Records {
                     Some(seed) => (Mode::Road, seed),
                     None => (Mode::Flags, seed),
                 };
+                let (seed, world) = match seed.split_once(WORLD_SEPARATOR) {
+                    Some((seed, world)) => match u32::from_str_radix(world, 16) {
+                        Ok(world) => (seed, Some(world)),
+                        Err(_) => continue,
+                    },
+                    None => (seed, None),
+                };
                 if let (Ok(seed), Ok(time)) = (seed.parse::<u64>(), time.parse::<f32>()) {
-                    best.insert((mode, seed), time);
+                    best.insert((mode, seed, world), time);
                 }
             }
         }
@@ -46,16 +64,19 @@ impl Records {
         Self { best, path }
     }
 
-    pub fn best(&self, mode: Mode, seed: u64) -> Option<f32> {
-        self.best.get(&(mode, seed)).copied()
+    pub fn best(&self, mode: Mode, seed: u64, scale: &WorldScale) -> Option<f32> {
+        self.best
+            .get(&(mode, seed, Some(scale.fingerprint())))
+            .copied()
     }
 
-    /// Records `time` for `seed` in `mode` if it beats the stored one. Returns
-    /// true when a new record was set.
-    pub fn submit(&mut self, mode: Mode, seed: u64, time: f32) -> bool {
-        let improved = self.best.get(&(mode, seed)).is_none_or(|&best| time < best);
+    /// Records `time` for `seed` in `mode`, on a world of `scale`, if it beats
+    /// the stored one. Returns true when a new record was set.
+    pub fn submit(&mut self, mode: Mode, seed: u64, scale: &WorldScale, time: f32) -> bool {
+        let key = (mode, seed, Some(scale.fingerprint()));
+        let improved = self.best.get(&key).is_none_or(|&best| time < best);
         if improved {
-            self.best.insert((mode, seed), time);
+            self.best.insert(key, time);
             self.save();
         }
         improved
@@ -63,11 +84,12 @@ impl Records {
 
     fn save(&self) {
         let mut text = String::from(
-            "# buggymadness fastest times: seed<tab>seconds (road:seed for road races)\n",
+            "# buggymadness fastest times: seed@world<tab>seconds (road:seed for road races)\n",
         );
-        for (&(mode, seed), time) in &self.best {
+        for (&(mode, seed, world), time) in &self.best {
             let prefix = if mode == Mode::Road { ROAD_PREFIX } else { "" };
-            text.push_str(&format!("{prefix}{seed}\t{time:.3}\n"));
+            let world = world.map_or(String::new(), |w| format!("{WORLD_SEPARATOR}{w:08x}"));
+            text.push_str(&format!("{prefix}{seed}{world}\t{time:.3}\n"));
         }
         // A failed write costs a record, not the run in progress - so it is
         // reported and otherwise ignored.

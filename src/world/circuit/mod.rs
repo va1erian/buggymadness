@@ -295,9 +295,9 @@ pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
     // tours, moves on to the next-best batch rather than settling.
     let cells = RouteCells::build(terrain);
     let cells = &cells;
-    let mut best: Option<(f32, Vec<Vec2>)> = None;
+    let mut best: Option<Routed> = None;
     for (round, batch) in shapes.chunks(ROUTED).enumerate() {
-        let scored: Vec<Option<(f32, Vec<Vec2>)>> = std::thread::scope(|scope| {
+        let scored: Vec<Option<Routed>> = std::thread::scope(|scope| {
             let handles: Vec<_> = batch
                 .iter()
                 .map(|(_, shape)| scope.spawn(move || route_and_score(terrain, cells, shape)))
@@ -307,31 +307,34 @@ pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
                 .map(|h| h.join().expect("circuit routing thread panicked"))
                 .collect()
         });
-        for (score, points) in scored.into_iter().flatten() {
-            if best.as_ref().is_none_or(|(b, _)| score > *b) {
-                best = Some((score, points));
+        for routed in scored.into_iter().flatten() {
+            if best.as_ref().is_none_or(|b| routed.score > b.score) {
+                best = Some(routed);
             }
         }
         // Done once something tours; a lap that stays in one or two
         // provinces is kept only if no batch within `TOUR_BATCHES` routes a
         // better one - every batch costs a few hundred milliseconds.
-        let toured = best
-            .as_ref()
-            .is_some_and(|(_, points)| biome_tour(terrain, points, TOUR_MIN_RUN).0 >= TOUR_BIOMES);
+        let toured = best.as_ref().is_some_and(|b| b.toured);
         if toured || (best.is_some() && round + 1 >= TOUR_BATCHES) {
             break;
         }
     }
-    best.map(|(_, points)| points)
+    best.map(|b| b.points)
+}
+
+/// One candidate that routed: its score, its centreline, and whether the lap
+/// built from it tours enough country to stop looking - both judged on the
+/// relaxed spline, not the grid path.
+struct Routed {
+    score: f32,
+    points: Vec<Vec2>,
+    toured: bool,
 }
 
 /// Routes one candidate and scores what would actually be built: the
 /// relaxed spline, not the grid path it was fitted to.
-fn route_and_score(
-    terrain: &Terrain,
-    cells: &RouteCells,
-    shape: &Shape,
-) -> Option<(f32, Vec<Vec2>)> {
+fn route_and_score(terrain: &Terrain, cells: &RouteCells, shape: &Shape) -> Option<Routed> {
     let (points, skipped) = route_shape(terrain, cells, shape)?;
     let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
     let built: Vec<Vec2> = super::road_geometry::circuit_stations(terrain, &points, &RACE)
@@ -345,7 +348,12 @@ fn route_and_score(
     // A loop that had to skip control points has drifted from the outline
     // its pre-score judged; it wins only if nothing truer routes as well.
     let score = final_score(terrain, &built) - skipped as f32 * SKIP_PENALTY;
-    Some((score, points))
+    let toured = biome_tour(terrain, &built, TOUR_MIN_RUN).0 >= TOUR_BIOMES;
+    Some(Routed {
+        score,
+        points,
+        toured,
+    })
 }
 
 /// Tightest turn along a closed station loop, as curvature (1 / radius).
