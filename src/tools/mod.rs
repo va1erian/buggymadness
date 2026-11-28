@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::config;
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::terrain::Terrain;
 use crate::world::{Grid, WorldField};
 
@@ -16,30 +16,32 @@ pub(crate) use stats::{geom_stats, road_stats, settlement_stats};
 pub(crate) use tours::{biome_tour, race_tour, road_flight, road_tour};
 
 /// Prints the layout of a seed's course, for checking a map without driving it.
-pub(crate) fn inspect(seed: u64, mode: Mode) {
+pub(crate) fn inspect(seed: u64) {
     let pregen_start = std::time::Instant::now();
     let terrain = Terrain::new(seed);
     let pregen_elapsed = pregen_start.elapsed();
-    let course = Course::generate_for(mode, seed, &terrain);
+    let course = Course::generate(&terrain);
 
     println!("seed {seed}");
-    match &course.route {
-        Some(route) => println!(
-            "{}: {} of {:.0} m",
-            course.mode.label(),
-            if route.is_closed() {
-                "lap"
-            } else {
-                "there and back"
-            },
-            route.length()
-        ),
-        None if mode != course.mode => println!(
-            "{}: no raceable road, fell back to {}",
-            mode.label(),
-            course.mode.label()
-        ),
-        None => println!("{}", course.mode.label()),
+    let route = &course.route;
+    println!(
+        "ROAD RACE: {} of {:.0} m",
+        if route.is_closed() {
+            "lap"
+        } else {
+            "there and back"
+        },
+        route.length()
+    );
+    for town in terrain.towns() {
+        println!(
+            "town {:<12} {:<7} {:>4.0}-{:>4.0} m along the lap, {} buildings",
+            town.name,
+            town.kind.label(),
+            town.span.0,
+            town.span.1,
+            town.buildings.len()
+        );
     }
     println!(
         "start ({:.1}, {:.1}) ground {:.1} m  slope {:.2}, water at {:.1} m",

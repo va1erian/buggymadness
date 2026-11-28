@@ -1,4 +1,4 @@
-//! The title screen: picking a mode and a seed, by keyboard or gamepad.
+//! The title screen: picking a seed, by keyboard or gamepad.
 
 use super::*;
 use crate::input::{HoldRepeat, MenuAction, Tap};
@@ -58,12 +58,6 @@ impl Game {
         }
         if self.input.menu(MenuAction::Alternate) {
             self.seed_input = (Rng::from_clock().next_u64() % 1_000_000_000).to_string();
-        }
-        if is_key_pressed(KeyCode::M)
-            || self.input.menu(MenuAction::Left)
-            || self.input.menu(MenuAction::Right)
-        {
-            self.mode = self.mode.next();
         }
         if is_key_pressed(KeyCode::O) || self.input.menu(MenuAction::Back) {
             self.open_options();

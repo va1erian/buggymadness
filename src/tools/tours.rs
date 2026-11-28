@@ -3,7 +3,7 @@
 use macroquad::window::gl_set_drawcall_buffer_capacity;
 
 use super::*;
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::game::{load_fonts, Game};
 use crate::terrain::Terrain;
 use crate::world::biomes;
@@ -270,9 +270,7 @@ pub(crate) async fn road_flight(seed: u64) {
 /// counterpart to [`biome_tour`], for looking at corridor geometry by eye.
 /// Driver's-eye and overhead views spaced evenly round the road race's lap.
 fn race_tour_waypoints(course: &Course, terrain: &Terrain, count: usize) -> Vec<Waypoint> {
-    let Some(route) = &course.route else {
-        return Vec::new();
-    };
+    let route = &course.route;
     let ground = |p: Vec2| terrain.height(p.x, p.y);
     let mut waypoints = Vec::new();
     for k in 0..count {
@@ -302,7 +300,6 @@ pub(crate) async fn race_tour(seed: u64) {
     gl_set_drawcall_buffer_capacity(MAX_BATCH_VERTICES, MAX_BATCH_INDICES);
     let fonts = load_fonts().await;
     let mut game = Game::new(seed, fonts);
-    game.mode = Mode::Road;
     game.start_race(seed, false);
     game.noclip = true;
     let count = std::env::var("RACE_TOUR_SHOTS")
@@ -317,7 +314,8 @@ pub(crate) async fn race_tour(seed: u64) {
         game.chunks.prime(&game.terrain, waypoint.eye, game.sun());
         game.chunks_far
             .prime(&game.terrain, waypoint.eye, game.sun());
-        for frame in 0..40 {
+        let mut frame_times = Vec::with_capacity(60);
+        for frame in 0..100 {
             let dt = get_frame_time().min(MAX_FRAME_TIME);
             game.update(dt);
             // Re-aim after the update: noclip mouse-look can take a large
@@ -329,7 +327,18 @@ pub(crate) async fn race_tour(seed: u64) {
                 save_screenshot(&waypoint.label, waypoint.eye, game.free_cam.forward());
             }
             next_frame().await;
+            if frame >= 40 {
+                frame_times.push(get_frame_time());
+            }
         }
+        let avg = frame_times.iter().sum::<f32>() / frame_times.len() as f32;
+        let worst = frame_times.iter().cloned().fold(0.0f32, f32::max);
+        println!(
+            "  {:<16} avg {:>6.2} ms  worst {:>6.2} ms",
+            waypoint.label,
+            avg * 1000.0,
+            worst * 1000.0
+        );
     }
 }
 

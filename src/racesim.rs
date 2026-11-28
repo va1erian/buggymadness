@@ -8,7 +8,7 @@
 use macroquad::prelude::*;
 
 use crate::config::PHYSICS_DT;
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
 use crate::vehicle::Vehicle;
@@ -49,14 +49,10 @@ pub fn steepest(terrain: &Terrain, route: &crate::route::Route, span: f32) -> (f
     worst
 }
 
-pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Option<LapReport> {
+pub fn drive(terrain: &Terrain, limit: f32, pace: crate::Pace) -> LapReport {
     let tuning = Tuning::default();
-    let mut course = Course::generate_for(Mode::Road, seed, terrain);
-    if course.mode != Mode::Road {
-        return None;
-    }
-    let route = course.route.as_ref()?;
-    let length = route.length();
+    let mut course = Course::generate(terrain);
+    let length = course.route.length();
     let mut vehicle = Vehicle::new(course.start, course.start_heading);
     let mut s = course.start_s;
     let mut recoveries = 0;
@@ -76,7 +72,7 @@ pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Opt
         clock += PHYSICS_DT;
         course.update(vehicle.pos, clock);
         let pos = Vec2::new(vehicle.pos.x, vehicle.pos.z);
-        let route = course.route.as_ref().unwrap();
+        let route = &course.route;
         s = route.nearest(pos, s - 20.0, s + 40.0);
         let offset = route.at(s).0.distance(pos);
         if offset > crate::world::roads::GRADED.half_width {
@@ -88,7 +84,7 @@ pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Opt
         speed_sum += vehicle.speed();
         steps += 1;
     }
-    Some(LapReport {
+    LapReport {
         length,
         taken: course.next,
         total: course.flags.len(),
@@ -98,9 +94,9 @@ pub fn drive(terrain: &Terrain, seed: u64, limit: f32, pace: crate::Pace) -> Opt
         worst_offset: worst.0,
         worst_offset_at: worst.1,
         average_speed: speed_sum / steps.max(1) as f32,
-        max_grade: steepest(terrain, course.route.as_ref().unwrap(), 8.0).0,
-        max_grade_at: steepest(terrain, course.route.as_ref().unwrap(), 8.0).1,
-    })
+        max_grade: steepest(terrain, &course.route, 8.0).0,
+        max_grade_at: steepest(terrain, &course.route, 8.0).1,
+    }
 }
 
 pub fn run(first_seed: u64, count: u64) {
@@ -120,13 +116,11 @@ pub fn run(first_seed: u64, count: u64) {
             braking: env("AI_BRAKING", base.braking),
             lane: env("AI_LANE", base.lane),
         };
-        match drive(&terrain, seed, 400.0, pace) {
-            None => println!("seed {seed:>6}: no road race"),
-            Some(r) => {
-                if r.taken == r.total {
-                    finished += 1;
-                }
-                println!(
+        let r = drive(&terrain, 400.0, pace);
+        if r.taken == r.total {
+            finished += 1;
+        }
+        println!(
                     "seed {seed:>6}: {:>5.0} m  {}/{} cp  {:>5.1} s  avg {:>4.1} m/s  off-road {:>4.1}%  worst {:>5.1} m at ({:.0},{:.0})  rescues {}  grade {:.1}% at ({:.0},{:.0})",
                     r.length,
                     r.taken,
@@ -142,8 +136,6 @@ pub fn run(first_seed: u64, count: u64) {
                     r.max_grade_at.x,
                     r.max_grade_at.y
                 );
-            }
-        }
     }
     println!("finished {finished}/{count}");
 }
@@ -155,11 +147,8 @@ pub fn run(first_seed: u64, count: u64) {
 pub fn field(seed: u64, cpus: usize) {
     let terrain = Terrain::new(seed);
     let tuning = Tuning::default();
-    let course = Course::generate_for(Mode::Road, seed, &terrain);
-    let Some(route) = course.route.as_ref() else {
-        println!("seed {seed}: no road race");
-        return;
-    };
+    let course = Course::generate(&terrain);
+    let route = &course.route;
     struct Car {
         vehicle: Vehicle,
         next: usize,

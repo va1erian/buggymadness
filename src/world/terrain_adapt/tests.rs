@@ -1,14 +1,13 @@
-//! Tests for terrain adaptation under settlements.
+//! Tests for terrain adaptation under the towns' buildings.
 
 use super::*;
-use crate::world::roads::{self, GRADED};
 use crate::world::settlements;
 
-fn settlements_for(seed: u64) -> (Terrain, Vec<Settlement>) {
+/// A seed's building footprints, from the towns along its circuit.
+fn footprints_for(seed: u64) -> (Terrain, Vec<[Vec2; 4]>) {
     let terrain = Terrain::new(seed);
-    let network = roads::generate(&terrain, &GRADED);
-    let settlements = settlements::generate(&terrain, &network, &GRADED);
-    (terrain, settlements)
+    let footprints = settlements::footprints(terrain.towns());
+    (terrain, footprints)
 }
 
 fn overlay_hash(overlay: &Overlay) -> u64 {
@@ -21,34 +20,50 @@ fn overlay_hash(overlay: &Overlay) -> u64 {
 
 #[test]
 fn adaptation_is_bit_for_bit_deterministic() {
-    let (terrain, settlements) = settlements_for(2024);
-    let a = adapt(&terrain, &settlements);
-    let b = adapt(&terrain, &settlements);
+    let (terrain, footprints) = footprints_for(2);
+    assert!(!footprints.is_empty());
+    let a = adapt(&terrain, &footprints);
+    let b = adapt(&terrain, &footprints);
+    assert!(
+        !a.is_empty(),
+        "padding real buildings left the overlay empty"
+    );
     assert_eq!(
         overlay_hash(&a),
         overlay_hash(&b),
-        "two adaptation runs against the same settlements produced different overlays"
+        "two adaptation runs against the same footprints produced different overlays"
     );
 }
 
+/// A pad's soft edge never eats into a neighbour's level interior: two
+/// footprints side by side each keep their own floor flat.
 #[test]
-fn adapting_a_real_settlement_actually_writes_something() {
-    let mut found_parcels = false;
-    for seed in 0..8u64 {
-        let (terrain, settlements) = settlements_for(seed * 401 + 13);
-        if settlements.iter().any(|s| !s.blocks.is_empty()) {
-            found_parcels = true;
-            let overlay = adapt(&terrain, &settlements);
-            assert!(
-                !overlay.is_empty(),
-                "adapting a settlement with real blocks left the overlay empty"
-            );
+fn neighbouring_pads_keep_their_own_level_floors() {
+    let terrain = Terrain::new(2);
+    let at = |x: f32| {
+        [
+            Vec2::new(x - 4.0, -4.0),
+            Vec2::new(x + 4.0, -4.0),
+            Vec2::new(x + 4.0, 4.0),
+            Vec2::new(x - 4.0, 4.0),
+        ]
+    };
+    let (left, right) = (at(-4.5), at(4.5));
+    let overlay = adapt(&terrain, &[left, right]);
+    for (footprint, probe) in [(left, -7.0f32), (right, 7.0)] {
+        let cell = overlay.get(probe, 0.0).expect("a pad cell");
+        assert_eq!(
+            cell.weight, 1.0,
+            "the pad at x={probe} lost its full weight"
+        );
+        let corners = footprint.map(|c| terrain.height(c.x, c.y));
+        let spread = corners.iter().cloned().fold(f32::MIN, f32::max)
+            - corners.iter().cloned().fold(f32::MAX, f32::min);
+        if spread <= TERRACE_HEIGHT_RANGE {
+            let level = corners.iter().sum::<f32>() / 4.0;
+            assert!((cell.height - level).abs() < 1e-4);
         }
     }
-    assert!(
-        found_parcels,
-        "no seed tried produced a settlement with any blocks"
-    );
 }
 
 /// "Sample terrain at the footprint corners and choose one pad height" -
@@ -87,36 +102,19 @@ fn a_pads_interior_is_perfectly_flat() {
     }
 }
 
-/// No parcel footprint the adaptation pass reads has already been
-/// allowed to overlap a road corridor or open water -
-/// `crate::world::settlements` guarantees that before this pass ever
-/// runs (its own `no_parcel_footprint_overlaps_a_road_or_water` test
-/// checks it directly) - so nothing here should ever be asked to pad
-/// over water. Checked here as a real regression test against this
-/// module's own input rather than trusted from that guarantee alone.
+/// No footprint the adaptation pass is fed sits over water.
 #[test]
 fn no_footprint_fed_to_adaptation_sits_over_water() {
-    let mut footprints_checked = 0usize;
-    for seed in 0..8u64 {
-        let (terrain, settlements) = settlements_for(seed * 401 + 13);
-        for settlement in &settlements {
-            for block in &settlement.blocks {
-                for parcel in &block.parcels {
-                    footprints_checked += 1;
-                    for corner in &parcel.footprint {
-                        assert!(
-                            !terrain.is_underwater(corner.x, corner.y),
-                            "a parcel footprint fed to terrain adaptation is underwater"
-                        );
-                    }
-                }
-            }
+    let (terrain, footprints) = footprints_for(3);
+    assert!(footprints.len() > 20, "too few footprints to judge this on");
+    for footprint in &footprints {
+        for corner in footprint {
+            assert!(
+                !terrain.is_underwater(corner.x, corner.y),
+                "a footprint fed to terrain adaptation is underwater"
+            );
         }
     }
-    assert!(
-        footprints_checked > 20,
-        "too few footprints checked ({footprints_checked}) to judge this on"
-    );
 }
 
 #[test]
@@ -183,8 +181,7 @@ fn a_steep_footprint_terraces_along_its_steeper_axis() {
 
 /// Regardless of how steep, [`terrace_decision`] must stop once either
 /// the depth cap or [`MIN_TERRACE_HALF`] says to - the closed-form
-/// termination guarantee `crate::world::settlements::subdivide` makes
-/// for its own recursive split, checked here the same way.
+/// termination guarantee the recursion relies on.
 #[test]
 fn terracing_stops_at_the_depth_cap_and_the_minimum_half_extent() {
     let steep = [0.0, 5.0, 5.0, 0.0];

@@ -133,9 +133,8 @@ pub fn draw_options(view: &OptionsView) {
 /// What the track preview's overlay shows.
 pub struct PreviewInfo<'a> {
     pub seed: u64,
-    pub mode_label: &'a str,
-    /// Set when the seed had no raceable road and fell back to a rally.
-    pub fallback: bool,
+    /// The towns the circuit runs through, in lap order.
+    pub towns: Vec<&'a str>,
     pub length_m: f32,
     pub stops: usize,
     pub target_noun: &'a str,
@@ -154,7 +153,7 @@ pub fn draw_preview(info: &PreviewInfo) {
 
     draw_panel(0.0, 0.0, width, 92.0);
     centred_text(
-        &format!("{}  -  SEED {}", info.mode_label, info.seed),
+        &format!("ROAD RACE  -  SEED {}", info.seed),
         52.0,
         40.0,
         ACCENT,
@@ -170,9 +169,9 @@ pub fn draw_preview(info: &PreviewInfo) {
         summary.push_str(&format!("    best {}", format_time(best)));
     }
     centred_text(&summary, 80.0, 22.0, DIM, fonts);
-    if info.fallback {
+    if !info.towns.is_empty() {
         centred_text(
-            "no raceable road on this seed - flag rally instead",
+            &format!("through {}", info.towns.join(", ")),
             124.0,
             22.0,
             ACCENT,

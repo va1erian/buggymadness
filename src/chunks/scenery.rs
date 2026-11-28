@@ -221,6 +221,10 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
         if on_road {
             continue;
         }
+        // Nor in a town's streets and yards.
+        if terrain.in_town(Vec2::new(x, z), 3.0) {
+            continue;
+        }
 
         let base = Vec3::new(x, height, z);
         let spin = Quat::from_rotation_y(own.range(0.0, std::f32::consts::TAU));

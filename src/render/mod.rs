@@ -1,4 +1,4 @@
-//! Models: the buggy and the course flags.
+//! Models: the buggy, the checkpoint gates and the start lights.
 //!
 //! Both are built from the same two primitives - a box and a cylinder -
 //! assembled into one mesh per frame. They are small enough (a few hundred
@@ -9,18 +9,15 @@
 use macroquad::math::{Quat, Vec2, Vec3};
 use macroquad::models::Mesh;
 
-use crate::config::{FLAG_PICKUP_RADIUS, WHEEL_RADIUS, WHEEL_WIDTH};
+use crate::config::{WHEEL_RADIUS, WHEEL_WIDTH};
 use crate::course::Course;
 use crate::mesh::MeshBuilder;
 use crate::terrain::Terrain;
 use crate::vehicle::Vehicle;
 
-mod flags;
 mod gates;
 
-pub use flags::{beacon_mesh, flags_mesh};
-pub use gates::start_lights_mesh;
-use gates::{gate_curtain, gates_mesh};
+pub use gates::{gate_curtain, gates_mesh, start_lights_mesh};
 
 // ---------------------------------------------------------------------------
 // The buggy
@@ -31,9 +28,6 @@ const TRIM_COLOUR: Vec3 = Vec3::new(0.16, 0.16, 0.18);
 const CAGE_COLOUR: Vec3 = Vec3::new(0.78, 0.78, 0.82);
 const TYRE_COLOUR: Vec3 = Vec3::new(0.09, 0.09, 0.10);
 const HUB_COLOUR: Vec3 = Vec3::new(0.72, 0.70, 0.66);
-
-/// Height of a flagpole, in metres.
-const POLE_HEIGHT: f32 = 5.0;
 
 /// Builds the buggy model in its current pose, wheels included, in the
 /// default body colour.

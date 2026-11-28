@@ -13,8 +13,7 @@ fn is_road(terrain: &Terrain, pos: Vec3) -> bool {
 #[test]
 fn a_road_race_is_laid_out_entirely_on_the_road() {
     let terrain = Terrain::new(SEED);
-    let course = Course::generate_for(Mode::Road, SEED, &terrain);
-    assert_eq!(course.mode, Mode::Road, "this seed should have a route");
+    let course = Course::generate(&terrain);
 
     assert_eq!(
         road_geometry::pavement(terrain.surface_class(course.start.x, course.start.z)),
@@ -42,8 +41,8 @@ fn a_road_race_is_laid_out_entirely_on_the_road() {
 #[test]
 fn checkpoints_run_in_order_along_the_route() {
     let terrain = Terrain::new(SEED);
-    let course = Course::generate_for(Mode::Road, SEED, &terrain);
-    let route = course.route.as_ref().expect("a road race has a route");
+    let course = Course::generate(&terrain);
+    let route = &course.route;
 
     let mut previous = course.start_s;
     for flag in &course.flags {
@@ -61,32 +60,13 @@ fn checkpoints_run_in_order_along_the_route() {
 #[test]
 fn the_same_seed_gives_the_same_road_course() {
     let terrain = Terrain::new(SEED);
-    let a = Course::generate_for(Mode::Road, SEED, &terrain);
-    let b = Course::generate_for(Mode::Road, SEED, &terrain);
+    let a = Course::generate(&terrain);
+    let b = Course::generate(&terrain);
     assert_eq!(a.flags.len(), b.flags.len());
     for (x, y) in a.flags.iter().zip(&b.flags) {
         assert_eq!(x.pos, y.pos);
     }
     assert_eq!(a.start, b.start);
-}
-
-#[test]
-fn a_flag_rally_has_no_route_and_keeps_its_old_grid() {
-    let terrain = Terrain::new(SEED);
-    let course = Course::generate_for(Mode::Flags, SEED, &terrain);
-    assert_eq!(course.mode, Mode::Flags);
-    assert!(course.route.is_none());
-    assert!(
-        course.route_guide(Vec2::ZERO, 0, 20.0, 0.0).is_none(),
-        "a flag rally has no road to aim along"
-    );
-
-    // Slot 0 sits four metres to the player's right, as it always has.
-    let (pos, heading) = course.grid_slot(&terrain, 0);
-    let right = Quat::from_rotation_y(course.start_heading) * Vec3::X;
-    assert!((pos.x - (course.start.x + right.x * 4.0)).abs() < 1e-3);
-    assert!((pos.z - (course.start.z + right.z * 4.0)).abs() < 1e-3);
-    assert_eq!(heading, course.start_heading);
 }
 
 #[test]
@@ -127,12 +107,11 @@ fn course_over(route: Route) -> Course {
         })
         .collect();
     Course {
-        mode: Mode::Road,
         flags,
         next: 0,
         start: Vec3::ZERO,
         start_heading: 0.0,
-        route: Some(route),
+        route,
         start_s: GRID_DEPTH,
     }
 }
@@ -178,10 +157,4 @@ fn a_driver_past_the_turnaround_aims_back_along_the_return_leg() {
         .unwrap()
         .aim;
     assert!(aim.x < 960.0, "aimed back at the turnaround: {aim}");
-}
-
-#[test]
-fn modes_cycle() {
-    assert_eq!(Mode::Flags.next(), Mode::Road);
-    assert_eq!(Mode::Road.next(), Mode::Flags);
 }

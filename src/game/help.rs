@@ -26,15 +26,13 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
     let keys = |action| bound(device, bindings, action);
     let menu_line = match device {
         Device::Keyboard => format!(
-            "{}    [M] mode    [0-9 / BACKSPACE / UP / DOWN] edit seed    {}    [O] options",
+            "{}    [0-9 / BACKSPACE / UP / DOWN] edit seed    {}    [O] options",
             menu(device, M::Confirm, "preview track"),
             menu(device, M::Alternate, "random"),
         ),
         Device::Pad => format!(
-            "{}    [{} / {}] mode    [{} / {}] seed (hold to wind)    {}    {}",
+            "{}    [{} / {}] seed (hold to wind)    {}    {}",
             menu(device, M::Confirm, "preview track"),
-            M::Left.label(device),
-            M::Right.label(device),
             M::Up.label(device),
             M::Down.label(device),
             menu(device, M::Alternate, "random"),
@@ -172,6 +170,7 @@ mod tests {
         let pad_title = title(Device::Pad, &bindings).join("\n");
         assert!(pad_title.contains("RT  throttle"));
         assert!(!pad_title.contains("F12"));
+        assert!(!pad_title.contains("mode"), "there is only one race now");
         let key_title = title(Device::Keyboard, &bindings).join("\n");
         assert!(key_title.contains("W / Z / UP  throttle"));
     }

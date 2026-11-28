@@ -127,20 +127,14 @@ impl Preview {
     }
 }
 
-/// The course's line on the ground: its route from the start line for a road
-/// race, or the start then every flag in order for a rally.
+/// The course's line on the ground: its route, from the start line.
 pub(crate) fn course_line(course: &Course) -> Vec<Vec2> {
-    match &course.route {
-        Some(route) => (0..)
-            .map(|i| i as f32 * 12.0)
-            .take_while(|&s| s <= route.length())
-            .map(|s| route.at((course.start_s + s) % route.length()).0)
-            .collect(),
-        None => std::iter::once(course.start)
-            .chain(course.flags.iter().map(|flag| flag.pos))
-            .map(|p| Vec2::new(p.x, p.z))
-            .collect(),
-    }
+    let route = &course.route;
+    (0..)
+        .map(|i| i as f32 * 12.0)
+        .take_while(|&s| s <= route.length())
+        .map(|s| route.at((course.start_s + s) % route.length()).0)
+        .collect()
 }
 
 fn damp(current: f32, target: f32, rate: f32, dt: f32) -> f32 {

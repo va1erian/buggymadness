@@ -1,9 +1,9 @@
 # Buggy Madness
 
-A 3D off-road flag rally in Rust. Spawn on a procedurally generated landscape,
-collect every flag in order, and try to beat your own time on that seed. A
-second mode, the road race, puts you on the seed's own race circuit against a
-field of CPU drivers.
+A 3D road race in Rust. Every seed grows a procedural landscape and a race
+circuit of its own that runs through the villages, towns and cities along it;
+race a field of CPU drivers round it, through every checkpoint, and try to
+beat your own time on that seed.
 
 The world comes entirely from a 64-bit seed, so a course can be shared,
 replayed, and raced against a stored personal best.
@@ -18,19 +18,18 @@ cargo run --release
 | --- | --- |
 | `--seed <n>` | Start on a specific world seed |
 | `--inspect` | Print the seed's course layout and exit, without opening a window |
-| `--road-race` | Use the road race mode: with `--inspect`, print that course; otherwise start the game in it |
 | `--demo` | Skip the menu and let the autopilot drive |
 | `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
 | `--seconds <s>` | How long each benchmark buggy drives (default 60) |
 | `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
 | `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
-| `--settlement-stats` | Print the seed's settlements (streets, blocks, parcels) and exit, without opening a window |
+| `--settlement-stats` | Print the towns along the seed's circuit (kind, buildings, height) with `--spawn-at` commands to see each, and exit |
 | `--spawn-at x,y,z,yaw,pitch` | Skip the title screen and start already in noclip at that eye position and orientation |
 | `--shot` | With `--spawn-at`: save one screenshot from there and exit |
 | `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
 | `--road-flight` | Fly along the longest road and report frame-time percentiles while chunks stream |
 | `--no-ribbon` | Draw roads with the old grid tessellation instead of the ribbon mesh, for A/B comparison |
-| `--map` | Save top-down PNGs of the seed's world and course (with `--road-race`, the circuit coloured by grade), then exit |
+| `--map` | Save top-down PNGs of the seed's world and course, the circuit coloured by grade and the towns' buildings drawn in, then exit |
 | `--race-sim [n]` | Drive the road race headless with the autopilot on `n` seeds from `--seed`; with `FIELD=5` set, a whole field with traffic |
 | `--race-tour` | Screenshot the road race from a driver's eye all round the lap, then exit |
 | `--textures` | Save the baked detail textures' channels as PNGs, then exit |
@@ -60,11 +59,11 @@ A connected gamepad works alongside the keyboard: left stick to steer, the
 analog triggers for throttle and brake, left bumper for handbrake, right
 bumper for boost, and `Start` to pause.
 
-On the title screen, type digits to set a seed, `Tab` for a random one, `M` to
-switch between the road race (the default) and the flag rally, `Enter` to drive. Fastest times
-are stored per seed and mode in `records.txt` next to the executable.
+On the title screen, type digits to set a seed, `Tab` for a random one, and
+`Enter` to preview the track and drive it. Fastest times are stored per seed in
+`records.txt` next to the executable.
 
-### Road race
+### The race
 
 Every seed has a race circuit of its own: a closed loop of 3-4 km laid out to
 pass through several biome provinces - forest, savannah, desert, alpine rock,
@@ -75,18 +74,25 @@ its lights count down and turn green. About sixteen checkpoint gates span the
 road round the lap - the one to make for glows yellow - and the last is the
 finish line back under the gantry.
 
+The lap runs straight through the seed's settlements - usually a city, a town
+and a village - with no break in the race: the circuit is each one's main
+street, lined with pavements and street lamps, houses and shops either side,
+and in a city cross streets and further rows of taller blocks behind. A
+village has a church. The buildings are solid: hit one and you stop. The
+towns' names come up as you drive in, and the track preview lists them.
+
 The CPU drivers each have their own pace and preferred line, see each other
 and pass where there is room, and the cars knock into each other rather than
 through. The HUD shows your place and a minimap of the circuit with every car
 on it; a crash (or `R`) puts you back on the track facing the right way. See
 [World generation](docs/world-generation.md)'s "Race circuit" for how the
-circuit is laid out.
+circuit is laid out, and its "Settlements" for the towns.
 
 ## Android
 
 The same game builds as an Android app (arm64 phones, and the x86_64
 emulator) - see [`android/README.md`](android/README.md). On a touchscreen
-the title screen has a keypad for the seed and buttons for mode, random seed,
+the title screen has a keypad for the seed and buttons for a random seed,
 options and the track preview; in the race a stick under the left thumb
 steers, gas, brake, boost and drift sit under the right, and camera, pause
 and reset run along the top. Every menu has buttons standing in for its keys.
@@ -119,8 +125,10 @@ why.
 
 ## Known limits
 
-- Scenery (rocks and shrubs) has no collision. It is kept small enough that
-  driving through it is not noticeable.
+- Scenery (rocks and shrubs) and the trackside and street furniture have no
+  collision; buildings do, as two circles per car against each footprint.
+- Pavements are drawn, not modelled: the physics reads the ground under
+  them, so a wheel on one sits a kerb's height into it.
 - River channels carved by erosion are dry. The water system is a single
   global plane, with nowhere for water at varying altitude to live, so they
   read as gravel washes rather than flowing streams.

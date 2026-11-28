@@ -1,273 +1,358 @@
-//! Laying out one settlement's streets, blocks and parcels.
+//! Laying out each settlement's buildings along the circuit.
 
+use super::siting::index_at;
 use super::*;
 
-/// A local coordinate frame for one settlement: `u` runs along the road's
-/// own tangent at the anchor, `v` perpendicular to it, into the
-/// settlement. Every block and parcel is built in this frame's `(u, v)`
-/// coordinates and only converted to world positions - [`Frame::point`] -
-/// once its final shape is settled, so the whole settlement's geometry is
-/// exactly axis-aligned relative to the road it grew from regardless of
-/// which way that road happens to be facing in the world.
-#[derive(Clone, Copy)]
-struct Frame {
-    origin: Vec2,
-    u: Vec2,
-    v: Vec2,
+/// Gap between the pavement's edge (or the embankment's, if that reaches
+/// further) and a building's front wall, in metres.
+const FRONT_GAP: f32 = 0.5;
+/// Width of the lane behind one row of buildings, before the next row.
+const BACK_LANE: f32 = 7.0;
+/// Clearance every footprint keeps from any road's centreline, in metres:
+/// past the carriageway and a little of the verge.
+const ROAD_CLEARANCE: f32 = KERB + 2.5;
+/// Most the finished ground may rise or fall across one footprint before it
+/// is left empty, in metres. Hilly country is the norm along the circuit, so
+/// this is generous: the pad under a building terraces, and its plinth
+/// reaches down to the lowest ground round it.
+const MAX_RELIEF: f32 = 7.0;
+/// Gap kept between two buildings' walls, at least, in metres.
+const WALL_GAP: f32 = 0.25;
+/// How far inside the arena's edge every building stays, in metres.
+const ARENA_LIMIT: f32 = 1990.0;
+
+/// A road centreline and its bounding box, for quick rejection.
+struct Road<'a> {
+    lo: Vec2,
+    hi: Vec2,
+    points: &'a [Vec2],
 }
 
-impl Frame {
-    fn point(&self, u: f32, v: f32) -> Vec2 {
-        self.origin + self.u * u + self.v * v
+/// True if every one of `points` stays [`ROAD_CLEARANCE`] from every road.
+fn clear_of_roads(points: &[Vec2], roads: &[Road]) -> bool {
+    let margin = Vec2::splat(ROAD_CLEARANCE);
+    roads.iter().all(|road| {
+        points.iter().all(|&p| {
+            if p.cmplt(road.lo - margin).any() || p.cmpgt(road.hi + margin).any() {
+                return true;
+            }
+            road.points
+                .windows(2)
+                .all(|pair| segment_distance(p, pair[0], pair[1]) >= ROAD_CLEARANCE)
+        })
+    })
+}
+
+/// Whether two footprints come within [`WALL_GAP`] of each other: a
+/// separating-axis test over both rectangles' own axes.
+pub(super) fn overlaps(a: &Building, b: &Building) -> bool {
+    overlaps_by(a, b, WALL_GAP)
+}
+
+/// Whether two footprints come within `gap` of each other.
+pub(super) fn overlaps_by(a: &Building, b: &Building, gap: f32) -> bool {
+    let delta = b.centre - a.centre;
+    let reach = a.half.length() + b.half.length() + gap;
+    if delta.length_squared() > reach * reach {
+        return false;
     }
+    let radius = |building: &Building, axis: Vec2| {
+        building.half.x * axis.dot(building.along).abs()
+            + building.half.y * axis.dot(perp(building.along)).abs()
+    };
+    [a.along, perp(a.along), b.along, perp(b.along)]
+        .iter()
+        .all(|&axis| delta.dot(axis).abs() < radius(a, axis) + radius(b, axis) + gap)
 }
 
-/// An axis-aligned (in a [`Frame`]'s local coordinates) rectangle - every
-/// block and parcel this module produces, before conversion to world-space
-/// corners.
-#[derive(Clone, Copy)]
-pub(super) struct Rect {
-    pub(super) centre_u: f32,
-    pub(super) centre_v: f32,
-    pub(super) half_u: f32,
-    pub(super) half_v: f32,
-}
-
-impl Rect {
-    fn corners(&self, frame: &Frame) -> [Vec2; 4] {
-        [
-            frame.point(self.centre_u - self.half_u, self.centre_v - self.half_v),
-            frame.point(self.centre_u + self.half_u, self.centre_v - self.half_v),
-            frame.point(self.centre_u + self.half_u, self.centre_v + self.half_v),
-            frame.point(self.centre_u - self.half_u, self.centre_v + self.half_v),
-        ]
+/// Whether `building` can stand where it is: dry, on ground it can be
+/// levelled on, clear of every road and of every building already placed.
+fn fits(terrain: &Terrain, building: &Building, roads: &[Road], placed: &[Building]) -> bool {
+    let corners = building.corners();
+    let mut points = corners.to_vec();
+    for k in 0..4 {
+        points.push((corners[k] + corners[(k + 1) % 4]) * 0.5);
     }
+    points.push(building.centre);
+    if points
+        .iter()
+        .any(|p| p.x.abs() > ARENA_LIMIT || p.y.abs() > ARENA_LIMIT)
+    {
+        return false;
+    }
+    let mut lowest = f32::MAX;
+    let mut highest = f32::MIN;
+    for p in &points {
+        if terrain.is_underwater(p.x, p.y) {
+            return false;
+        }
+        let h = terrain.height(p.x, p.y);
+        lowest = lowest.min(h);
+        highest = highest.max(h);
+    }
+    highest - lowest <= MAX_RELIEF
+        && clear_of_roads(&points, roads)
+        && !placed.iter().rev().any(|other| overlaps(building, other))
+}
 
-    /// This rectangle inset by `amount` on every side, or `None` if that
-    /// would turn it inside out.
-    pub(super) fn inset(&self, amount: f32) -> Option<Rect> {
-        let half_u = self.half_u - amount;
-        let half_v = self.half_v - amount;
-        if half_u <= 0.0 || half_v <= 0.0 {
-            None
-        } else {
-            Some(Rect {
-                half_u,
-                half_v,
-                ..*self
-            })
+/// What one settlement's buildings look like at a point `core` of the way
+/// from its edge (0) to its centre (1).
+#[derive(Clone, Copy)]
+struct Plot {
+    width: f32,
+    depth: f32,
+    floors: u8,
+    roof: Roof,
+    kind: Use,
+}
+
+fn plot(kind: Kind, rng: &mut Rng, core: f32, row: usize) -> Plot {
+    match kind {
+        Kind::Village => Plot {
+            width: rng.range(8.0, 12.0),
+            depth: rng.range(7.0, 10.0),
+            floors: if core > 0.4 && rng.next_f32() < 0.5 {
+                2
+            } else {
+                1
+            },
+            roof: Roof::Gable,
+            kind: Use::House,
+        },
+        Kind::Town => Plot {
+            width: rng.range(9.0, 15.0),
+            depth: rng.range(10.0, 13.0),
+            floors: 2 + (core * 2.4 * rng.next_f32()).round() as u8,
+            roof: if rng.next_f32() < 0.6 {
+                Roof::Gable
+            } else {
+                Roof::Flat
+            },
+            kind: if row == 0 && core > 0.3 {
+                Use::Shop
+            } else {
+                Use::House
+            },
+        },
+        Kind::City => {
+            let tower = row > 0 && core > 0.6 && rng.next_f32() < 0.3;
+            let floors = if tower {
+                rng.range(10.0, 17.0) as u8
+            } else {
+                3 + (core.powf(1.4) * 7.0 * rng.range(0.5, 1.0)).round() as u8
+            };
+            Plot {
+                width: rng.range(13.0, 22.0),
+                depth: if row == 0 {
+                    rng.range(13.0, 17.0)
+                } else {
+                    rng.range(15.0, 21.0)
+                },
+                floors,
+                roof: if floors <= 4 && rng.next_f32() < 0.35 {
+                    Roof::Gable
+                } else {
+                    Roof::Flat
+                },
+                kind: if row == 0 { Use::Shop } else { Use::Block },
+            }
         }
     }
 }
 
-pub(super) fn point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
-    let ab = b - a;
-    let len_sq = ab.length_squared();
-    if len_sq < 1e-9 {
-        return p.distance(a);
+/// How many rows deep a settlement is at `core` of the way to its centre.
+fn rows(kind: Kind, rng: &mut Rng, core: f32) -> usize {
+    match kind {
+        Kind::Village => 1 + usize::from(core > 0.55 && rng.next_f32() < 0.5),
+        Kind::Town => 1 + usize::from(core > 0.3),
+        Kind::City => 1 + usize::from(core > 0.15) + usize::from(core > 0.5),
     }
-    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
 }
 
-/// True if any of `corners` is underwater, or within `clearance` of any
-/// segment of any edge in `network` - the acceptance test's "no parcel
-/// overlaps a road corridor or a river bed," checked directly against
-/// real geometry rather than inferred from how the grid was laid out.
-pub(super) fn overlaps_road_or_water(
+/// Gap left after one building along the street, in metres.
+fn frontage_gap(kind: Kind, rng: &mut Rng, core: f32) -> f32 {
+    match kind {
+        Kind::Village if rng.next_f32() < 0.15 => rng.range(14.0, 24.0),
+        Kind::Village => rng.range(3.0, 11.0),
+        Kind::Town if core > 0.5 => WALL_GAP + 0.05,
+        Kind::Town => rng.range(1.0, 4.0),
+        Kind::City => WALL_GAP + 0.05,
+    }
+}
+
+/// Distance between cross streets and their width, for the kinds that have
+/// them.
+fn cross_streets(kind: Kind) -> Option<((f32, f32), f32)> {
+    match kind {
+        Kind::Village => None,
+        Kind::Town => Some(((55.0, 80.0), 9.0)),
+        Kind::City => Some(((50.0, 70.0), 11.0)),
+    }
+}
+
+/// Grows every settlement in `sites` along the stamped circuit `sections`.
+/// A site where too few buildings fit is dropped.
+pub(crate) fn build(terrain: &Terrain, sections: &[CrossSection], sites: &[Site]) -> Vec<Town> {
+    let s = arc_lengths(sections);
+    let roads: Vec<Road> = terrain
+        .road_centrelines()
+        .iter()
+        .filter(|line| line.len() >= 2)
+        .map(|line| Road {
+            lo: line.iter().fold(Vec2::splat(f32::MAX), |a, &b| a.min(b)),
+            hi: line.iter().fold(Vec2::splat(f32::MIN), |a, &b| a.max(b)),
+            points: line,
+        })
+        .collect();
+    sites
+        .iter()
+        .enumerate()
+        .filter_map(|(k, site)| grow(terrain, sections, &s, &roads, site, k as u64))
+        .collect()
+}
+
+fn grow(
     terrain: &Terrain,
-    network: &RoadNetwork,
-    clearance: f32,
-    corners: &[Vec2; 4],
-) -> bool {
-    for corner in corners {
-        if terrain.is_underwater(corner.x, corner.y) {
-            return true;
+    sections: &[CrossSection],
+    s: &[f32],
+    roads: &[Road],
+    site: &Site,
+    salt: u64,
+) -> Option<Town> {
+    let mut rng = Rng::new(terrain.seed ^ 0xB01D_1265_0000_0000 ^ salt.wrapping_mul(0x9E37_79B9));
+    let (lo, hi) = site.span;
+    let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+    let mut buildings: Vec<Building> = Vec::new();
+    let mut reach: f32 = PAVEMENT;
+    let mut church = site.kind != Kind::Village;
+
+    // Where the cross streets meet the main street, chosen once so each one
+    // carries straight on across it rather than ending at the road.
+    let streets = cross_streets(site.kind);
+    let mut crossings = Vec::new();
+    if let Some(((shortest, longest), width)) = streets {
+        let mut at = lo + rng.range(shortest, longest) * 0.6;
+        while at < hi {
+            crossings.push(at);
+            at += width + rng.range(shortest, longest);
         }
     }
-    for edge in &network.edges {
-        for pair in edge.polyline.windows(2) {
-            for corner in corners {
-                if point_segment_distance(*corner, pair[0], pair[1]) < clearance {
-                    return true;
+    let width_of_crossing = streets.map_or(0.0, |(_, width)| width);
+
+    for side in [1.0f32, -1.0] {
+        let mut ahead = crossings.iter().copied();
+        let mut next_cross = ahead.next();
+        let mut cursor = lo + rng.range(0.0, 4.0);
+        while cursor < hi - 6.0 {
+            if let Some(cross) = next_cross {
+                if cursor + 6.0 > cross {
+                    cursor = cursor.max(cross + width_of_crossing);
+                    next_cross = ahead.next();
+                    continue;
                 }
             }
-        }
-    }
-    false
-}
-
-/// Recursively halves `rect` along its own longer axis until neither side
-/// exceeds `target * 1.5` (close enough to the target frontage that one
-/// more split would only produce two pieces further from it than the
-/// current one already is) or [`MIN_PARCEL_HALF`]/[`MAX_SUBDIVIDE_DEPTH`]
-/// says to stop regardless. Closed-form and always terminating in
-/// `O(log(size / target))` splits - no iterative relaxation, unlike
-/// `crate::world::road_geometry`'s curvature/grade passes, because a
-/// rectangle has no analogous "does this satisfy its neighbours too"
-/// coupling to chase.
-pub(super) fn subdivide(rect: Rect, target: f32, depth: u32) -> Vec<Rect> {
-    let longer = (rect.half_u * 2.0).max(rect.half_v * 2.0);
-    if depth == 0 || longer <= target * 1.5 {
-        return vec![rect];
-    }
-    if rect.half_u >= rect.half_v {
-        let new_half = rect.half_u / 2.0;
-        if new_half < MIN_PARCEL_HALF {
-            return vec![rect];
-        }
-        let left = Rect {
-            centre_u: rect.centre_u - new_half,
-            half_u: new_half,
-            ..rect
-        };
-        let right = Rect {
-            centre_u: rect.centre_u + new_half,
-            half_u: new_half,
-            ..rect
-        };
-        let mut out = subdivide(left, target, depth - 1);
-        out.extend(subdivide(right, target, depth - 1));
-        out
-    } else {
-        let new_half = rect.half_v / 2.0;
-        if new_half < MIN_PARCEL_HALF {
-            return vec![rect];
-        }
-        let near = Rect {
-            centre_v: rect.centre_v - new_half,
-            half_v: new_half,
-            ..rect
-        };
-        let far = Rect {
-            centre_v: rect.centre_v + new_half,
-            half_v: new_half,
-            ..rect
-        };
-        let mut out = subdivide(near, target, depth - 1);
-        out.extend(subdivide(far, target, depth - 1));
-        out
-    }
-}
-
-/// Builds the regular street grid a settlement's blocks sit inside, in a
-/// fixed row-major node order.
-fn build_streets(frame: &Frame, clearance: f32) -> (Vec<StreetNode>, Vec<StreetEdge>) {
-    let corners_u = (BLOCKS_U + 1) as usize;
-    let corners_v = (BLOCKS_V + 1) as usize;
-
-    let mut nodes = Vec::with_capacity(corners_u * corners_v);
-    for cv in 0..corners_v {
-        let v = clearance + cv as f32 * BLOCK_PITCH;
-        for cu in 0..corners_u {
-            let u = (cu as f32 - BLOCKS_U as f32 / 2.0) * BLOCK_PITCH;
-            nodes.push(StreetNode {
-                pos: frame.point(u, v),
-            });
-        }
-    }
-
-    let index = |cu: usize, cv: usize| cv * corners_u + cu;
-    let mut edges = Vec::new();
-    for cv in 0..corners_v {
-        for cu in 0..corners_u - 1 {
-            edges.push(StreetEdge {
-                a: index(cu, cv),
-                b: index(cu + 1, cv),
-            });
-        }
-    }
-    for cu in 0..corners_u {
-        for cv in 0..corners_v - 1 {
-            edges.push(StreetEdge {
-                a: index(cu, cv),
-                b: index(cu, cv + 1),
-            });
-        }
-    }
-
-    (nodes, edges)
-}
-
-/// Grows one settlement from `anchor`, or `None` if every block on its grid
-/// failed the slope/overlap test (a real possibility right at the edge of
-/// the arena, or on a road that clung to a narrow shelf to get where it's
-/// going).
-pub(super) fn grow_settlement(
-    terrain: &Terrain,
-    network: &RoadNetwork,
-    profile: &RoadProfile,
-    anchor: &Candidate,
-) -> Option<Settlement> {
-    let perp = Vec2::new(-anchor.tangent.y, anchor.tangent.x);
-    let frame = Frame {
-        origin: anchor.pos,
-        u: anchor.tangent,
-        v: perp,
-    };
-    let clearance = profile.half_width + ROAD_CLEARANCE_MARGIN;
-    let (streets, street_edges) = build_streets(&frame, clearance);
-
-    let half_block = (BLOCK_PITCH - STREET_WIDTH) / 2.0;
-    let mut blocks = Vec::new();
-    for bv in 0..BLOCKS_V {
-        for bu in 0..BLOCKS_U {
-            let centre_u = (bu as f32 - (BLOCKS_U as f32 - 1.0) / 2.0) * BLOCK_PITCH;
-            let centre_v = clearance + bv as f32 * BLOCK_PITCH + BLOCK_PITCH / 2.0;
-            let block_rect = Rect {
-                centre_u,
-                centre_v,
-                half_u: half_block,
-                half_v: half_block,
-            };
-
-            let centre = frame.point(centre_u, centre_v);
-            if terrain.steepness(centre.x, centre.y) > BLOCK_SLOPE_CAP {
+            let core = (1.0 - (cursor - mid).abs() / half).clamp(0.0, 1.0);
+            let mut first = plot(site.kind, &mut rng, core, 0);
+            let wants_church = !church && core > 0.7 && side > 0.0;
+            if wants_church {
+                first = Plot {
+                    width: 20.0,
+                    depth: 10.0,
+                    floors: 2,
+                    roof: Roof::Gable,
+                    kind: Use::Church,
+                };
+            }
+            let end = (cursor + first.width)
+                .min(next_cross.unwrap_or(f32::MAX))
+                .min(hi);
+            let width = end - cursor;
+            let gap = frontage_gap(site.kind, &mut rng, core);
+            if width < 6.0 {
+                cursor = end + gap;
                 continue;
             }
-            let raw_corners = block_rect.corners(&frame);
-            if raw_corners
+            let centre_s = cursor + width * 0.5;
+            let i = index_at(s, centre_s);
+            let section = &sections[i];
+            let along = (sections[(i + 1).min(sections.len() - 1)].pos
+                - sections[i.saturating_sub(1)].pos)
+                .normalize_or(perp(section.normal));
+            let embankment = [cursor, centre_s, end]
                 .iter()
-                .any(|c| terrain.steepness(c.x, c.y) > BLOCK_SLOPE_CAP * 1.5)
-            {
-                continue;
-            }
-            if overlaps_road_or_water(terrain, network, clearance, &raw_corners) {
-                continue;
-            }
-
-            let Some(verge_rect) = block_rect.inset(VERGE_WIDTH) else {
-                continue;
-            };
-            let verge_corners = verge_rect.corners(&frame);
-
-            let parcels: Vec<Parcel> = subdivide(verge_rect, TARGET_FRONTAGE, MAX_SUBDIVIDE_DEPTH)
-                .into_iter()
-                .filter_map(|parcel_rect| {
-                    let polygon = parcel_rect.corners(&frame);
-                    let footprint = parcel_rect.inset(SETBACK)?.corners(&frame);
-                    if overlaps_road_or_water(terrain, network, clearance, &footprint) {
-                        return None;
+                .map(|&at| sections[index_at(s, at)].extent)
+                .fold(0.0f32, f32::max);
+            let mut front = embankment.max(PAVEMENT) + FRONT_GAP;
+            let deep = rows(site.kind, &mut rng, core);
+            for row in 0..deep {
+                let p = if row == 0 {
+                    first
+                } else {
+                    plot(site.kind, &mut rng, core, row)
+                };
+                let mut building = Building {
+                    centre: section.pos + section.normal * side * (front + p.depth * 0.5),
+                    along,
+                    front: -section.normal * side,
+                    half: Vec2::new(width * 0.5, p.depth * 0.5),
+                    floors: p.floors,
+                    roof: p.roof,
+                    kind: p.kind,
+                    tone: rng.next_u64() as u32,
+                    base: section.height,
+                    foot: section.height,
+                };
+                // On the inside of a bend neighbours fan in towards each
+                // other; a narrower building often still fits.
+                let mut fitted = fits(terrain, &building, roads, &buildings);
+                if !fitted && width > 9.0 {
+                    building.half.x = width * 0.32;
+                    fitted = fits(terrain, &building, roads, &buildings);
+                }
+                if fitted {
+                    if building.kind == Use::Church {
+                        church = true;
                     }
-                    Some(Parcel { polygon, footprint })
-                })
-                .collect();
-
-            blocks.push(Block {
-                polygon: verge_corners,
-                parcels,
-            });
+                    reach = reach.max(front + p.depth);
+                    buildings.push(building);
+                }
+                front += p.depth + BACK_LANE;
+            }
+            cursor = end + gap;
         }
     }
 
-    if blocks.is_empty() {
+    if buildings.len() < 4 {
         return None;
     }
-
-    Some(Settlement {
-        anchor: anchor.pos,
-        streets,
-        street_edges,
-        blocks,
+    let (first, last) = (index_at(s, lo), index_at(s, hi));
+    let spine: Vec<SpinePoint> = (first..=last)
+        .step_by(2)
+        .map(|i| {
+            let section = &sections[i];
+            SpinePoint {
+                pos: section.pos,
+                normal: section.normal,
+                height: terrain.height(section.pos.x, section.pos.y),
+            }
+        })
+        .collect();
+    let centre = sections[index_at(s, mid)].pos;
+    let radius = buildings
+        .iter()
+        .flat_map(|b| b.corners())
+        .chain(spine.iter().map(|p| p.pos))
+        .map(|p| p.distance(centre))
+        .fold(0.0f32, f32::max)
+        + PAVEMENT;
+    Some(Town {
+        name: site.name.clone(),
+        kind: site.kind,
+        span: site.span,
+        spine,
+        reach,
+        centre,
+        radius,
+        buildings,
     })
 }

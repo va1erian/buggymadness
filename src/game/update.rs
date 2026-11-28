@@ -241,7 +241,7 @@ impl Game {
             match self.course.update(self.vehicle.pos, self.clock) {
                 Progress::FlagTaken => {
                     let taken = self.course.next;
-                    let noun = self.course.mode.target().to_uppercase();
+                    let noun = crate::course::TARGET_NOUN.to_uppercase();
                     self.banner(format!("{noun} {taken}"), 1.2);
                 }
                 Progress::Finished => self.finish(),
@@ -249,6 +249,7 @@ impl Game {
             }
         }
 
+        self.announce_town();
         self.dust.spawn(&self.vehicle, dt);
         // Stream terrain around wherever the view actually is: the chase
         // camera while driving, or the free camera while it is off
@@ -276,9 +277,6 @@ impl Game {
                 .step(&self.terrain, &self.tuning, controls, PHYSICS_DT);
             impact = impact.max(self.vehicle.last_impact);
 
-            // On a road race every CPU runs the route on its own; on a flag
-            // rally they all chase whichever flag the player is after.
-            let own_progress = self.course.route.is_some();
             // Everyone's position and velocity at the start of the step, for
             // the drivers to see each other by.
             let field: Vec<(Vec3, Vec3)> = std::iter::once(&self.vehicle)
@@ -292,15 +290,10 @@ impl Game {
                     .filter(|&(i, _)| i != index + 1)
                     .map(|(_, &f)| f)
                     .collect();
-                // Held at the line during the countdown, same as the player.
-                let hunting = if own_progress {
-                    driver.next
-                } else {
-                    self.course.next
-                };
                 // Past the finish of a lap, carry on round at a cruise
-                // rather than coasting off the road.
-                let (hunting, pace) = cool_down(&self.course, hunting, driver.pace);
+                // rather than coasting off the road. Held at the line during
+                // the countdown, same as the player.
+                let (hunting, pace) = cool_down(&self.course, driver.next, driver.pace);
                 let cpu_controls = if racing {
                     autopilot_towards(
                         &driver.vehicle,
@@ -316,7 +309,7 @@ impl Game {
                 driver
                     .vehicle
                     .step(&self.terrain, &self.tuning, cpu_controls, PHYSICS_DT);
-                if own_progress && self.course.reached(hunting, driver.vehicle.pos) {
+                if self.course.reached(hunting, driver.vehicle.pos) {
                     driver.next += 1;
                     if driver.next == self.course.flags.len() && driver.finished.is_none() {
                         driver.finished = Some(self.clock);
@@ -343,6 +336,25 @@ impl Game {
         }
     }
 
+    /// Puts the name of a town up as the player drives into it.
+    fn announce_town(&mut self) {
+        let here = self
+            .terrain
+            .town_at(Vec2::new(self.vehicle.pos.x, self.vehicle.pos.z));
+        if here != self.in_town {
+            // A checkpoint's banner, if one is up, keeps the slot.
+            let free = self.message.is_none();
+            if let Some(town) = here
+                .filter(|_| free)
+                .and_then(|i| self.terrain.towns().get(i))
+            {
+                let label = format!("{} - {}", town.name.to_uppercase(), town.kind.label());
+                self.banner(label, 2.2);
+            }
+            self.in_town = here;
+        }
+    }
+
     /// See [`collide_cars`].
     fn collide_cars(&mut self) -> f32 {
         let mut cars: Vec<&mut Vehicle> = std::iter::once(&mut self.vehicle)
@@ -355,7 +367,7 @@ impl Game {
         self.finish_time = self.clock;
         self.final_position = None;
         self.final_position = self.race_position().filter(|&(_, field)| field > 1);
-        self.new_record = self.records.submit(self.course.mode, self.seed, self.clock);
+        self.new_record = self.records.submit(self.seed, self.clock);
         self.screen = Screen::Results;
     }
 

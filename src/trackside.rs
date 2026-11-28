@@ -5,7 +5,8 @@
 //! Built once per race from the course's route, in sections a couple of
 //! hundred metres long so the ones far from the camera can be skipped. None
 //! of it has collision, like the rest of the scenery; it is there to frame the
-//! track and give the eye something to judge speed and corners by.
+//! track and give the eye something to judge speed and corners by. None of it
+//! stands in a town, whose streets are furnished by [`crate::townscape`].
 
 use macroquad::models::Mesh;
 use macroquad::prelude::*;
@@ -60,27 +61,27 @@ fn yaw_of(dir: Vec2) -> f32 {
 }
 
 impl Trackside {
-    pub fn empty() -> Self {
-        Self {
-            sections: Vec::new(),
-        }
-    }
-
     pub fn build(course: &Course, terrain: &Terrain) -> Self {
-        let Some(route) = &course.route else {
-            return Self::empty();
-        };
+        let route = &course.route;
         let length = route.length();
         let mut rng = Rng::new(terrain.seed ^ 0x7A3C_51DE);
         let count = (length / SECTION).ceil().max(1.0) as usize;
         let mut builders: Vec<MeshBuilder> = (0..count).map(|_| MeshBuilder::new()).collect();
         let section_of = |s: f32| ((s.rem_euclid(length) / SECTION) as usize).min(count - 1);
 
+        // Through a town the street has kerbs, lamps and buildings of its
+        // own (see `townscape`), and none of this.
+        let in_town = |p: Vec2| terrain.in_town(p, 8.0);
+
         // Marker posts, both sides, white with a red (right) or white (left)
         // reflector band, like a road's delineators.
         let mut s = 0.0;
         while s < length {
             let (centre, dir) = route.at(s);
+            if in_town(centre) {
+                s += POST_SPACING;
+                continue;
+            }
             let right = Vec2::new(-dir.y, dir.x);
             for side in [-1.0f32, 1.0] {
                 let foot = ground(terrain, centre + right * POST_OFFSET * side);
@@ -115,7 +116,7 @@ impl Trackside {
         let mut s = 0.0;
         while s < length {
             let k = curvature(route, s);
-            if k.abs() > 1.0 / TYRE_WALL_RADIUS {
+            if k.abs() > 1.0 / TYRE_WALL_RADIUS && !in_town(route.at(s).0) {
                 let (centre, dir) = route.at(s);
                 let right = Vec2::new(-dir.y, dir.x);
                 // Bending towards `right` puts the outside on the left.
@@ -156,7 +157,7 @@ impl Trackside {
         while s < course.start_s + length - 80.0 {
             let straight = (-3..=3)
                 .all(|k| curvature(route, s + k as f32 * 15.0).abs() < 1.0 / STRAIGHT_RADIUS);
-            if straight {
+            if straight && !in_town(route.at(s).0) {
                 let (centre, dir) = route.at(s);
                 let right = Vec2::new(-dir.y, dir.x);
                 let p = centre + right * side * (POST_OFFSET + 3.0);

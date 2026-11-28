@@ -1,23 +1,24 @@
-//! Fastest time per seed and mode, persisted between sessions.
+//! Fastest time per seed, persisted between sessions.
 //!
-//! The file is a plain `seed<tab>seconds` table next to the executable's working
-//! directory. Human-readable and trivially editable on purpose - it is a lap
-//! time table, not a save game worth protecting. Road race times are the same
-//! line with the seed written `road:<seed>`, so a file from before that mode
-//! existed still reads as flag rally times.
+//! The file is a plain `road:<seed><tab>seconds` table next to the
+//! executable's working directory. Human-readable and trivially editable on
+//! purpose - it is a lap time table, not a save game worth protecting. Lines
+//! without the `road:` prefix are times from the flag rally the game used to
+//! have; they are no longer read, but are written back untouched so an old
+//! file loses nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::course::Mode;
-
 const FILE_NAME: &str = "records.txt";
-/// Written before the seed of a road race time.
+/// Written before the seed of a race time.
 const ROAD_PREFIX: &str = "road:";
 
 pub struct Records {
-    best: BTreeMap<(Mode, u64), f32>,
+    best: BTreeMap<u64, f32>,
+    /// Flag rally lines from an older file, kept verbatim.
+    legacy: Vec<String>,
     path: PathBuf,
 }
 
@@ -26,6 +27,7 @@ impl Records {
     pub fn load() -> Self {
         let path = crate::storage::data_path(FILE_NAME);
         let mut best = BTreeMap::new();
+        let mut legacy = Vec::new();
 
         if let Ok(text) = fs::read_to_string(&path) {
             for line in text.lines() {
@@ -33,41 +35,44 @@ impl Records {
                 let (Some(seed), Some(time)) = (fields.next(), fields.next()) else {
                     continue;
                 };
-                let (mode, seed) = match seed.strip_prefix(ROAD_PREFIX) {
-                    Some(seed) => (Mode::Road, seed),
-                    None => (Mode::Flags, seed),
+                let Some(seed) = seed.strip_prefix(ROAD_PREFIX) else {
+                    if !line.starts_with('#') {
+                        legacy.push(line.to_owned());
+                    }
+                    continue;
                 };
                 if let (Ok(seed), Ok(time)) = (seed.parse::<u64>(), time.parse::<f32>()) {
-                    best.insert((mode, seed), time);
+                    best.insert(seed, time);
                 }
             }
         }
 
-        Self { best, path }
+        Self { best, legacy, path }
     }
 
-    pub fn best(&self, mode: Mode, seed: u64) -> Option<f32> {
-        self.best.get(&(mode, seed)).copied()
+    pub fn best(&self, seed: u64) -> Option<f32> {
+        self.best.get(&seed).copied()
     }
 
-    /// Records `time` for `seed` in `mode` if it beats the stored one. Returns
-    /// true when a new record was set.
-    pub fn submit(&mut self, mode: Mode, seed: u64, time: f32) -> bool {
-        let improved = self.best.get(&(mode, seed)).is_none_or(|&best| time < best);
+    /// Records `time` for `seed` if it beats the stored one. Returns true when
+    /// a new record was set.
+    pub fn submit(&mut self, seed: u64, time: f32) -> bool {
+        let improved = self.best.get(&seed).is_none_or(|&best| time < best);
         if improved {
-            self.best.insert((mode, seed), time);
+            self.best.insert(seed, time);
             self.save();
         }
         improved
     }
 
     fn save(&self) {
-        let mut text = String::from(
-            "# buggymadness fastest times: seed<tab>seconds (road:seed for road races)\n",
-        );
-        for (&(mode, seed), time) in &self.best {
-            let prefix = if mode == Mode::Road { ROAD_PREFIX } else { "" };
-            text.push_str(&format!("{prefix}{seed}\t{time:.3}\n"));
+        let mut text = String::from("# buggymadness fastest times: road:seed<tab>seconds\n");
+        for (seed, time) in &self.best {
+            text.push_str(&format!("{ROAD_PREFIX}{seed}\t{time:.3}\n"));
+        }
+        for line in &self.legacy {
+            text.push_str(line);
+            text.push('\n');
         }
         // A failed write costs a record, not the run in progress - so it is
         // reported and otherwise ignored.

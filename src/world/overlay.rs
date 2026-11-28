@@ -138,16 +138,26 @@ impl Overlay {
         self.cells.is_empty()
     }
 
-    /// Folds every cell of `other` into `self`, `other`'s own cell winning
-    /// wherever both stamped the same one - the same "last writer wins"
-    /// rule a single stamping pass already applies to its own overlapping
-    /// cross-sections. Lets a later pass (settlement pad levelling, #36)
-    /// build its own overlay against a `Terrain` that already has an
-    /// earlier pass's stamps (road corridors) baked in, then combine the
-    /// two rather than one silently replacing the other via
-    /// `WorldField::overlay_mut`.
+    /// Folds every cell of `other` into `self`. Where both stamped the same
+    /// cell, the one that overrides the ground harder (the higher weight)
+    /// wins, and `self`'s on a tie - so a later pass (building pads, #36)
+    /// built against a `Terrain` that already has an earlier pass's stamps
+    /// (road corridors) baked in can never shave a road's shoulder with the
+    /// soft edge of a pad, while a pad's level interior still replaces the
+    /// last faded metre of an embankment it reaches into.
     pub(crate) fn merge(&mut self, other: Overlay) {
-        self.cells.extend(other.cells);
+        for (key, cell) in other.cells {
+            match self.cells.entry(key) {
+                std::collections::btree_map::Entry::Occupied(mut old) => {
+                    if old.get().weight < cell.weight {
+                        old.insert(cell);
+                    }
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(cell);
+                }
+            }
+        }
     }
 
     pub fn len(&self) -> usize {

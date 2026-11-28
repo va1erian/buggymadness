@@ -16,7 +16,7 @@ const GATE_BANNER_DEPTH: f32 = 1.3;
 /// A gate's two pillar feet (left, right) and the height its banner's
 /// underside sits at.
 fn gate_frame(course: &Course, terrain: &Terrain, index: usize) -> Option<(Vec3, Vec3, f32)> {
-    let route = course.route.as_ref()?;
+    let route = &course.route;
     let flag = course.flags.get(index)?;
     let (centre, dir) = route.at(flag.route_s);
     let right = Vec2::new(-dir.y, dir.x);
@@ -61,10 +61,10 @@ fn beam(
 /// Checkpoint gates for a road race: a pillar either side of the road and a
 /// banner across it - yellow for the one being hunted, blue for those still
 /// ahead, grey once taken, and chequered for the finish.
-pub(super) fn gates_mesh(course: &Course, terrain: &Terrain, time: f32) -> Mesh {
+pub fn gates_mesh(course: &Course, terrain: &Terrain, time: f32) -> Mesh {
     let mut builder = MeshBuilder::new();
     let last = course.flags.len().saturating_sub(1);
-    let lap = course.route.as_ref().is_some_and(|r| r.is_closed());
+    let lap = course.route.is_closed();
     for (index, flag) in course.flags.iter().enumerate() {
         // A lap finishes under the start gantry, which is its own gate.
         if lap && index == last {
@@ -137,7 +137,7 @@ pub(super) fn gates_mesh(course: &Course, terrain: &Terrain, time: f32) -> Mesh 
 
 /// A faint, pulsing curtain of light filling the gate being hunted, so it can
 /// be picked out from a distance and down a straight.
-pub(super) fn gate_curtain(course: &Course, terrain: &Terrain, time: f32) -> Option<Mesh> {
+pub fn gate_curtain(course: &Course, terrain: &Terrain, time: f32) -> Option<Mesh> {
     let (left, right, under) = gate_frame(course, terrain, course.next)?;
     let pulse = 0.5 + 0.5 * (time * 2.4).sin();
     let mut builder = MeshBuilder::new();
@@ -171,7 +171,7 @@ pub fn start_lights_mesh(
     countdown: f32,
     clock: f32,
 ) -> Option<Mesh> {
-    let route = course.route.as_ref()?;
+    let route = &course.route;
     if clock > 4.0 {
         return None;
     }

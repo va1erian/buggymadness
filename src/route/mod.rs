@@ -411,5 +411,20 @@ pub fn plan(terrain: &Terrain) -> Option<Route> {
     Route::new(points, false)
 }
 
+/// A plain closed ring of road-less country round the arena's centre: the
+/// last resort for a seed with neither a circuit nor a network lap, so a
+/// race always has a line to run on.
+pub fn fallback_ring() -> Route {
+    const RADIUS: f32 = 420.0;
+    const POINTS: usize = 96;
+    let points = (0..POINTS)
+        .map(|i| {
+            let a = i as f32 / POINTS as f32 * std::f32::consts::TAU;
+            Vec2::new(a.cos(), a.sin()) * RADIUS
+        })
+        .collect();
+    Route::new(points, true).expect("a ring of distinct points is a valid route")
+}
+
 #[cfg(test)]
 mod tests;

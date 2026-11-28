@@ -5,7 +5,6 @@ use super::*;
 /// Title screen with the seed being typed in, and `help` - the controls,
 /// one line each, worded for the device in hand - under it.
 pub fn draw_title(
-    mode: Mode,
     seed_input: &str,
     best: Option<f32>,
     blink: bool,
@@ -16,12 +15,11 @@ pub fn draw_title(
     draw_overlay();
 
     centred_text("BUGGY MADNESS", height * 0.22, 84.0, ACCENT, fonts);
-    centred_text(mode.tagline(), height * 0.29, 26.0, DIM, fonts);
     centred_text(
-        &format!("< {} >", mode.label()),
-        height * 0.37,
-        36.0,
-        ACCENT,
+        "race the field round the circuit, through every town and gate",
+        height * 0.34,
+        26.0,
+        DIM,
         fonts,
     );
 
