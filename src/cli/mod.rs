@@ -1,0 +1,153 @@
+//! Command line option parsing.
+
+/// Command line options.
+pub(crate) struct Options {
+    pub(crate) seed: Option<u64>,
+    /// Print a summary of the seed's world and exit without opening a window.
+    pub(crate) inspect: bool,
+    /// Skip the title screen and let the autopilot drive the course.
+    pub(crate) demo: bool,
+    /// Lay the course out along the road network instead of over open
+    /// country. Applies to `--inspect` and to the game itself.
+    pub(crate) road_race: bool,
+    /// Run the headless handling benchmark instead of opening a window.
+    pub(crate) bench: Option<usize>,
+    /// Seconds each benchmark buggy drives for.
+    pub(crate) bench_seconds: f32,
+    /// Time pregeneration phases and print them, instead of opening a window.
+    pub(crate) pregen_bench: bool,
+    /// Print chunk mesh geometry stats (vertices, indices, largest mesh) for
+    /// the primed radius and exit, instead of opening a window.
+    pub(crate) geom_stats: bool,
+    /// Fly a scripted camera path over the course, timing steady-state frame
+    /// times at each stop and saving a screenshot, then exit.
+    pub(crate) render_bench: bool,
+    /// Fly to each biome archetype's most representative point and save a
+    /// screenshot of each, then exit.
+    pub(crate) biome_tour: bool,
+    /// Fly to a handful of representative road spots (a tight curve, the
+    /// steepest grade, the road nearest the origin) and save an oblique and
+    /// a driver-height screenshot of each, then exit.
+    pub(crate) road_tour: bool,
+    /// Fly a camera along the longest road at driving speed, streaming
+    /// chunks as it goes, and report frame-time percentiles - the
+    /// hitching a standing benchmark cannot see.
+    pub(crate) road_flight: bool,
+    /// Draw roads with the old grid-based corridor tessellation instead of
+    /// the dedicated ribbon mesh (`ribbon`), for A/B comparison.
+    pub(crate) no_ribbon: bool,
+    /// Print the routed road network's site and edge stats for both cost
+    /// profiles and exit, instead of opening a window.
+    pub(crate) road_stats: bool,
+    /// Print every settlement grown from the road network - site count,
+    /// block/parcel counts - and exit, instead of opening a window.
+    pub(crate) settlement_stats: bool,
+    /// Skip the title screen and start straight in noclip at this eye
+    /// position and look orientation - `x,y,z,yaw,pitch`, the exact fields
+    /// a screenshot filename already carries (see `save_screenshot`), so
+    /// one can be pasted straight back in without re-deriving anything.
+    pub(crate) spawn_at: Option<[f32; 5]>,
+    /// With `--spawn-at`: prime the chunks, save one screenshot from there
+    /// and exit, so a reported spot can be re-shot without a keypress.
+    pub(crate) shot: bool,
+    /// Save a top-down PNG map of the world and course, then exit.
+    pub(crate) map: bool,
+    /// Drive the road race headless with the autopilot on this many seeds.
+    pub(crate) race_sim: Option<u64>,
+    /// Screenshot the road race from a driver's eye all round the lap.
+    pub(crate) race_tour: bool,
+    /// Save the baked detail textures as PNGs and exit.
+    pub(crate) textures: bool,
+}
+
+pub(crate) fn parse_args() -> Options {
+    let mut options = Options {
+        seed: None,
+        inspect: false,
+        demo: false,
+        road_race: false,
+        bench: None,
+        bench_seconds: 60.0,
+        pregen_bench: false,
+        geom_stats: false,
+        render_bench: false,
+        biome_tour: false,
+        road_tour: false,
+        road_flight: false,
+        no_ribbon: false,
+        road_stats: false,
+        settlement_stats: false,
+        spawn_at: None,
+        shot: false,
+        map: false,
+        race_sim: None,
+        race_tour: false,
+        textures: false,
+    };
+    let mut args = std::env::args().skip(1);
+    // Holds an argument consumed while probing for an optional value.
+    let mut leftover: Option<String> = None;
+
+    while let Some(arg) = leftover.take().or_else(|| args.next()) {
+        match arg.as_str() {
+            "--seed" => options.seed = args.next().and_then(|value| value.parse().ok()),
+            "--inspect" => options.inspect = true,
+            "--demo" => options.demo = true,
+            "--road-race" => options.road_race = true,
+            "--pregen-bench" => options.pregen_bench = true,
+            "--geom-stats" => options.geom_stats = true,
+            "--render-bench" => options.render_bench = true,
+            "--biome-tour" => options.biome_tour = true,
+            "--road-tour" => options.road_tour = true,
+            "--road-flight" => options.road_flight = true,
+            "--no-ribbon" => options.no_ribbon = true,
+            "--shot" => options.shot = true,
+            "--map" => options.map = true,
+            "--race-tour" => options.race_tour = true,
+            "--textures" => options.textures = true,
+            "--race-sim" => {
+                options.race_sim = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(10));
+            }
+            "--road-stats" => options.road_stats = true,
+            "--settlement-stats" => options.settlement_stats = true,
+            "--spawn-at" => {
+                options.spawn_at = args.next().and_then(|value| parse_spawn_at(&value));
+            }
+            // Fleet size is optional; 16 matches a typical core count.
+            "--bench" => {
+                options.bench = Some(16);
+                if let Some(count) = args.next() {
+                    match count.parse() {
+                        Ok(count) => options.bench = Some(count),
+                        // Not a number: it belongs to the next flag, not to us.
+                        Err(_) => leftover = Some(count),
+                    }
+                }
+            }
+            "--seconds" => {
+                options.bench_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0);
+            }
+            other => {
+                if let Some(value) = other.strip_prefix("--seed=") {
+                    options.seed = value.parse().ok();
+                }
+            }
+        }
+    }
+    options
+}
+
+/// Parses `--spawn-at`'s `x,y,z,yaw,pitch` argument, `None` on anything that
+/// isn't exactly 5 comma-separated numbers - silently falling back to the
+/// title screen on a malformed value is friendlier than panicking over a
+/// typo in a value that's almost always pasted from a screenshot filename.
+fn parse_spawn_at(value: &str) -> Option<[f32; 5]> {
+    let parts: Vec<f32> = value
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
+    parts.try_into().ok()
+}
+
+#[cfg(test)]
+mod spawn_at_tests;

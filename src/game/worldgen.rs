@@ -1,0 +1,260 @@
+//! Generating a world for a race, on this thread or one of its own.
+
+use macroquad::text::Font;
+
+use gilrs::Gilrs;
+
+use crate::camera::{ChaseCamera, FreeCamera};
+use std::sync::Arc;
+
+use super::*;
+use crate::chunks::{ChunkCache, ChunkSpec};
+use crate::course::{Course, Mode};
+use crate::debugview::FieldView;
+use crate::effects::Dust;
+use crate::records::Records;
+use crate::terrain::Terrain;
+use crate::tuning::Tuning;
+use crate::vehicle::{Controls, Vehicle};
+use crate::COUNTDOWN;
+use crate::{config, gfx, loading, trackside};
+
+/// Everything that has to exist before a race can start on a seed: the
+/// terrain, the course on it, its furniture, and the ground round the start.
+pub(crate) struct World {
+    seed: u64,
+    terrain: Arc<Terrain>,
+    course: Course,
+    trackside: trackside::Trackside,
+    near: ChunkCache,
+    far: ChunkCache,
+}
+
+/// A world being generated on a thread of its own.
+pub(crate) struct Loading {
+    pub(crate) seed: u64,
+    pub(crate) handle: std::thread::JoinHandle<World>,
+}
+
+/// The near and far chunk rings for `seed`, empty, at the tuning panel's
+/// settings, the near one morphing into the far at its edge.
+pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache) {
+    let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+    let near_spec = ChunkSpec::lod0_tuned(
+        tuning.near_view_radius.round() as i32,
+        tuning.scenery_view_radius,
+    );
+    let far_spec = ChunkSpec::lod1_tuned(
+        tuning.far_view_radius.round() as i32,
+        tuning.far_height_bias,
+        tuning.far_height_bias_steep,
+        near_spec.radius as f32 * near_spec.tile_size,
+    );
+    let mut near = ChunkCache::with_spec(seed, sun, near_spec);
+    near.set_morph_target(Some(far_spec));
+    (near, ChunkCache::with_spec(seed, sun, far_spec))
+}
+
+/// Generates the world for `seed`, reporting its progress to [`loading`]:
+/// the terrain, a course on it (`mode`'s, or the default kind), and the
+/// chunks round the start line, built across every core.
+pub(crate) fn build_world(
+    seed: u64,
+    mode: Option<Mode>,
+    mut near: ChunkCache,
+    mut far: ChunkCache,
+    sun: Vec3,
+) -> World {
+    loading::reset();
+    let terrain = Arc::new(Terrain::new(seed));
+    loading::stage(loading::COURSE);
+    let course = match mode {
+        Some(mode) => Course::generate_for(mode, seed, &terrain),
+        None => Course::generate(seed, &terrain),
+    };
+    let trackside = trackside::Trackside::build(&course, &terrain);
+    loading::stage(loading::MESHING);
+    near.prime_with(&terrain, course.start, sun, &|f| loading::within(f * 0.8));
+    far.prime_with(&terrain, course.start, sun, &|f| {
+        loading::within(0.8 + f * 0.2)
+    });
+    World {
+        seed,
+        terrain,
+        course,
+        trackside,
+        near,
+        far,
+    }
+}
+
+/// [`build_world`] on a background thread, so the window keeps drawing -
+/// and the loading screen keeps moving - while it runs.
+pub(crate) fn spawn_world(
+    seed: u64,
+    mode: Option<Mode>,
+    near: ChunkCache,
+    far: ChunkCache,
+    sun: Vec3,
+) -> Loading {
+    let handle = std::thread::Builder::new()
+        .name("world-generation".to_owned())
+        .spawn(move || build_world(seed, mode, near, far, sun))
+        .expect("could not start the world generation thread");
+    Loading { seed, handle }
+}
+
+impl Game {
+    /// Builds a game around a world generated here, on this thread - for the
+    /// tools, which have nothing to show while they wait. The game itself
+    /// generates on a thread of its own: see [`spawn_world`].
+    pub(crate) fn new(seed: u64, font: Option<Font>) -> Self {
+        let tuning = Tuning::load();
+        let (near, far) = ring_caches(&tuning, seed);
+        let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+        Self::from_world(build_world(seed, None, near, far, sun), tuning, font)
+    }
+
+    pub(crate) fn from_world(world: World, tuning: Tuning, font: Option<Font>) -> Self {
+        let World {
+            seed,
+            terrain,
+            course,
+            trackside,
+            near: mut chunks,
+            far: mut chunks_far,
+        } = world;
+        chunks.enable_gpu();
+        chunks_far.enable_gpu();
+        let vehicle = Vehicle::new(course.start, course.start_heading);
+        let camera = ChaseCamera::new(&vehicle);
+        let far_clip = config::far_clip(tuning.far_view_radius.round() as i32);
+        let free_cam = FreeCamera::from_camera3d(&camera.camera3d(far_clip));
+
+        Self {
+            screen: Screen::Title,
+            mode: Mode::Road,
+            seed,
+            terrain,
+            course,
+            vehicle,
+            camera,
+            chunks,
+            trackside,
+            chunks_far,
+            dust: Dust::new(),
+            records: Records::load(),
+            renderer: gfx::Renderer::new(),
+            clock: 0.0,
+            countdown: COUNTDOWN,
+            accumulator: 0.0,
+            airtime: 0.0,
+            paused: false,
+            message: None,
+            seed_input: seed.to_string(),
+            finish_time: 0.0,
+            final_position: None,
+            new_record: false,
+            fps: 60.0,
+            show_debug: false,
+            tuning,
+            show_tuning: false,
+            field_view: FieldView::new(),
+            last_controls: Controls::default(),
+            demo: false,
+            cpu_drivers: Vec::new(),
+            font,
+            gilrs: Gilrs::new().ok(),
+            free_cam,
+            noclip: false,
+            mouse_freed: false,
+            want_screenshot: false,
+            water_near: None,
+            minimap_line: Vec::new(),
+            loading: None,
+        }
+    }
+
+    /// Starts a race on `seed`. The same world as the one already loaded
+    /// starts at once; a new one is generated on a background thread while
+    /// the loading screen shows, and the race begins when it is ready (see
+    /// [`Self::update_loading`]).
+    pub(crate) fn start_race(&mut self, seed: u64) {
+        if seed == self.seed {
+            self.course = Course::generate_for(self.mode, seed, &self.terrain);
+            self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
+            let (start, sun) = (self.course.start, self.sun());
+            self.chunks.set_spec(self.near_spec());
+            self.chunks.set_morph_target(Some(self.far_spec()));
+            self.chunks.prime(&self.terrain, start, sun);
+            self.chunks_far.set_spec(self.far_spec());
+            self.chunks_far.prime(&self.terrain, start, sun);
+            self.begin_race();
+            return;
+        }
+        let (near, far) = ring_caches(&self.tuning, seed);
+        self.loading = Some(spawn_world(seed, Some(self.mode), near, far, self.sun()));
+        self.screen = Screen::Loading;
+    }
+
+    /// Waits on the world being generated, and starts the race once it is.
+    pub(crate) fn update_loading(&mut self) {
+        let Some(loading) = &self.loading else {
+            self.screen = Screen::Title;
+            return;
+        };
+        if !loading.handle.is_finished() {
+            return;
+        }
+        let loading = self.loading.take().expect("checked above");
+        let world = match loading.handle.join() {
+            Ok(world) => world,
+            Err(_) => {
+                self.screen = Screen::Title;
+                self.banner("WORLD GENERATION FAILED", 4.0);
+                return;
+            }
+        };
+        self.seed = world.seed;
+        self.terrain = world.terrain;
+        self.course = world.course;
+        self.trackside = world.trackside;
+        self.chunks = world.near;
+        self.chunks.enable_gpu();
+        self.chunks_far = world.far;
+        self.chunks_far.enable_gpu();
+        self.water_near = None;
+        self.begin_race();
+    }
+
+    /// Puts the buggy on the start line of the course already generated.
+    fn begin_race(&mut self) {
+        self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
+        self.camera.snap(&self.vehicle);
+        self.dust.clear();
+        self.cpu_drivers.clear();
+        self.sync_cpu_drivers();
+        self.paint_track();
+        self.minimap_line = match &self.course.route {
+            Some(route) => (0..)
+                .map(|i| i as f32 * 12.0)
+                .take_while(|&s| s <= route.length())
+                .map(|s| route.at(s).0)
+                .collect(),
+            None => Vec::new(),
+        };
+
+        self.screen = Screen::Racing;
+        self.clock = 0.0;
+        self.countdown = COUNTDOWN;
+        self.accumulator = 0.0;
+        self.airtime = 0.0;
+        self.paused = false;
+        self.message = None;
+        self.new_record = false;
+
+        if self.mode != self.course.mode {
+            self.banner("NO RACEABLE ROAD ON THIS SEED - FLAG RALLY", 4.0);
+        }
+    }
+}
