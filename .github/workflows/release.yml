@@ -73,12 +73,17 @@ jobs:
         with:
           path: dist
 
-      - name: Create the GitHub release and upload assets
+      - name: Create or update the GitHub release and upload assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --title "$TAG" \
-            $(find dist -type f \( -name '*.tar.gz' -o -name '*.zip' \))
+          mapfile -t assets < <(find dist -type f \( -name '*.tar.gz' -o -name '*.zip' \))
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            # The release already exists (e.g. drafted or published from the
+            # GitHub UI): attach the binaries, replacing any of the same name.
+            gh release upload "$TAG" --repo "$REPO" --clobber "${assets[@]}"
+          else
+            gh release create "$TAG" --repo "$REPO" --title "$TAG" "${assets[@]}"
+          fi
