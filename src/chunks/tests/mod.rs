@@ -8,6 +8,7 @@ mod far_ring;
 mod mesh;
 mod scenery;
 mod streaming;
+mod tunnel;
 
 /// A near-ring cache built to morph towards the default far ring,
 /// primed round `centre`.

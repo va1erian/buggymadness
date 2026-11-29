@@ -7,7 +7,7 @@
 | `ai`, `input` | The autopilot and CPU drivers' pace; keyboard, gamepad (gilrs, or the Android JNI bridge) and touchscreen controls | |
 | `cli`, `tools` | Command-line options; the benchmarks, tours and stats tools they start | [Performance](performance.md) |
 | `noise`, `terrain` | The seeded heightfield everything else sits on | [World generation](world-generation.md) |
-| `world` | The baked residual field: erosion, hydrology and biome provinces written at load; the road network, the race circuit (`world::circuit`) and the towns along it (`world::settlements`, `world::terrain_adapt`) | [World generation](world-generation.md) |
+| `world` | The baked residual field: erosion, hydrology and biome provinces written at load; the road network, the race circuit (`world::circuit`), its tunnels, bridges and forks (`world::structures`) and the towns along it (`world::settlements`, `world::terrain_adapt`) | [World generation](world-generation.md) |
 | `vehicle` | Rigid body, suspension, tyre model | [Physics](physics.md) |
 | `chunks` | Streaming terrain meshes and scenery, built on worker threads | [Rendering](rendering.md) |
 | `gpu` | Terrain meshes kept in GPU buffers and drawn in one pass | [Rendering](rendering.md) |
@@ -19,6 +19,7 @@
 | `mesh`, `render` | Model assembly for the buggy, checkpoint gates and start lights | [Rendering](rendering.md) |
 | `trackside` | Race furniture along the circuit: gantry, grandstand, posts, tyre walls, billboards | [Rendering](rendering.md) |
 | `townscape` | The towns along the circuit as meshes: buildings, pavements, kerbs, lamps, crossings | [World generation](world-generation.md) |
+| `civil` | The circuit's tunnels, bridges and closed side roads as meshes, batched with the towns' | [World generation](world-generation.md) |
 | `tuning` | Live physics values and the F2 panel | [Physics](physics.md) |
 | `effects` | Wheel dust | |
 | `camera` | Damped chase camera | |

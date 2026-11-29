@@ -1,5 +1,6 @@
 //! The towns along the circuit, as meshes: every building, and the
-//! pavements, kerbs, lamps and crossings of each main street.
+//! pavements, kerbs, lamps and crossings of each main street - and, batched
+//! and drawn alongside them, the circuit's civil works ([`crate::civil`]).
 //!
 //! Built once per world from [`Terrain::towns`] - the buildings are already
 //! placed and standing on their pads by then (see
@@ -34,14 +35,14 @@ struct Section {
 
 /// Collects geometry into meshes of at most [`MESH_BUDGET`] vertices,
 /// remembering what each covers.
-struct Batcher {
+pub(crate) struct Batcher {
     done: Vec<Section>,
     builder: MeshBuilder,
     points: Vec<Vec3>,
 }
 
 impl Batcher {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             done: Vec::new(),
             builder: MeshBuilder::new(),
@@ -51,7 +52,7 @@ impl Batcher {
 
     /// The builder to add one item around `at` to, starting a new mesh first
     /// if the current one is full.
-    fn next(&mut self, at: Vec3) -> &mut MeshBuilder {
+    pub(crate) fn next(&mut self, at: Vec3) -> &mut MeshBuilder {
         if self.builder.vertices.len() > MESH_BUDGET {
             self.flush();
         }
@@ -59,7 +60,7 @@ impl Batcher {
         &mut self.builder
     }
 
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         if self.builder.vertices.is_empty() {
             return;
         }
@@ -76,6 +77,16 @@ impl Batcher {
             radius,
             mesh: builder.finish(),
         });
+    }
+
+    /// How many vertices it has collected, finished meshes and all.
+    #[cfg(test)]
+    pub(crate) fn vertex_count(&self) -> usize {
+        self.done
+            .iter()
+            .map(|s| s.mesh.vertices.len())
+            .sum::<usize>()
+            + self.builder.vertices.len()
     }
 
     fn finish(mut self) -> Vec<Section> {
@@ -103,6 +114,9 @@ impl Townscape {
             // meshes never stretch across the open country to the next.
             batch.flush();
         }
+        // The circuit's tunnels, bridges and closed side roads are drawn the
+        // same way: plain lit surfaces, no facade codes.
+        crate::civil::build(&mut batch, terrain);
         Self {
             sections: batch.finish(),
         }

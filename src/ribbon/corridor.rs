@@ -226,6 +226,7 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
     for (ribbon, rows) in ribbons.iter().zip(&per_ribbon) {
         for r in rows {
             let row = r.row;
+            let covered = ribbon.is_covered(row);
             for column in 0..ribbon.columns {
                 let cell = [
                     ribbon.point(row, column, grid.origin),
@@ -241,6 +242,10 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
                 for piece in subtract(&cell, &earlier_road) {
                     soup.add(kind, clip::clip_to_rect(&piece, tile_min, tile_max));
                 }
+                // The ground over (or under) the carriageway, too.
+                if covered {
+                    soup.add(Kind::Cover, clip::clip_to_rect(&cell, tile_min, tile_max));
+                }
             }
 
             let (near, far) = (ribbon.bank_offsets(row), ribbon.bank_offsets(row + 1));
@@ -252,6 +257,12 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
                         ribbon.across(row + 1, side * far[band + 1], grid.origin),
                         ribbon.across(row, side * near[band + 1], grid.origin),
                     ];
+                    if covered {
+                        // Nothing else reaches a structure: no other road
+                        // comes near enough to the circuit.
+                        soup.add(Kind::Cover, clip::clip_to_rect(&cell, tile_min, tile_max));
+                        continue;
+                    }
                     let blockers: Vec<&RowRegion> =
                         road_regions.iter().chain(&earlier_full).copied().collect();
                     for piece in subtract(&cell, &blockers) {

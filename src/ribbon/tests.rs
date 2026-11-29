@@ -315,3 +315,43 @@ fn ribbon_rows_share_transverse_edges() {
         assert!((width - 9.0).abs() < 1e-3);
     }
 }
+
+/// A covered strip draws its whole width a second time as cover - the
+/// ground over a tunnel, under a bridge - and leaves the rest of the soup,
+/// road and cut terrain, exactly as it was.
+#[test]
+fn covered_strips_draw_their_ground_again_as_cover() {
+    let g = grid();
+    let o = g.origin;
+    let line: Vec<Vec2> = (0..46)
+        .map(|i| o + Vec2::new(-10.0 + i as f32 * 2.0, 30.0))
+        .collect();
+    let open = Ribbon::from_centreline_with_bank(&line, 4.5, 3.0, 5.0).unwrap();
+    let covered = open.clone().with_covered(&[(10, 20)]);
+    assert!(covered.is_covered(10) && covered.is_covered(19));
+    assert!(!covered.is_covered(9) && !covered.is_covered(20));
+    let plain = corridor(&[&open], &g).unwrap();
+    let with_cover = corridor(&[&covered], &g).unwrap();
+    assert_eq!(plain.replaced, with_cover.replaced);
+    let others = |c: &Corridor| {
+        [Kind::Terrain, Kind::Road, Kind::Bank]
+            .iter()
+            .map(|&k| area(&c.built, Some(k)))
+            .sum::<f64>()
+    };
+    let cover = area(&with_cover.built, Some(Kind::Cover));
+    // Ten 2 m strips, the carriageway, shoulder and bank either side.
+    let expected = 20.0 * 2.0 * (4.5 + SHOULDER_BAND as f64 + 5.0);
+    assert!(
+        (cover - expected).abs() < 0.5,
+        "cover spans {cover:.1} m^2, not {expected:.1}"
+    );
+    // The bank under the cover is drawn as cover instead.
+    let bank_lost =
+        area(&plain.built, Some(Kind::Bank)) - area(&with_cover.built, Some(Kind::Bank));
+    assert!(
+        (bank_lost - 20.0 * 2.0 * (SHOULDER_BAND as f64 + 5.0)).abs() < 0.5,
+        "{bank_lost:.1} m^2 of bank went"
+    );
+    assert!((others(&plain) - others(&with_cover) - bank_lost).abs() < 0.05);
+}

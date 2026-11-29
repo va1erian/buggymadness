@@ -1,6 +1,7 @@
 //! Building a world: the pregen passes, the road network, the race circuit and the towns along it.
 
 use super::*;
+use crate::world::road_geometry::CrossSection;
 
 /// How close a network road may come to the race circuit, in metres, before
 /// it is left out: far enough that the two embankments never meet.
@@ -30,6 +31,41 @@ fn comes_near(polyline: &[Vec2], other: &[Vec2], distance: f32) -> bool {
 const RIBBON_COLUMN_STEP: f32 = 3.0;
 
 impl Terrain {
+    /// Lays the circuit's side roads (see [`crate::world::structures::forks`])
+    /// into the world: each one's stamp under the overlay's stronger cells,
+    /// its ribbon after every other road's (so where it meets the circuit,
+    /// the circuit wins), and its centreline - linked to nothing, like the
+    /// circuit's, so the network's lap finder never takes it.
+    fn add_forks(&mut self, circuit: &[CrossSection], former: &[Vec<Vec2>]) {
+        let network: Vec<Vec<Vec2>> = self.road_centrelines.iter().skip(1).cloned().collect();
+        let spurs = crate::world::structures::forks::plan(
+            self,
+            circuit,
+            &self.structures.list,
+            &network,
+            former,
+        );
+        for spur in spurs {
+            self.field.overlay_mut().merge(spur.overlay);
+            let rows: Vec<(Vec2, Vec2, f32)> = spur
+                .fork
+                .sections
+                .iter()
+                .map(|s| (s.pos, s.normal, s.extent))
+                .collect();
+            if let Some(ribbon) = Ribbon::from_rows(
+                &rows,
+                crate::world::roads::GRADED.half_width,
+                RIBBON_COLUMN_STEP,
+            ) {
+                self.road_ribbons.push(ribbon);
+            }
+            self.road_centrelines.push(spur.stations);
+            self.road_links.push((usize::MAX, usize::MAX));
+            self.structures.forks.push(spur.fork);
+        }
+    }
+
     /// Derives a terrain flavour from the seed, so different seeds give visibly
     /// different countryside rather than the same hills shuffled around, then
     /// runs the pregen passes that bake into the field before anything ever
@@ -58,6 +94,7 @@ impl Terrain {
             race_circuit: None,
             race_dirt: DirtSectors::default(),
             towns: Vec::new(),
+            structures: Structures::default(),
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -78,10 +115,14 @@ impl Terrain {
         // so the circuit never shares ground with a junction or a crossing.
         crate::loading::stage(crate::loading::CIRCUIT);
         let circuit = crate::world::circuit::generate(&terrain);
+        // The roads left out are remembered: a fork may run out along one.
+        let mut former = Vec::new();
         if let Some(circuit) = &circuit {
-            network
-                .edges
-                .retain(|edge| !comes_near(&edge.polyline, circuit, CIRCUIT_CLEARANCE));
+            let (near, far): (Vec<_>, Vec<_>) = std::mem::take(&mut network.edges)
+                .into_iter()
+                .partition(|edge| comes_near(&edge.polyline, circuit, CIRCUIT_CLEARANCE));
+            network.edges = far;
+            former = near.into_iter().map(|edge| edge.polyline).collect();
         }
         crate::loading::stage(crate::loading::GRADING);
         let mut stamped = crate::world::road_geometry::stamp_network_full(
@@ -97,7 +138,7 @@ impl Terrain {
         if let Some(circuit) = &circuit {
             // Stamped last so it wins any tie in the overlay, and listed
             // first so its ribbon wins any overlap in the mesher.
-            let (surface, dirt) = crate::world::road_geometry::stamp_circuit(
+            let (surface, dirt, structures) = crate::world::road_geometry::stamp_circuit(
                 &terrain,
                 circuit,
                 &crate::world::circuit::RACE,
@@ -110,6 +151,7 @@ impl Terrain {
             circuit_sections = Some(surface.sections.clone());
             terrain.race_circuit = Some(surface.stations.clone());
             terrain.race_dirt = dirt;
+            terrain.structures.list = structures;
             stamped.stations.insert(0, surface.stations);
             stamped.sections.insert(0, surface.sections);
         }
@@ -130,8 +172,14 @@ impl Terrain {
             })
             .collect();
         if terrain.race_circuit.is_some() {
+            let covered: Vec<(usize, usize)> = terrain
+                .structures
+                .list
+                .iter()
+                .map(|s| (s.first, s.last))
+                .collect();
             if let Some(first) = terrain.road_ribbons.first_mut() {
-                *first = first.clone().into_race();
+                *first = first.clone().into_race().with_covered(&covered);
             }
         }
         terrain.road_centrelines = stamped.stations;
@@ -158,7 +206,13 @@ impl Terrain {
             terrain.field.overlay_mut().merge(pads);
             crate::world::settlements::settle(&terrain, &mut towns);
             terrain.towns = towns;
+
+            // The forks, last: each side road keeps clear of the towns just
+            // built, and runs on to join a network road where one is near.
+            crate::loading::stage(crate::loading::FORKS);
+            terrain.add_forks(sections, &former);
         }
+        terrain.structures.build_walls();
 
         terrain
     }

@@ -39,6 +39,7 @@ use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_DEEP_DEPTH, WATER_LEVEL};
 use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
 use crate::ribbon::Ribbon;
 use crate::world::circuit::DirtSectors;
+use crate::world::structures::Structures;
 use crate::world::{biomes, edge_fade, WorldField, WorldScale};
 
 mod generate;
@@ -252,6 +253,9 @@ pub struct Terrain {
     /// building in them standing on its stamped pad. Empty without a
     /// circuit.
     towns: Vec<crate::world::settlements::Town>,
+    /// The race circuit's tunnels and bridges, the forks where side roads
+    /// leave it, and their walls. Empty without a circuit.
+    structures: Structures,
 }
 
 impl Terrain {
@@ -285,6 +289,25 @@ impl Terrain {
         } else {
             base
         }
+    }
+
+    /// The ground as nature left it: [`Self::height`] without any road or
+    /// building pad stamped over it - what a tunnel's hill and the ground
+    /// under a bridge are drawn at (see [`crate::world::structures`]).
+    pub fn natural_height(&self, x: f32, z: f32) -> f32 {
+        pregen_height(&self.field, &self.params, self.seed, x, z)
+    }
+
+    /// [`Self::normal`], of [`Self::natural_height`].
+    pub fn natural_normal(&self, x: f32, z: f32) -> Vec3 {
+        let dx = self.natural_height(x + NORMAL_EPS, z) - self.natural_height(x - NORMAL_EPS, z);
+        let dz = self.natural_height(x, z + NORMAL_EPS) - self.natural_height(x, z - NORMAL_EPS);
+        Vec3::new(-dx, 2.0 * NORMAL_EPS, -dz).normalize()
+    }
+
+    /// The circuit's tunnels, bridges and forks.
+    pub(crate) fn structures(&self) -> &Structures {
+        &self.structures
     }
 
     /// How big this world's natural features are.

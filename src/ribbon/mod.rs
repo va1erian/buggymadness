@@ -117,6 +117,12 @@ pub struct Ribbon {
     race: bool,
     /// Arc length at each row's centre, along the chain of centres.
     along: Vec<f32>,
+    /// Per strip (row `i` to row `i + 1`), whether a structure covers it - a
+    /// tunnel's hill over the road, or the ground under a bridge's deck. Its
+    /// verges and a second copy of its carriageway are then drawn as
+    /// [`Kind::Cover`], at the natural ground's height, and the terrain under
+    /// it is cut away as usual.
+    covered: Vec<bool>,
 }
 
 /// Where a point sits on a race ribbon: see [`Ribbon::locate`].
@@ -201,6 +207,11 @@ pub enum Kind {
     /// The shoulder and embankment: shaded like terrain, tessellated like the
     /// road (see [`Ribbon`]).
     Bank,
+    /// The ground over a covered strip (see [`Ribbon`]'s `covered`): shaded
+    /// like terrain and drawn at the height the ground had before any road
+    /// was stamped into it - a tunnel's hill, the valley floor under a
+    /// bridge - right across the road and its verges.
+    Cover,
     /// A neighbouring chunk's cell, cut the way that chunk will cut it. Its
     /// points join the weld and the edge index - so this chunk's boundary
     /// cells learn which vertices the neighbour puts on the shared edge -

@@ -45,10 +45,10 @@
 //!
 //! # What this module does not do
 //!
-//! Bridges and culverts (the issue's own "where fill exceeds a threshold or
-//! the line crosses water" case) need real deck and pier collision, which
-//! does not exist anywhere in this project yet (#37, further down the
-//! milestone). A station that lands on ground the *original* terrain
+//! The race circuit's own bridges and tunnels are built by
+//! [`super::structures`]. The network's roads get none: their bridges and
+//! culverts (the issue's own "where fill exceeds a threshold or the line
+//! crosses water" case) are left to #37, further down the milestone. A station that lands on ground the *original* terrain
 //! considers underwater is still stamped - flat, at the relaxed profile's
 //! own height, tagged [`ROAD_BRIDGE`] - so a crossing reads as a raised
 //! causeway instead of a road that dips underwater, but nothing here builds
@@ -76,6 +76,7 @@ use crate::terrain::Terrain;
 mod closed;
 mod section;
 mod spline;
+mod spur;
 mod stamp;
 mod stations;
 mod surface;
@@ -87,6 +88,7 @@ mod unit_tests;
 pub(crate) use closed::*;
 pub(crate) use section::*;
 pub(crate) use spline::*;
+pub(crate) use spur::*;
 pub(crate) use stamp::*;
 pub(crate) use stations::*;
 pub(crate) use surface::*;

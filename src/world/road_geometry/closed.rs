@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::world::circuit::DirtSectors;
+use crate::world::structures::{Kind as StructureKind, Structure};
 
 // ---------------------------------------------------------------------------
 // Closed loops (the race circuit)
@@ -154,6 +155,10 @@ const CIRCUIT_HEIGHT_BLUR: usize = 8;
 /// Lowest the circuit may run relative to the water plane: it is carried
 /// across water on a causeway rather than through it.
 const CIRCUIT_ABOVE_WATER: f32 = 1.2;
+/// Lowest the circuit may run over open water itself: high enough for the
+/// bridge that carries it there (see [`crate::world::structures`]) to clear
+/// the water under its deck.
+const CIRCUIT_OVER_WATER: f32 = 3.2;
 
 /// The race circuit's stations, round a closed loop: the planned polyline
 /// fitted with a closed spline, held to `profile`'s curvature, and given a
@@ -174,10 +179,18 @@ pub(crate) fn circuit_stations(
     xz = resample_closed(&ring, RESAMPLE_STEP);
     relax_curvature_closed(&mut xz, profile.max_curvature);
 
-    let floor = crate::config::WATER_LEVEL + CIRCUIT_ABOVE_WATER;
+    let water = crate::config::WATER_LEVEL;
     let raw: Vec<f32> = xz
         .iter()
-        .map(|p| terrain.height(p.x, p.y).max(floor))
+        .map(|p| {
+            let ground = terrain.height(p.x, p.y);
+            let floor = if ground < water {
+                water + CIRCUIT_OVER_WATER
+            } else {
+                water + CIRCUIT_ABOVE_WATER
+            };
+            ground.max(floor)
+        })
         .collect();
     let mut heights = smooth_cyclic(&raw, CIRCUIT_HEIGHT_BLUR, 3);
     relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
@@ -283,37 +296,59 @@ pub(crate) type KeepPaved<'a> = dyn FnMut(&[CrossSection]) -> Vec<(f32, f32)> + 
 /// Stamps the race circuit into `overlay`; see [`circuit_stations`] and
 /// [`cross_sections_closed`]. The returned stations and sections both end
 /// with a copy of their first entry, closing the loop. The circuit is
-/// tarmac but for its seeded dirt sectors, which come back with it.
+/// tarmac but for its seeded dirt sectors, which come back with it, and
+/// carried through hills and over valleys and water on the tunnels and
+/// bridges [`crate::world::structures::plan`] finds for it, which come back
+/// too.
 ///
 /// `keep_paved` sees the circuit's cross-sections before they are stamped and
 /// returns the arc-length spans that must stay tarmac whatever the dirt
-/// sectors say - the main streets of the towns sited along it.
+/// sectors say - the main streets of the towns sited along it. No structure
+/// is built in one either.
 pub(crate) fn stamp_circuit(
     terrain: &Terrain,
     loop_points: &[Vec2],
     profile: &RoadProfile,
     overlay: &mut Overlay,
     keep_paved: &mut KeepPaved,
-) -> (EdgeSurface, DirtSectors) {
+) -> (EdgeSurface, DirtSectors, Vec<Structure>) {
     let stations = circuit_stations(terrain, loop_points, profile);
     let sections = cross_sections_closed(&stations);
     let mut positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
     if let Some(&first) = positions.first() {
         positions.push(first);
     }
-    let length: f32 = sections
-        .windows(2)
-        .map(|pair| pair[0].pos.distance(pair[1].pos))
-        .sum();
-    let dirt = DirtSectors::generate(terrain.seed, length).clear_of(&keep_paved(&sections));
-    let sections = stamp_sections(terrain, sections, profile, overlay, true, &|s| {
+    let along = crate::world::settlements::arc_lengths(&sections);
+    let length = along.last().copied().unwrap_or(0.0);
+    let towns = keep_paved(&sections);
+    let planned = crate::world::structures::plan(terrain, &sections, &towns);
+    // A structure is paved, with a little approach either side.
+    let mut paved = towns;
+    let mut held: Vec<Option<u8>> = vec![None; sections.len()];
+    for &(kind, first, last) in &planned {
+        paved.push((along[first] - 30.0, along[last] + 30.0));
+        let earthwork = match kind {
+            StructureKind::Tunnel => ROAD_CUT,
+            StructureKind::Bridge { .. } => ROAD_BRIDGE,
+        };
+        for slot in &mut held[first..=last] {
+            *slot = Some(earthwork);
+        }
+    }
+    let dirt = DirtSectors::generate(terrain.seed, length).clear_of(&paved);
+    let sections = stamp_sections(terrain, sections, profile, overlay, true, &held, &|s| {
         dirt.pavement_at(s)
     });
+    let structures = planned
+        .into_iter()
+        .map(|(kind, first, last)| Structure::new(kind, &sections, first, last))
+        .collect();
     (
         EdgeSurface {
             stations: positions,
             sections,
         },
         dirt,
+        structures,
     )
 }
