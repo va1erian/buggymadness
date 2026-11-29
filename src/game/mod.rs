@@ -57,7 +57,7 @@ pub(crate) struct Game {
     /// Shared with the chunk builder threads.
     pub(crate) terrain: Arc<Terrain>,
     pub(crate) course: Course,
-    vehicle: Vehicle,
+    pub(crate) vehicle: Vehicle,
     camera: ChaseCamera,
     pub(crate) chunks: ChunkCache,
     /// Race furniture along a road race's circuit - see [`trackside`].
@@ -147,6 +147,9 @@ pub(crate) struct Game {
     minimap_line: Vec<Vec2>,
     /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
     water_near: Option<((i32, i32), u64, bool)>,
+    /// The buggy's rigid parts, uploaded on the first frame drawn - see
+    /// [`crate::render::BuggyModels`].
+    buggy_models: Option<crate::render::BuggyModels>,
     /// The world being generated for the next race, if one is.
     loading: Option<Loading>,
 }

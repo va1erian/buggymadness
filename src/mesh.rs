@@ -16,6 +16,8 @@ pub struct MeshBuilder {
     /// Beacons and markers are meant to glow, and shading them makes their far
     /// side read as solid geometry rather than as light.
     emissive: bool,
+    /// How glossy lit surfaces are, `0..=1` - see [`Self::with_gloss`].
+    gloss: f32,
 }
 
 impl MeshBuilder {
@@ -24,6 +26,37 @@ impl MeshBuilder {
             vertices: Vec::new(),
             indices: Vec::new(),
             emissive: false,
+            gloss: 1.0,
+        }
+    }
+
+    /// Runs `body` with lit surfaces scaled to `gloss` (`0` matte, `1` the
+    /// full highlight the pass asks for), so rubber and paint stop sharing one
+    /// sheen. It rides in `normal.w` - see [`gloss_flag`].
+    pub fn with_gloss(&mut self, gloss: f32, body: impl FnOnce(&mut Self)) {
+        let previous = self.gloss;
+        self.gloss = gloss;
+        body(self);
+        self.gloss = previous;
+    }
+
+    /// Appends one vertex with its own normal - for smooth-shaded surfaces,
+    /// where neighbouring faces share it - and returns its index.
+    pub fn vertex(&mut self, pos: Vec3, normal: Vec3, base: Vec3) -> u16 {
+        let colour = Color::new(base.x.min(1.0), base.y.min(1.0), base.z.min(1.0), 1.0);
+        let mut vertex = Vertex::new(pos.x, pos.y, pos.z, 1.0, 1.0, colour);
+        vertex.normal = normal.extend(self.flag());
+        self.vertices.push(vertex);
+        (self.vertices.len() - 1) as u16
+    }
+
+    /// What `normal.w` carries for the current state: `1` emissive, else
+    /// the gloss flag.
+    fn flag(&self) -> f32 {
+        if self.emissive {
+            1.0
+        } else {
+            gloss_flag(self.gloss)
         }
     }
 
@@ -64,7 +97,7 @@ impl MeshBuilder {
     /// per pixel, and `normal.w` tells the shader which model to use.
     fn push_face(&mut self, normal: Vec3, base: Vec3, alpha: f32, corners: &[Vec3]) -> u16 {
         let colour = Color::new(base.x.min(1.0), base.y.min(1.0), base.z.min(1.0), alpha);
-        let flag = if self.emissive { 1.0 } else { 0.0 };
+        let flag = self.flag();
 
         let first = self.vertices.len() as u16;
         for corner in corners {
@@ -153,57 +186,6 @@ impl MeshBuilder {
         );
     }
 
-    /// Adds a cylinder centred on the world point `hub`, its axis along the X
-    /// axis of the frame `rot`. Used for the wheels.
-    ///
-    /// Alternating side facets are shaded differently so the wheel visibly
-    /// rotates - the cheapest possible tyre tread.
-    pub fn cylinder(&mut self, hub: Vec3, rot: Quat, radius: f32, half_width: f32, base: Vec3) {
-        const SIDES: usize = 12;
-
-        let point = |angle: f32, x: f32| {
-            hub + rot * Vec3::new(x, angle.sin() * radius, angle.cos() * radius)
-        };
-        let hub_left = hub - rot * Vec3::X * half_width;
-        let hub_right = hub + rot * Vec3::X * half_width;
-
-        for i in 0..SIDES {
-            let a0 = i as f32 / SIDES as f32 * std::f32::consts::TAU;
-            let a1 = (i + 1) as f32 / SIDES as f32 * std::f32::consts::TAU;
-            let tread = if i % 2 == 0 { base } else { base * 1.9 };
-
-            let outer_left_0 = point(a0, -half_width);
-            let outer_left_1 = point(a1, -half_width);
-            let outer_right_0 = point(a0, half_width);
-            let outer_right_1 = point(a1, half_width);
-
-            self.quad(
-                outer_left_0,
-                outer_right_0,
-                outer_right_1,
-                outer_left_1,
-                tread,
-                1.0,
-            );
-            // End caps, as proper triangle fans. Building them as degenerate
-            // quads collapses the cross product that derives the normal, and the
-            // caps end up lit as though they faced straight up.
-            self.triangle(hub_left, outer_left_1, outer_left_0, base * 1.15, 1.0);
-            self.triangle(hub_right, outer_right_0, outer_right_1, base * 1.15, 1.0);
-        }
-    }
-
-    /// Adds a tapered, uncapped limb from `from` to `to` - a cheaper cousin of
-    /// [`Self::cylinder`] for geometry that is scattered by the hundreds
-    /// rather than drawn once per wheel.
-    ///
-    /// Two savings over `cylinder`, both wrong to pay for something a limb
-    /// never shows: it has no end caps, since a limb's near end always sits
-    /// inside its parent and its far end either forks into more limbs or
-    /// disappears into a foliage cluster, so neither cut face is ever
-    /// visible; and it takes independent radii for each end rather than
-    /// `cylinder`'s constant one, since a tapered profile is what makes a
-    /// branch read as a branch rather than a scaled-down wheel.
     /// A faceted lump: two rings of `SIDES` points between a bottom and a top
     /// apex, each point pushed in or out by `jitter` (`0..1`, from a hash of
     /// `seed`), so no two read the same. Foliage lobes and stones both: a
@@ -254,6 +236,14 @@ impl MeshBuilder {
         }
     }
 
+    /// Adds a tapered, uncapped, flat-shaded limb from `from` to `to`, for
+    /// geometry scattered by the hundreds rather than drawn up close.
+    ///
+    /// It has no end caps, since a limb's near end always sits inside its
+    /// parent and its far end either forks into more limbs or disappears into
+    /// a foliage cluster, so neither cut face is ever visible; and it takes
+    /// independent radii for each end, since a tapered profile is what makes
+    /// a branch read as a branch rather than a pipe.
     pub fn limb(&mut self, from: Vec3, to: Vec3, radius_from: f32, radius_to: f32, base: Vec3) {
         const SIDES: usize = 6;
 
@@ -287,6 +277,14 @@ impl MeshBuilder {
             );
         }
     }
+}
+
+/// `normal.w` for a lit surface of the given gloss: `0` at full gloss, down
+/// to `-0.4` fully matte. The world shader reads `(-0.5, 0)` as a specular
+/// scale; `<= -0.5` is the race track's own flag and `> 0` emissive, so the
+/// two never collide.
+pub fn gloss_flag(gloss: f32) -> f32 {
+    -0.4 * (1.0 - gloss.clamp(0.0, 1.0))
 }
 
 #[cfg(test)]

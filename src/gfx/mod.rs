@@ -267,7 +267,61 @@ impl Renderer {
         fog_range: Vec2,
         meshes: &[&crate::gpu::GpuMesh],
     ) {
-        let block = crate::gpu::Block::default()
+        let block = self.world_block(camera_position, specular, detail, sun, palette, fog_range);
+        self.retained.draw_world(
+            self.pass,
+            block,
+            self.world_textures(),
+            meshes.iter().copied(),
+        );
+    }
+
+    /// [`Renderer::draw_retained`] for rigid templates each drawn at their
+    /// own model matrix - the buggies' bodies and wheels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_retained_placed(
+        &self,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+        placed: &[(&crate::gpu::GpuMesh, Mat4)],
+    ) {
+        if placed.is_empty() {
+            return;
+        }
+        let block = self.world_block(camera_position, specular, detail, sun, palette, fog_range);
+        self.retained.draw_world_placed(
+            self.pass,
+            block,
+            self.world_textures(),
+            placed.iter().copied(),
+        );
+    }
+
+    /// The shadow map and detail textures the retained world shader samples.
+    fn world_textures(&self) -> [TextureId; 3] {
+        [
+            self.shadow_map.texture.raw_miniquad_id(),
+            self.detail.ground.raw_miniquad_id(),
+            self.detail.rock.raw_miniquad_id(),
+        ]
+    }
+
+    /// The retained world pipeline's uniforms for this pass - see
+    /// [`crate::gpu::WORLD_UNIFORMS`].
+    fn world_block(
+        &self,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+    ) -> crate::gpu::Block {
+        crate::gpu::Block::default()
             .mat4(self.projection)
             .mat4(Mat4::IDENTITY)
             .mat4(self.light_matrix)
@@ -286,17 +340,7 @@ impl Renderer {
             .f2(Vec2::splat(1.0 / SHADOW_RESOLUTION as f32))
             .f1(specular)
             .f1(detail)
-            .f1(self.clip_height);
-        self.retained.draw_world(
-            self.pass,
-            block,
-            [
-                self.shadow_map.texture.raw_miniquad_id(),
-                self.detail.ground.raw_miniquad_id(),
-                self.detail.rock.raw_miniquad_id(),
-            ],
-            meshes.iter().copied(),
-        );
+            .f1(self.clip_height)
     }
 
     /// Rebuilds the offscreen targets when the window changes size.

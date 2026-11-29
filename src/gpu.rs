@@ -161,6 +161,9 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("clip_height", UniformType::Float1),
 ];
 
+/// Where `Model` sits in both blocks, in floats: straight after `Projection`.
+const MODEL: usize = 16;
+
 const DEPTH_UNIFORMS: &[(&str, UniformType)] = &[
     ("Projection", UniformType::Mat4),
     ("Model", UniformType::Mat4),
@@ -254,7 +257,28 @@ impl Retained {
     ) {
         let Some(program) = &self.world else { return };
         let images = vec![self.white, textures[0], textures[1], textures[2]];
-        self.draw(program, pass, uniforms, images, meshes);
+        self.draw(program, pass, uniforms, images, meshes.map(|m| (m, None)));
+    }
+
+    /// [`Self::draw_world`] for meshes that each carry their own model
+    /// matrix - one rigid template drawn in many places, like the buggies'
+    /// bodies and wheels.
+    pub fn draw_world_placed<'a>(
+        &self,
+        pass: Option<macroquad::window::miniquad::RenderPass>,
+        uniforms: Block,
+        textures: [TextureId; 3],
+        placed: impl Iterator<Item = (&'a GpuMesh, Mat4)>,
+    ) {
+        let Some(program) = &self.world else { return };
+        let images = vec![self.white, textures[0], textures[1], textures[2]];
+        self.draw(
+            program,
+            pass,
+            uniforms,
+            images,
+            placed.map(|(m, at)| (m, Some(at))),
+        );
     }
 
     /// Draws `meshes` depth-only into `pass` with `projection`.
@@ -266,7 +290,26 @@ impl Retained {
     ) {
         let Some(program) = &self.depth else { return };
         let uniforms = Block::default().mat4(projection).mat4(Mat4::IDENTITY);
-        self.draw(program, pass, uniforms, vec![self.white], meshes);
+        self.draw(
+            program,
+            pass,
+            uniforms,
+            vec![self.white],
+            meshes.map(|m| (m, None)),
+        );
+    }
+
+    /// [`Self::draw_depth`] for meshes that each carry their own model matrix.
+    pub fn draw_depth_placed<'a>(
+        &self,
+        pass: Option<macroquad::window::miniquad::RenderPass>,
+        projection: Mat4,
+        placed: impl Iterator<Item = (&'a GpuMesh, Mat4)>,
+    ) {
+        let Some(program) = &self.depth else { return };
+        let uniforms = Block::default().mat4(projection).mat4(Mat4::IDENTITY);
+        let placed = placed.map(|(m, at)| (m, Some(at)));
+        self.draw(program, pass, uniforms, vec![self.white], placed);
     }
 
     fn draw<'a>(
@@ -275,9 +318,10 @@ impl Retained {
         pass: Option<macroquad::window::miniquad::RenderPass>,
         uniforms: Block,
         images: Vec<TextureId>,
-        meshes: impl Iterator<Item = &'a GpuMesh>,
+        meshes: impl Iterator<Item = (&'a GpuMesh, Option<Mat4>)>,
     ) {
         debug_assert_eq!(uniforms.0.len(), program.uniform_floats);
+        let mut uniforms = uniforms;
         debug_assert_eq!(images.len(), program.images);
         let mut gl = unsafe { get_internal_gl() };
         // Whatever macroquad has batched so far is drawn first, so the
@@ -296,12 +340,16 @@ impl Retained {
         ctx.apply_viewport(0, 0, width as i32, height as i32);
         ctx.apply_scissor_rect(0, 0, width as i32, height as i32);
         let mut uniforms_applied = false;
-        for mesh in meshes {
+        for (mesh, model) in meshes {
             ctx.apply_bindings(&Bindings {
                 vertex_buffers: vec![mesh.vertices, mesh.morph],
                 index_buffer: mesh.indices,
                 images: images.clone(),
             });
+            if let Some(model) = model {
+                uniforms.0[MODEL..MODEL + 16].copy_from_slice(&model.to_cols_array());
+                uniforms_applied = false;
+            }
             if !uniforms_applied {
                 ctx.apply_uniforms_from_bytes(
                     uniforms.0.as_ptr() as *const u8,

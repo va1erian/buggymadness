@@ -27,6 +27,7 @@ impl Renderer {
         focus: Vec3,
         casters: impl Iterator<Item = &'a Mesh>,
         retained: &[&crate::gpu::GpuMesh],
+        placed: &[(&crate::gpu::GpuMesh, Mat4)],
         sun: Vec3,
         extent: f32,
     ) {
@@ -74,6 +75,11 @@ impl Renderer {
             Some(self.shadow_map.render_pass.raw_miniquad_id()),
             self.light_matrix,
             retained.iter().copied(),
+        );
+        self.retained.draw_depth_placed(
+            Some(self.shadow_map.render_pass.raw_miniquad_id()),
+            self.light_matrix,
+            placed.iter().copied(),
         );
     }
 

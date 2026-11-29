@@ -63,6 +63,25 @@ that matters:
   conifers, cacti, dry scrub, grass clumps, reeds, broadleaf trees and
   boulders, each archetype with its own density and mix. Foliage lobes and
   stones are faceted blobs (`MeshBuilder::blob`) rather than boxes.
+- **The buggy** - a single-seat, rear-engined sand rail
+  ([`src/render/buggy/`](../src/render/buggy/)): a bent-tube space frame and
+  roll cage, moulded nose and side pods with a stripe and number boards, a
+  helmeted driver at the wheel, an air-cooled flat four with its exhausts,
+  oil cooler and transaxle, knobbly tyres on beadlock rims with the brake
+  discs and calipers showing through, and long-travel suspension -
+  wishbones and tie rods in front, trailing arms and driveshafts behind,
+  and a coilover at every corner whose spring squeezes with the wheel's
+  travel. Round parts are smooth-shaded (`shapes.rs`: swept tubes, lathes,
+  lofted sections with creases). The rigid parts - about twenty thousand
+  vertices, most of it the body and the four wheels - are built once and
+  uploaded once (`BuggyModels`), then drawn through the retained pipeline
+  at a model matrix per car and per wheel; only the suspension and the
+  painted panels (tinted per car, so the CPU fleet shares every template)
+  are rebuilt each frame. Wheels past 45 m drop their tread blocks and
+  springs. Each lit vertex can also carry a gloss in `normal.w`
+  (`mesh::gloss_flag`, `0` to `-0.4`), which scales the specular highlight
+  so tyres are matte next to glossy paint. `--buggy-tour` screenshots the
+  car from all round.
 - **HUD font** - the game ships no font file. At startup it looks for Impact,
   then a couple of plain bold sans-serifs, wherever the host OS keeps its
   fonts, and uses whichever loads first; on a machine with none of them it
@@ -117,8 +136,8 @@ that matters:
   `draw_mesh` re-copies and re-uploads every vertex on every call and ends
   its render pass after each batch, which on the multisampled scene target
   also meant a full-screen resolve per batch: together they held the game
-  under 60 fps. Small, changing meshes (the buggies, flags, dust, water,
-  sky) still go through macroquad.
+  under 60 fps. Small, changing meshes (flags, dust, water, sky, and the
+  moving parts of the buggies) still go through macroquad.
 
   Both rings can reach into the hundreds of resident tiles, so both are
   frustum-culled at draw time (a coarse horizontal cone test around the
