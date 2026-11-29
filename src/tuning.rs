@@ -213,6 +213,9 @@ tuning! {
         /// Autopilot buggies that lap the course alongside the player, each in
         /// its own random colour. Rounded to the nearest whole car.
         cpu_driver_count = 5.0, 0.0, 12.0, "CPU drivers";
+        /// Which car the race is run in, the player's and the fleet's alike:
+        /// an index into `carmodel::Car::ALL`, chosen on the options screen.
+        car = 0.0, 0.0, 1.0, "car";
     }
 
     "Sky" {
@@ -408,7 +411,12 @@ fn path() -> PathBuf {
 /// Fields that count something rather than measure it, so a fractional value
 /// on the slider would be meaningless. Snapped to whole numbers as they are
 /// dragged rather than left to land wherever the mouse does.
-const INTEGER_FIELDS: &[&str] = &["cpu_driver_count", "near_view_radius", "far_view_radius"];
+const INTEGER_FIELDS: &[&str] = &[
+    "cpu_driver_count",
+    "car",
+    "near_view_radius",
+    "far_view_radius",
+];
 
 /// Draws the tuning panel, editing `tuning` in place.
 ///

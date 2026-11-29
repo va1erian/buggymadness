@@ -101,12 +101,15 @@ impl Game {
     /// for being seen from `eye`.
     fn buggies(&self, eye: Vec3) -> Buggies {
         let retained = self.buggy_models.is_some();
+        let car = self.car();
         Buggies {
-            player: render::buggy(&self.vehicle, None, eye, retained),
+            player: render::buggy(&self.vehicle, car, None, eye, retained),
             fleet: self
                 .cpu_drivers
                 .iter()
-                .map(|driver| render::buggy(&driver.vehicle, Some(driver.colour), eye, retained))
+                .map(|driver| {
+                    render::buggy(&driver.vehicle, car, Some(driver.colour), eye, retained)
+                })
                 .collect(),
         }
     }

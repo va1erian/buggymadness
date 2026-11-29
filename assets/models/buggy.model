@@ -1,0 +1,390 @@
+vehicle-model 1
+# The sand rail: a single-seat, rear-engined buggy on long-travel
+# suspension, its tube frame and moulded panels out in the open. See
+# src/carmodel/mod.rs for the language.
+title Sand rail
+suspension rail damper=0.26
+
+# ---------------------------------------------------------------- colours
+# Albedo; lighting and gloss do the rest.
+palette rubber 0.055,0.055,0.06
+palette rubber_worn 0.12,0.112,0.10
+palette rim 0.10,0.10,0.11
+palette spoke 0.58,0.58,0.60
+palette alloy 0.66,0.67,0.70
+palette chrome 0.86,0.87,0.89
+palette steel 0.46,0.46,0.48
+palette casting 0.46,0.46,0.45
+palette shadow 0.02,0.02,0.02
+palette cage 0.27,0.28,0.30
+palette trim 0.06,0.06,0.07
+palette engine 0.10,0.10,0.11
+palette header 0.44,0.39,0.33
+palette filter 0.72,0.10,0.07
+palette core 0.07,0.07,0.07
+palette caliper 0.86,0.62,0.12
+palette lens 1.0,0.97,0.88
+palette tail_lens 0.85,0.06,0.04
+palette livery 0.93,0.93,0.90
+palette seat 0.08,0.08,0.09
+palette suit 0.10,0.14,0.26
+palette glove 0.05,0.05,0.05
+palette harness 0.70,0.10,0.08
+palette helmet 0.92,0.92,0.90
+palette visor 0.04,0.05,0.07
+
+# ------------------------------------------------- where the frame meets
+# Main cage tube: 50 mm chromoly, a little fattened so it holds up at
+# chase-camera distance. Bracing and bumpers are thinner.
+let main 0.026
+let brace 0.018
+# The main hoop stands at z = 0.36, its roof at y = 1.24.
+point dash 0.41,0.55,-0.80
+point roof_front 0.31,1.21,-0.30
+point rear_top 0.36,0.60,1.40
+point roof_back 0.30,1.24,0.40
+point tail_rail 0.31,0.11,1.56
+point clip_top 0.30,0.48,-1.48
+point nose_rail 0.26,0,-1.58
+anchor front_shock_top 0.335,0.505,-1.25
+anchor rear_shock_top 0.395,0.615,1.02
+anchor diff 0.14,0.17,1.33
+anchor exhaust_tip 0.27,0.50,1.66
+anchor exhaust_aim 0,0.12,1
+
+# ------------------------------------------------------------ the frame
+part body
+gloss 0.6
+colour cage
+# Lower frame rail, nose to tail.
+sweep r=main bend=0.18 mirror  nose_rail 0.40,0,-0.80 0.44,0,0.36 0.40,0.06,1.20 tail_rail
+# A-pillar up through the dash, on as the roof rail back to the main hoop.
+sweep r=main bend=0.14 mirror  0.40,0,-0.80 dash roof_front roof_back
+# Side intrusion bar, bowed out to the side pod.
+sweep r=brace bend=0.2 mirror  0.41,0.30,-0.80 0.47,0.32,-0.25 0.44,0.34,0.36
+# Front clip: dash down to the nose, carrying the shock tower.
+sweep r=main bend=0.1 mirror  dash clip_top nose_rail
+# Engine cage: the hoop's shoulder back to the rear corner, the backstay
+# off the roof, and the rear upright down to the rail.
+sweep r=brace bend=0.2 mirror  0.435,0.62,0.36 0.40,0.62,0.9 rear_top
+tube r=main mirror  0.39,1.12,0.385 rear_top
+tube r=brace mirror  rear_top tail_rail
+# Gusset from the rail up to the front shock tower.
+tube r=brace mirror  0.33,0,-1.20 front_shock_top
+# The main hoop: one tube, floor to floor over the driver's head.
+sweep r=main bend=0.17  -0.44,0,0.36 -0.43,0.98,0.38 ~roof_back roof_back 0.43,0.98,0.38 0.44,0,0.36
+# Cross tubes, side to side.
+tube r=main  ~dash dash
+tube r=main  ~roof_front roof_front
+tube r=brace  ~0.435,0.62,0.37 0.435,0.62,0.37
+tube r=brace  ~rear_top rear_top
+tube r=brace  ~clip_top clip_top
+tube r=brace  ~nose_rail nose_rail
+tube r=brace  -0.40,0,-0.80 0.40,0,-0.80
+tube r=brace  -0.44,0,0.36 0.44,0,0.36
+tube r=brace  -0.40,0.06,1.20 0.40,0.06,1.20
+# Diagonal through the main hoop, and an X across the roof.
+tube r=brace  -0.43,0.05,0.36 0.38,1.16,0.39
+tube r=brace  ~roof_front roof_back
+tube r=brace  roof_front ~roof_back
+# Front bumper: a bent hoop ahead of the nose on two brackets.
+sweep r=brace*1.2 bend=0.1  -0.40,0.10,-1.60 -0.36,0.16,-1.74 0.36,0.16,-1.74 0.40,0.10,-1.60
+tube r=brace mirror  nose_rail 0.25,0.15,-1.735
+tube r=brace mirror  clip_top 0.30,0.16,-1.735
+# Rear bumper: wide, low, carrying the tail lights.
+sweep r=brace*1.2 bend=0.1  -0.52,0.32,1.56 -0.46,0.22,1.70 0.46,0.22,1.70 0.52,0.32,1.56
+tube r=brace mirror  tail_rail 0.30,0.22,1.70
+tube r=brace mirror  rear_top 0.52,0.32,1.56
+
+# ------------------------------------------------------- painted panels
+# Moulded: smooth, with a point repeated wherever an edge stays sharp.
+part paint
+gloss 1
+colour white
+# The nose: a wedge from the bumper up to the dash. Half-sections: a flat
+# floor, a crease, one sweep round the side and over a crowned top.
+loft closed caps smooth half
+  | z=-1.67 0,0.11 0.21,0.11 0.21,0.11 0.26,0.17 0.27,0.227 0.258,0.318 0.22,0.345 0.1485,0.366 0,0.37
+  | z=-1.6 0,0.08 0.27,0.08 0.27,0.08 0.32,0.14 0.33,0.242 0.318,0.368 0.28,0.415 0.1815,0.436 0,0.44
+  | z=-1.4 0,0.05 0.325,0.05 0.325,0.05 0.375,0.11 0.385,0.2525 0.373,0.41 0.335,0.475 0.2118,0.496 0,0.5
+  | z=-1.1 0,0.02 0.365,0.02 0.365,0.02 0.415,0.08 0.425,0.2697 0.413,0.464 0.375,0.55 0.2338,0.571 0,0.575
+  | z=-0.8 0,0 0.385,0 0.385,0 0.435,0.06 0.445,0.2948 0.433,0.524 0.395,0.63 0.2448,0.651 0,0.655
+# Side pods between the wheels, closing in at either end.
+loft closed caps smooth mirror
+  | z=-0.78 0.4,-0.02 0.4,-0.02 0.5,-0.02 0.5,-0.02 0.54,0.02 0.55,0.08 0.56,0.18 0.55,0.28 0.53,0.35 0.49,0.388 0.45,0.4 0.4,0.4 0.4,0.4
+  | z=-0.64 0.4,-0.02 0.4,-0.02 0.57,-0.02 0.57,-0.02 0.61,0.02 0.62,0.08 0.63,0.18 0.62,0.32 0.6,0.39 0.56,0.428 0.52,0.44 0.4,0.44 0.4,0.44
+  | z=0.18 0.4,-0.02 0.4,-0.02 0.57,-0.02 0.57,-0.02 0.61,0.02 0.62,0.08 0.63,0.18 0.62,0.31 0.6,0.38 0.56,0.418 0.52,0.43 0.4,0.43 0.4,0.43
+  | z=0.46 0.4,-0.02 0.4,-0.02 0.48,-0.02 0.48,-0.02 0.52,0.02 0.53,0.08 0.54,0.18 0.53,0.25 0.51,0.32 0.47,0.358 0.43,0.37 0.4,0.37 0.4,0.37
+# The engine bay's side panels, low between the main hoop and the tail.
+loft closed caps smooth mirror
+  | z=0.44 0.4,0.03 0.4,0.03 0.46,0.03 0.46,0.03 0.478,0.09 0.482,0.253 0.476,0.41 0.445,0.456 0.4,0.46 0.4,0.46
+  | z=1.15 0.38,0.03 0.38,0.03 0.44,0.03 0.44,0.03 0.458,0.09 0.462,0.231 0.456,0.37 0.425,0.416 0.38,0.42 0.38,0.42
+  | z=1.42 0.33,0.03 0.33,0.03 0.39,0.03 0.39,0.03 0.408,0.09 0.412,0.187 0.406,0.29 0.375,0.336 0.33,0.34 0.33,0.34
+
+# ------------------------------------------------------------- fittings
+part body
+gloss 0.5
+# Floor pan and the firewall behind the seat in bare aluminium, the
+# firewall dark so it does not read as a slab from the chase camera.
+colour alloy*0.75
+box at=0,-0.012,-0.22 half=0.42,0.012,0.58 bevel=0.006
+colour alloy*0.32
+box at=0,0.47,0.41 half=0.42,0.46,0.008 bevel=0.004
+colour alloy*0.9
+# Skid plate under the nose.
+poly -0.38,-0.025,-0.80 0.38,-0.025,-0.80 0.24,0.07,-1.64 -0.24,0.07,-1.64 normal=0,-0.9937,-0.1124
+
+# A round lamp facing +X, 0.05 across: a dark bezel and a domed lens.
+define lamp
+  gloss 0.6
+  colour trim
+  lathe sides=12  -0.05,0 -0.05,0.03 -0.02,0.05 0,0.052 0,0.052 0,0.044
+  gloss 1
+  colour lens
+  lathe sides=12  -0.004,0.044 0.006,0.03 0.01,0
+end
+# Headlights in the nose's front corners, a bar of four on the roof.
+use lamp at=0.19,0.26,-1.672 axis=0,0,-1 scale=1.1 mirror
+use lamp at=0.08,1.275,-0.32 axis=0,0,-1 scale=0.8 mirror
+use lamp at=0.24,1.275,-0.32 axis=0,0,-1 scale=0.8 mirror
+gloss 0.5
+colour trim
+box at=0,1.24,-0.295 half=0.30,0.012,0.04 bevel=0.005
+# Tail lights on the rear uprights.
+gloss 0.9
+colour tail_lens
+box at=0.335,0.46,1.50 rot=-5.73,0,0 half=0.045,0.035,0.02 bevel=0.008 mirror
+# Dark grille across the nose, between the headlights.
+gloss 0.3
+colour trim
+box at=0,0.25,-1.667 half=0.11,0.07,0.008 bevel=0.004
+
+# Livery: a racing stripe along each pod's shoulder and a white number
+# board on its side, with a dark band where a sponsor's name would go.
+gloss 1
+colour livery
+poly 0.626,0.335,-0.62 0.604,0.402,-0.62 0.604,0.392,0.18 0.626,0.325,0.18 normal=0.95,0.32,0 mirror
+gloss 0.8
+poly 0.634,0.07,-0.36 0.634,0.07,0.02 0.634,0.27,0.02 0.634,0.27,-0.36 normal=1,0,0 mirror
+colour trim
+poly 0.636,0.12,-0.33 0.636,0.12,-0.01 0.636,0.15,-0.01 0.636,0.15,-0.33 normal=1,0,0 mirror
+
+# Mirrors on stalks off the A-pillars.
+gloss 0.5
+colour trim
+tube r=0.008 sides=5 mirror  0.39,0.78,-0.69 0.50,0.80,-0.68
+group at=0.53,0.80,-0.68 rot=0,11.46,0 mirror
+  box half=0.055,0.035,0.012 bevel=0.008
+  gloss 1
+  colour chrome
+  poly -0.045,-0.026,0.0135 0.045,-0.026,0.0135 0.045,0.026,0.0135 -0.045,0.026,0.0135 normal=0,0,1
+end
+
+# The dune-buggy whip: a tall aerial off the rear corner with a pennant in
+# the car's colour, so a car can be picked out over a crest.
+gloss 0.4
+colour trim
+tube r=0.016 sides=6  0.36,0.56,1.40 0.36,0.72,1.40
+tube r=0.006 sides=4  0.36,0.62,1.40 0.42,2.57,1.56
+gloss 0.2
+poly paint  0.42,2.55,1.56 0.42,2.29,1.56 0.44,2.43,1.96
+
+# -------------------------------------------------------------- cockpit
+# Seat: a racing shell, reclined, with side bolsters and a head surround.
+gloss 0.25
+colour seat
+box at=0,0.08,0.06 half=0.22,0.07,0.24 bevel=0.04
+group at=0,0.50,0.32 rot=10.31,0,0
+  box half=0.22,0.38,0.045 bevel=0.03
+  box at=0.20,-0.08,-0.07 half=0.03,0.26,0.09 bevel=0.02 mirror
+  box at=0.16,0.32,-0.08 half=0.025,0.09,0.08 bevel=0.02 mirror
+end
+# Dash, with two gauges angled up at the driver, and the steering column.
+gloss 0.3
+colour trim
+box at=0,0.56,-0.74 rot=-20.05,0,0 half=0.38,0.06,0.07 bevel=0.02
+colour alloy
+lathe at=0.09,0.60,-0.685 axis=0,0.34,0.94 sides=10 mirror  0,0.035 0.004,0
+gloss 0.6
+colour trim
+tube r=0.018 sides=6  0,0.55,-0.72 0,0.6155,-0.4463
+# The steering wheel, its face tipped up at the driver: a rim, three
+# spokes and a boss, and the driver's gloves on it at ten to two.
+group at=0,0.63,-0.42 rot=-28.81,0,0
+  gloss 0.2
+  hoop normal=0,0,1 radius=0.145 r=0.016
+  tube r=0.012 sides=5  0,0,0 0.145,0,0
+  tube r=0.012 sides=5  0,0,0 -0.145,0,0
+  tube r=0.012 sides=5  0,0,0 0,-0.145,0
+  box half=0.045,0.045,0.02 bevel=0.01
+  colour glove
+  box at=0.1306,0.0631,0.01 half=0.035,0.045,0.035 bevel=0.015 mirror
+end
+
+# The driver: a torso of ellipses up a reclined spine, arms out to the
+# wheel, legs down into the footwell under the dash.
+gloss 0.15
+colour suit
+loft closed caps smooth
+  | 0.15,0.14,0.12 0.1214,0.14,0.1847 0.0464,0.14,0.2246 -0.0464,0.14,0.2246 -0.1214,0.14,0.1847 -0.15,0.14,0.12 -0.1214,0.14,0.0553 -0.0464,0.14,0.0154 0.0464,0.14,0.0154 0.1214,0.14,0.0553
+  | 0.165,0.3,0.16 0.1335,0.3,0.2305 0.051,0.3,0.2741 -0.051,0.3,0.2741 -0.1335,0.3,0.2305 -0.165,0.3,0.16 -0.1335,0.3,0.0895 -0.051,0.3,0.0459 0.051,0.3,0.0459 0.1335,0.3,0.0895
+  | 0.185,0.52,0.21 0.1497,0.52,0.2805 0.0572,0.52,0.3241 -0.0572,0.52,0.3241 -0.1497,0.52,0.2805 -0.185,0.52,0.21 -0.1497,0.52,0.1395 -0.0572,0.52,0.0959 0.0572,0.52,0.0959 0.1497,0.52,0.1395
+  | 0.2,0.67,0.235 0.1618,0.67,0.2938 0.0618,0.67,0.3301 -0.0618,0.67,0.3301 -0.1618,0.67,0.2938 -0.2,0.67,0.235 -0.1618,0.67,0.1762 -0.0618,0.67,0.1399 0.0618,0.67,0.1399 0.1618,0.67,0.1762
+  | 0.09,0.72,0.24 0.0728,0.72,0.2811 0.0278,0.72,0.3066 -0.0278,0.72,0.3066 -0.0728,0.72,0.2811 -0.09,0.72,0.24 -0.0728,0.72,0.1989 -0.0278,0.72,0.1734 0.0278,0.72,0.1734 0.0728,0.72,0.1989
+  | 0.055,0.77,0.21 0.0445,0.77,0.2423 0.017,0.77,0.2623 -0.017,0.77,0.2623 -0.0445,0.77,0.2423 -0.055,0.77,0.21 -0.0445,0.77,0.1777 -0.017,0.77,0.1577 0.017,0.77,0.1577 0.0445,0.77,0.1777
+sweep r=0.048 mirror  0.18,0.64,0.24 0.24,0.45,0.02 0.1306,0.6997,-0.4241
+sweep r=0.065 mirror  0.09,0.15,0.08 0.12,0.40,-0.36 0.11,0.17,-0.80
+# Harness straps over the shoulders and across the lap.
+gloss 0.2
+colour harness
+sweep r=0.018 sides=4 mirror  0.09,0.74,0.32 0.10,0.70,0.13 0.08,0.42,0.075 0.03,0.24,0.05
+tube r=0.02 sides=4  -0.15,0.20,0.03 0.15,0.20,0.03
+# Helmet: a lathe round the vertical, neck opening to crown, so the visor
+# and stripe are bands of height and heading (180 looks forwards).
+point head 0,0.88,0.17
+gloss 1
+colour helmet
+lathe at=head axis=0,1,0 sides=16  -0.125,0.07 -0.118,0.112 -0.085,0.138 -0.035,0.148 0.015,0.150 0.060,0.138 0.100,0.108 0.128,0.065 0.140,0
+colour visor
+lathe at=head axis=0,1,0 sides=8 arc=119.84,240.16  -0.045,0.1455 -0.035,0.1505 0.015,0.1525 0.05,0.145
+# A stripe over the crown, brow to nape, in the car's colour.
+lathe paint at=head axis=0,1,0 sides=2 arc=-11.46,11.46  0.06,0.1407 0.1,0.1103 0.128,0.0668 0.14,0.001
+lathe paint at=head axis=0,1,0 sides=2 arc=168.54,191.46  0.06,0.1407 0.1,0.1103 0.128,0.0668 0.14,0.001
+
+# --------------------------------------------------------------- engine
+# An air-cooled flat four on a transaxle.
+gloss 0.5
+colour casting
+box at=0,0.17,1.33 half=0.14,0.11,0.12 bevel=0.03
+lathe at=0,0.21,1.06 axis=0,0,1  0,0 0,0.15 0,0.15 0.16,0.10 0.16,0.10 0.16,0
+box at=0,0.32,0.86 half=0.15,0.15,0.21 bevel=0.04
+# Finned barrels, two a side, and the heads capping them.
+gloss 0.35
+colour engine
+define barrel
+  lathe sides=10  0,0.05 0.02,0.05 0.02,0.074 0.032,0.074 0.032,0.05 0.05,0.05 0.05,0.074 0.062,0.074 0.062,0.05
+    0.08,0.05 0.08,0.074 0.092,0.074 0.092,0.05 0.11,0.05 0.11,0.074 0.122,0.074 0.122,0.05 0.14,0.05
+end
+use barrel at=0.15,0.32,0.76 mirror
+use barrel at=0.15,0.32,0.97 mirror
+box at=0.32,0.32,0.865 half=0.035,0.09,0.2 bevel=0.02 mirror
+# Fan shroud over the top, and the fan's scroll at its front.
+box at=0,0.53,0.84 half=0.22,0.07,0.15 bevel=0.05
+lathe at=0,0.56,0.66 axis=0,0,1 sides=14  0,0 0,0.10 0,0.10 0.06,0.11 0.06,0.11 0.06,0
+# Pleated air filter with a polished lid.
+gloss 0.2
+colour filter
+lathe at=0,0.60,1.05 axis=0,1,0 sides=14  0,0 0,0.075 0.012,0.085 0.021,0.08 0.03,0.085 0.039,0.08
+  0.048,0.085 0.057,0.08 0.066,0.085 0.075,0.08 0.084,0.085 0.093,0.08 0.10,0.075
+gloss 1
+colour chrome
+lathe at=0,0.70,1.05 axis=0,1,0 sides=14  0,0.09 0.012,0.085 0.02,0.04 0.022,0
+# Headers out of the bottom of each head, swept back under the engine and
+# up to megaphone tips through the rear bumper.
+gloss 0.8
+colour header
+sweep r=0.026 sides=7 bend=0.08 steps=3 mirror  0.32,0.22,0.74 0.34,0.12,0.86 0.33,0.12,1.28 0.29,0.30,1.42 0.27,0.4809,1.5011
+gloss 1
+colour chrome
+rod r=0.032 r_to=0.046 mirror  0.27,0.4809,1.5011 exhaust_tip
+gloss 0
+colour shadow
+rod r=0.04 mirror  exhaust_tip 0.27,0.5002,1.662
+# The oil cooler: a core in a polished frame leaning back above the
+# engine, a fan behind it, hoses down to the engine.
+group at=0,0.94,0.72 rot=42.97,0,0
+  gloss 0.8
+  colour alloy
+  box half=0.27,0.16,0.03 bevel=0.01
+  gloss 0.2
+  colour core
+  box half=0.24,0.135,0.034 bevel=0.002
+  colour trim
+  lathe at=0,0,0.035 axis=0,0,1 sides=14  0,0 0,0.12 0,0.12 0.05,0.12 0.05,0.12 0.05,0
+end
+gloss 0.2
+colour trim
+sweep r=0.018 sides=6 bend=0.08 steps=3 mirror  0.2,0.8376,0.6246 0.2,0.6376,0.6246 0.14,0.5,0.95
+
+# ---------------------------------------------------------------- wheel
+# A knobbly off-road tyre on a beadlock rim: carcass, a staggered centre
+# row of tread blocks and shoulder blocks half a pitch out of step.
+part wheel
+gloss 0.12
+colour rubber
+lathe sides=28  -0.1155,0.205 -0.135,0.24 -0.1477,0.29 -0.15,0.33 -0.1447,0.36 -0.1305,0.384 -0.105,0.394 -0.045,0.396
+  0.045,0.396 0.105,0.394 0.1305,0.384 0.1447,0.36 0.15,0.33 0.1477,0.29 0.135,0.24 0.1155,0.205
+bar 0.035,0,0.392 0.035,0,wheel_radius w=0.0656 w_to=0.0549 t=0.08 t_to=0.0624 up=1,0,0 open end=rubber_worn around=9
+bar -0.035,0,0.392 -0.035,0,wheel_radius w=0.0656 w_to=0.0549 t=0.08 t_to=0.0624 up=1,0,0 open end=rubber_worn around=9 around_phase=20
+bar 0.111,0,0.384 0.111,0,wheel_radius w=0.0589 w_to=0.0503 t=0.064 t_to=0.0499 up=1,0,0 open end=rubber_worn around=18 around_phase=10 mirror
+# The rim: a dished, dark six-spoke wheel behind a polished beadlock ring,
+# the brake disc showing between the spokes.
+gloss 0.9
+colour alloy
+lathe sides=24  0.096,0.245 0.126,0.245 0.126,0.245 0.126,0.193 0.126,0.193 0.106,0.189
+gloss 0.55
+colour rim
+lathe sides=24  0.106,0.189 0.02,0.185 0.02,0.185 0.02,0.16
+bar 0.055,0,0.06 0.02,0,0.175 w=0.036 w_to=0.052 t=0.024 up=1,0,0 open face=spoke around=6
+colour spoke
+lathe sides=12  0.03,0.075 0.068,0.072 0.068,0.072 0.068,0.05 0.068,0.05 0.088,0.036 0.092,0
+gloss 0.7
+colour steel
+lathe sides=24  -0.02,0.17 -0.02,0.07
+gloss 0
+colour shadow
+lathe sides=12  -0.06,0.185 -0.06,0
+# Bolt heads round the beadlock ring, and the wheel nuts.
+gloss 0.9
+colour chrome
+poly 0.132,-0.0065,0.2125 0.132,0.0065,0.2125 0.132,0.0065,0.2255 0.132,-0.0065,0.2255 normal=1,0,0 around=16 around_phase=11.25
+rod r=0.011 r_to=0.009 sides=6 around=5  0.068,0.06,0 0.084,0.06,0
+
+# The distant wheel: a smooth tyre and a plain rim.
+part wheel_far
+gloss 0.12
+colour rubber*1.3
+lathe sides=14  -0.1155,0.205 -0.135,0.24 -0.1477,0.29 -0.15,0.33 -0.1447,0.36 -0.1305,0.384 -0.105,0.42 -0.045,0.42
+  0.045,0.42 0.105,0.42 0.1305,0.384 0.1447,0.36 0.15,0.33 0.1477,0.29 0.135,0.24 0.1155,0.205
+gloss 0.9
+colour alloy
+lathe sides=12  0.096,0.245 0.126,0.245 0.126,0.245 0.126,0.193 0.126,0.193 0.106,0.189
+gloss 0.55
+colour rim
+lathe sides=12  0.106,0.189 0.02,0.185 0.02,0.185 0.02,0.16
+bar 0.055,0,0.06 0.02,0,0.175 w=0.036 w_to=0.052 t=0.024 up=1,0,0 open face=spoke around=6
+colour spoke
+lathe sides=6  0.03,0.075 0.068,0.072 0.068,0.072 0.068,0.05 0.068,0.05 0.088,0.036 0.092,0
+gloss 0.7
+colour steel
+lathe sides=12  -0.02,0.17 -0.02,0.07
+gloss 0
+colour shadow
+lathe sides=6  -0.06,0.185 -0.06,0
+
+# ----------------------------------------------------------- suspension
+# The rigid pieces; the arms, shafts and springs between them are drawn
+# afresh each frame from the wheel's travel.
+part caliper
+gloss 0.8
+colour caliper
+box at=-0.02,0.07,0.115 rot=-31.51,0,0 half=0.022,0.045,0.03 bevel=0.01
+
+part carrier
+gloss 0.5
+colour casting
+box half=0.03,0.12,0.11 bevel=0.015
+
+part damper
+gloss 0.6
+colour alloy
+rod r=0.033  0,0,0 0.26,0,0
+colour casting
+rod r=0.022 sides=6  -0.01,0,0 0.03,0,0
+rod r=0.05  0.22,0,0 0.228,0,0
+
+part foot
+gloss 0.6
+colour casting
+rod r=0.02 sides=6  -0.01,0,0 0.03,0,0
+rod r=0.05  0.042,0,0 0.05,0,0

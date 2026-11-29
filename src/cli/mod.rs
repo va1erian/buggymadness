@@ -66,6 +66,9 @@ pub(crate) struct Options {
     /// <preset>` and/or `--world-scale key=value,...`, overriding the
     /// tuning panel's "World" group. `None` leaves the panel in charge.
     pub(crate) world_scale: Option<WorldScale>,
+    /// The car to drive, by model name (`--car stratos`), over the saved
+    /// choice.
+    pub(crate) car: Option<String>,
 }
 
 pub(crate) fn parse_args() -> Options {
@@ -93,6 +96,7 @@ pub(crate) fn parse_args() -> Options {
         race_tour: false,
         textures: false,
         world_scale: None,
+        car: None,
     };
     let mut args = std::env::args().skip(1).peekable();
     let mut world_preset: Option<WorldScale> = None;
@@ -120,6 +124,7 @@ pub(crate) fn parse_args() -> Options {
             "--map" => options.map = true,
             "--race-tour" => options.race_tour = true,
             "--textures" => options.textures = true,
+            "--car" => options.car = Some(args.next().unwrap_or_default()),
             "--race-sim" => {
                 options.race_sim = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(10));
             }

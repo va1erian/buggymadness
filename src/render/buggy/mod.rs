@@ -1,12 +1,12 @@
-//! The buggy: a single-seat, rear-engined sand rail on long-travel
-//! suspension, modelled part by part.
+//! The cars: each a model read from its text description (see
+//! [`crate::carmodel`]), drawn in its current pose.
 //!
-//! Most of it never changes shape - frame, fittings, driver, engine, a
-//! wheel - so those are built once, in body space, into templates
-//! ([`Templates`]), uploaded to the GPU once ([`BuggyModels`]) and drawn
-//! every frame at a model matrix per car and per wheel. That is most of the
-//! twenty thousand vertices; rebuilding or even re-uploading them per car
-//! per pass cost more than a millisecond a frame with the fleet on screen.
+//! Most of a car never changes shape - body, fittings, driver, a wheel - so
+//! those are built once, in body space, into templates ([`Templates`]),
+//! uploaded to the GPU once ([`BuggyModels`]) and drawn every frame at a
+//! model matrix per car and per wheel. That is most of the twenty thousand
+//! vertices; rebuilding or even re-uploading them per car per pass cost more
+//! than a millisecond a frame with the fleet on screen.
 //!
 //! What is left is built on the CPU each frame: the suspension, since its
 //! arms, springs and tie rods follow every wheel's travel and steer, and the
@@ -19,58 +19,15 @@ use std::sync::OnceLock;
 use macroquad::math::{Mat3, Mat4, Quat, Vec3};
 use macroquad::models::{Mesh, Vertex};
 
+use crate::carmodel::{Car, Model, Slot};
 use crate::gpu::GpuMesh;
 use crate::mesh::MeshBuilder;
 use crate::vehicle::Vehicle;
 
-mod body;
-mod driver;
-mod engine;
-mod frame;
-mod shapes;
 mod suspension;
-mod wheel;
 
 #[cfg(test)]
 mod tests;
-
-/// Colours, as albedo. Lighting and gloss do the rest.
-mod palette {
-    use macroquad::math::Vec3;
-    const fn c(r: f32, g: f32, b: f32) -> Vec3 {
-        Vec3::new(r, g, b)
-    }
-    pub const RUBBER: Vec3 = c(0.055, 0.055, 0.06);
-    /// Tread block tops, scuffed and dusty.
-    pub const RUBBER_WORN: Vec3 = c(0.12, 0.112, 0.10);
-    pub const RIM: Vec3 = c(0.10, 0.10, 0.11);
-    /// The machined faces of the spokes and hub.
-    pub const SPOKE: Vec3 = c(0.58, 0.58, 0.60);
-    pub const ALLOY: Vec3 = c(0.66, 0.67, 0.70);
-    pub const CHROME: Vec3 = c(0.86, 0.87, 0.89);
-    pub const STEEL: Vec3 = c(0.46, 0.46, 0.48);
-    pub const CASTING: Vec3 = c(0.46, 0.46, 0.45);
-    /// Inside the wheel, where no light reaches.
-    pub const SHADOW: Vec3 = c(0.02, 0.02, 0.02);
-    pub const CAGE: Vec3 = c(0.27, 0.28, 0.30);
-    pub const ARMS: Vec3 = c(0.32, 0.33, 0.35);
-    pub const TRIM: Vec3 = c(0.06, 0.06, 0.07);
-    pub const ENGINE: Vec3 = c(0.10, 0.10, 0.11);
-    pub const HEADER: Vec3 = c(0.44, 0.39, 0.33);
-    pub const FILTER: Vec3 = c(0.72, 0.10, 0.07);
-    pub const CORE: Vec3 = c(0.07, 0.07, 0.07);
-    pub const SPRING: Vec3 = c(0.92, 0.72, 0.10);
-    pub const CALIPER: Vec3 = c(0.86, 0.62, 0.12);
-    pub const LENS: Vec3 = c(1.0, 0.97, 0.88);
-    pub const TAIL_LENS: Vec3 = c(0.85, 0.06, 0.04);
-    pub const LIVERY: Vec3 = c(0.93, 0.93, 0.90);
-    pub const SEAT: Vec3 = c(0.08, 0.08, 0.09);
-    pub const SUIT: Vec3 = c(0.10, 0.14, 0.26);
-    pub const GLOVE: Vec3 = c(0.05, 0.05, 0.05);
-    pub const HARNESS: Vec3 = c(0.70, 0.10, 0.08);
-    pub const HELMET: Vec3 = c(0.92, 0.92, 0.90);
-    pub const VISOR: Vec3 = c(0.04, 0.05, 0.07);
-}
 
 /// The default body colour, for the player's car.
 const BODY_COLOUR: Vec3 = Vec3::new(0.86, 0.28, 0.10);
@@ -86,17 +43,44 @@ struct Part {
     indices: Vec<u16>,
 }
 
-impl From<MeshBuilder> for Part {
-    fn from(b: MeshBuilder) -> Self {
+impl From<&MeshBuilder> for Part {
+    fn from(b: &MeshBuilder) -> Self {
         Self {
-            vertices: b.vertices,
-            indices: b.indices,
+            vertices: b.vertices.clone(),
+            indices: b.indices.clone(),
         }
     }
 }
 
-/// Everything about the buggy that is the same from one frame to the next.
+impl Part {
+    /// The mirror image across x = 0, wound the other way round so it
+    /// still faces out.
+    fn mirrored(&self) -> Part {
+        let vertices = self
+            .vertices
+            .iter()
+            .map(|v| {
+                let mut v = *v;
+                v.position.x = -v.position.x;
+                v.normal.x = -v.normal.x;
+                v
+            })
+            .collect();
+        let indices = self
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|t| [t[0], t[2], t[1]])
+            .collect();
+        Part { vertices, indices }
+    }
+}
+
+/// Everything about a car that is the same from one frame to the next.
 struct Templates {
+    /// The name the game shows.
+    title: String,
     /// Painted panels, in white.
     paint: Part,
     /// Everything else on the body, in its own colours.
@@ -106,44 +90,52 @@ struct Templates {
     wheel_far: Part,
     /// The suspension's rigid pieces, copied into each frame's mesh.
     suspension: suspension::Parts,
+    /// Where the boost flame comes out (the right-hand tip; mirrored for
+    /// the left), and which way it points.
+    exhaust: Option<(Vec3, Vec3)>,
 }
 
-fn templates() -> &'static Templates {
-    static TEMPLATES: OnceLock<Templates> = OnceLock::new();
-    TEMPLATES.get_or_init(|| {
-        let mut paint = MeshBuilder::new();
-        let mut fixed = MeshBuilder::new();
-        body::panels(&mut paint);
-        body::fittings(&mut fixed, &mut paint);
-        frame::frame(&mut fixed);
-        driver::cockpit(&mut fixed, &mut paint);
-        engine::engine(&mut fixed);
-        let mut wheel = MeshBuilder::new();
-        wheel::wheel(&mut wheel);
-        let mut wheel_far = MeshBuilder::new();
-        wheel::wheel_far(&mut wheel_far);
-        Templates {
-            paint: paint.into(),
-            fixed: fixed.into(),
-            wheel: wheel.into(),
-            wheel_far: wheel_far.into(),
-            suspension: suspension::Parts::build(),
+impl Templates {
+    fn build(model: &Model) -> Self {
+        let exhaust = model.anchor("exhaust_tip").zip(model.anchor("exhaust_aim"));
+        Self {
+            title: model.title.clone(),
+            paint: model.part(Slot::Paint).into(),
+            fixed: model.part(Slot::Body).into(),
+            wheel: model.part(Slot::Wheel).into(),
+            wheel_far: model.part(Slot::WheelFar).into(),
+            suspension: suspension::Parts::build(model),
+            exhaust,
         }
-    })
+    }
 }
 
-/// The rigid templates on the GPU. Created and dropped on the main thread,
-/// like every [`GpuMesh`].
+/// Every car's templates, in [`Car::ALL`] order, read on first use.
+fn templates(car: Car) -> &'static Templates {
+    static TEMPLATES: OnceLock<Vec<Templates>> = OnceLock::new();
+    &TEMPLATES.get_or_init(|| {
+        Car::ALL
+            .iter()
+            .map(|car| Templates::build(&car.load()))
+            .collect()
+    })[car.index()]
+}
+
+/// The name of `car`, as its model gives it.
+pub fn car_title(car: Car) -> &'static str {
+    &templates(car).title
+}
+
+/// The rigid templates on the GPU, for every car. Created and dropped on
+/// the main thread, like every [`GpuMesh`].
 pub struct BuggyModels {
-    body: GpuMesh,
-    wheel: GpuMesh,
-    wheel_far: GpuMesh,
+    /// Body, wheel and distant wheel, per car.
+    cars: Vec<[GpuMesh; 3]>,
 }
 
 impl BuggyModels {
     /// Uploads the templates; `None` if the GPU path is unavailable.
     pub fn upload() -> Option<Self> {
-        let t = templates();
         let up = |part: &Part| {
             let mesh = Mesh {
                 vertices: part.vertices.clone(),
@@ -152,26 +144,31 @@ impl BuggyModels {
             };
             GpuMesh::upload(&mesh, None)
         };
-        Some(Self {
-            body: up(&t.fixed)?,
-            wheel: up(&t.wheel)?,
-            wheel_far: up(&t.wheel_far)?,
-        })
+        let cars = Car::ALL
+            .iter()
+            .map(|&car| {
+                let t = templates(car);
+                Some([up(&t.fixed)?, up(&t.wheel)?, up(&t.wheel_far)?])
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { cars })
     }
 }
 
-/// Which rigid template a [`Buggy`] places.
+/// Which rigid template a [`Buggy`] places, as an index into its car's
+/// three in [`BuggyModels`].
 #[derive(Clone, Copy)]
 enum Rigid {
-    Body,
-    Wheel,
-    WheelFar,
+    Body = 0,
+    Wheel = 1,
+    WheelFar = 2,
 }
 
 /// One car, ready to draw this frame: the mesh built on the CPU, plus the
 /// rigid templates to draw from the GPU and where.
 pub struct Buggy {
     pub mesh: Mesh,
+    car: Car,
     placed: Vec<(Rigid, Mat4)>,
 }
 
@@ -181,14 +178,10 @@ impl Buggy {
         &'a self,
         models: &'a BuggyModels,
     ) -> impl Iterator<Item = (&'a GpuMesh, Mat4)> + 'a {
-        self.placed.iter().map(move |&(part, at)| {
-            let mesh = match part {
-                Rigid::Body => &models.body,
-                Rigid::Wheel => &models.wheel,
-                Rigid::WheelFar => &models.wheel_far,
-            };
-            (mesh, at)
-        })
+        let meshes = &models.cars[self.car.index()];
+        self.placed
+            .iter()
+            .map(move |&(part, at)| (&meshes[part as usize], at))
     }
 }
 
@@ -226,19 +219,25 @@ fn transform_from(out: &mut MeshBuilder, first: usize, pos: Vec3, rot: Quat) {
 /// the output is allocated once.
 const SUSPENSION_VERTICES: usize = 4_000;
 
-/// The whole buggy model as one mesh, in its current pose, in the default
-/// body colour, detailed for being seen from `eye`.
+/// The whole of `car` as one mesh, in its current pose, in the default body
+/// colour, detailed for being seen from `eye`.
 #[cfg(test)]
-pub fn buggy_mesh(vehicle: &Vehicle, eye: Vec3) -> Mesh {
-    buggy(vehicle, None, eye, false).mesh
+pub fn buggy_mesh(vehicle: &Vehicle, car: Car, eye: Vec3) -> Mesh {
+    buggy(vehicle, car, None, eye, false).mesh
 }
 
-/// Builds the buggy in its current pose, detailed for being seen from
+/// Builds `car` in the vehicle's current pose, detailed for being seen from
 /// `eye`, painted `body_colour` (or the player's colour) so a fleet of CPU
 /// drivers can be told apart at a glance. With `retained`, the rigid parts
 /// are left to [`Buggy::placed`]; without, everything is in the mesh.
-pub fn buggy(vehicle: &Vehicle, body_colour: Option<Vec3>, eye: Vec3, retained: bool) -> Buggy {
-    let t = templates();
+pub fn buggy(
+    vehicle: &Vehicle,
+    car: Car,
+    body_colour: Option<Vec3>,
+    eye: Vec3,
+    retained: bool,
+) -> Buggy {
+    let t = templates(car);
     let body_colour = body_colour.unwrap_or(BODY_COLOUR);
     let mut placed = Vec::new();
     let (pos, rot) = (vehicle.pos, vehicle.rot);
@@ -291,29 +290,30 @@ pub fn buggy(vehicle: &Vehicle, body_colour: Option<Vec3>, eye: Vec3, retained: 
         }
     }
 
-    if vehicle.boosting {
-        add_exhaust_flame(&mut out, vehicle);
+    if let (true, Some(exhaust)) = (vehicle.boosting, t.exhaust) {
+        add_exhaust_flame(&mut out, vehicle, exhaust);
     }
 
     Buggy {
         mesh: out.finish(),
+        car,
         placed,
     }
 }
 
 /// Jets of flame out of both exhaust tips while the boost is lit.
-fn add_exhaust_flame(builder: &mut MeshBuilder, vehicle: &Vehicle) {
+fn add_exhaust_flame(builder: &mut MeshBuilder, vehicle: &Vehicle, (tip, aim): (Vec3, Vec3)) {
     const CORE: Vec3 = Vec3::new(1.0, 0.92, 0.60);
     const FLAME: Vec3 = Vec3::new(1.0, 0.42, 0.08);
 
     // Flicker from the wheel spin, which is already a fast-moving value; no need
     // to thread a clock in just for this.
     let flicker = 0.7 + 0.3 * (vehicle.wheels[2].spin * 7.0).sin();
-    let aim = Quat::from_rotation_arc(Vec3::Z, engine::EXHAUST_AIM.normalize());
+    let aim = Quat::from_rotation_arc(Vec3::Z, aim.normalize_or(Vec3::Z));
 
     builder.glowing(|builder| {
         for sx in [-1.0, 1.0] {
-            let tip = engine::EXHAUST_TIP * Vec3::new(sx, 1.0, 1.0);
+            let tip = tip * Vec3::new(sx, 1.0, 1.0);
             for (index, length) in [(0usize, 0.5), (1, 0.95)] {
                 let taper = 1.0 - index as f32 * 0.4;
                 let half = length * flicker * 0.5;

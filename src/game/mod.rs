@@ -250,6 +250,17 @@ impl Game {
         self.message = Some((text.into(), seconds));
     }
 
+    /// The car the race is run in: `--car` if given, else the saved choice.
+    pub(crate) fn car(&self) -> crate::carmodel::Car {
+        crate::carmodel::Car::chosen()
+            .unwrap_or_else(|| crate::carmodel::Car::from_index(self.tuning.car.round() as usize))
+    }
+
+    /// The name of the car the race is run in.
+    pub(crate) fn car_title(&self) -> &'static str {
+        crate::render::car_title(self.car())
+    }
+
     /// Takes the F9 screenshot request, if one was made this frame - a
     /// one-shot read, so the outer loop that owns the actual capture (see
     /// [`save_screenshot`]) fires at most once per press.
