@@ -2,13 +2,18 @@
 
 use super::*;
 
-/// The steepest the stamped circuit climbs over any 8 m of centreline.
+/// The steepest the stamped circuit climbs over any 8 m of centreline away
+/// from its set pieces, which may be steeper (see `features`' own tests).
 fn steepest(terrain: &Terrain) -> (f32, Vec2) {
     let route = Route::new(terrain.race_circuit().unwrap().to_vec(), true).unwrap();
     let mut worst = (0.0f32, Vec2::ZERO);
     let mut s = 0.0;
     while s < route.length() {
         let (a, b) = (route.at(s).0, route.at(s + 8.0).0);
+        if terrain.in_feature(a, 45.0) {
+            s += 2.0;
+            continue;
+        }
         let grade =
             (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs() / a.distance(b).max(1e-3);
         if grade > worst.0 {

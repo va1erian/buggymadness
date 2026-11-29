@@ -27,6 +27,18 @@ fn comes_near(polyline: &[Vec2], other: &[Vec2], distance: f32) -> bool {
         .any(|p| b.iter().any(|q| p.distance_squared(*q) < d2))
 }
 
+/// Whether `polyline` runs over ground a set piece raises or through a
+/// town's grid.
+fn crosses_plans(polyline: &[Vec2], layout: &crate::world::circuit::features::Layout) -> bool {
+    polyline.windows(2).any(|pair| {
+        let steps = (pair[0].distance(pair[1]) / 8.0).ceil().max(1.0) as usize;
+        (0..=steps).any(|k| {
+            let p = pair[0].lerp(pair[1], k as f32 / steps as f32);
+            layout.lift(p) > 0.5 || layout.towns.iter().any(|t| t.frame.contains(p, 30.0))
+        })
+    })
+}
+
 /// Widest a ribbon column may be, in metres.
 const RIBBON_COLUMN_STEP: f32 = 3.0;
 
@@ -36,8 +48,18 @@ impl Terrain {
     /// its ribbon after every other road's (so where it meets the circuit,
     /// the circuit wins), and its centreline - linked to nothing, like the
     /// circuit's, so the network's lap finder never takes it.
-    fn add_forks(&mut self, circuit: &[CrossSection], former: &[Vec<Vec2>]) {
-        let network: Vec<Vec<Vec2>> = self.road_centrelines.iter().skip(1).cloned().collect();
+    ///
+    /// `network_lines` is how many centrelines there were before any town's
+    /// streets were added: the circuit's and the network's own. A side road
+    /// joins only the network's.
+    fn add_forks(&mut self, circuit: &[CrossSection], former: &[Vec<Vec2>], network_lines: usize) {
+        let network: Vec<Vec<Vec2>> = self
+            .road_centrelines
+            .iter()
+            .take(network_lines)
+            .skip(1)
+            .cloned()
+            .collect();
         let spurs = crate::world::structures::forks::plan(
             self,
             circuit,
@@ -64,6 +86,37 @@ impl Terrain {
             self.road_links.push((usize::MAX, usize::MAX));
             self.structures.forks.push(spur.fork);
         }
+    }
+
+    /// Lays a town's side streets (see [`crate::world::settlements::lay_streets`])
+    /// into the world the way [`Self::add_forks`] lays a side road, and
+    /// returns their cross-sections for the town's buildings to line.
+    fn add_streets(
+        &mut self,
+        plan: &crate::world::settlements::TownPlan,
+        circuit: &[CrossSection],
+    ) -> Vec<Vec<CrossSection>> {
+        let streets = crate::world::settlements::lay_streets(self, plan, circuit);
+        let mut sections = Vec::with_capacity(streets.len());
+        for street in streets {
+            self.field.overlay_mut().merge(street.overlay);
+            let rows: Vec<(Vec2, Vec2, f32)> = street
+                .sections
+                .iter()
+                .map(|s| (s.pos, s.normal, s.extent))
+                .collect();
+            if let Some(ribbon) = Ribbon::from_rows(
+                &rows,
+                crate::world::roads::GRADED.half_width,
+                RIBBON_COLUMN_STEP,
+            ) {
+                self.road_ribbons.push(ribbon);
+            }
+            self.road_centrelines.push(street.stations);
+            self.road_links.push((usize::MAX, usize::MAX));
+            sections.push(street.sections);
+        }
+        sections
     }
 
     /// Derives a terrain flavour from the seed, so different seeds give visibly
@@ -94,6 +147,7 @@ impl Terrain {
             race_circuit: None,
             race_dirt: DirtSectors::default(),
             towns: Vec::new(),
+            circuit_features: Vec::new(),
             structures: Structures::default(),
         };
 
@@ -114,13 +168,28 @@ impl Terrain {
         // network's own roads give way to it wherever they would come near,
         // so the circuit never shares ground with a junction or a crossing.
         crate::loading::stage(crate::loading::CIRCUIT);
-        let circuit = crate::world::circuit::generate(&terrain);
+        let routed = crate::world::circuit::generate(&terrain);
+        // The towns' street grids and the set pieces are spliced into the
+        // routed lap, and the landforms under the set pieces raised into the
+        // ground before anything is built on it.
+        let layout = routed
+            .as_ref()
+            .map(|points| crate::world::circuit::features::plan(&terrain, points))
+            .unwrap_or_default();
+        crate::world::circuit::features::apply_sculpts(&mut terrain.field, &layout.sculpts);
+        terrain.circuit_features = layout.features.clone();
+        let circuit = routed.map(|_| layout.points.clone());
         // The roads left out are remembered: a fork may run out along one.
+        // A road over a raised landform or through a town's grid goes too:
+        // it was routed over ground that is no longer there.
         let mut former = Vec::new();
         if let Some(circuit) = &circuit {
             let (near, far): (Vec<_>, Vec<_>) = std::mem::take(&mut network.edges)
                 .into_iter()
-                .partition(|edge| comes_near(&edge.polyline, circuit, CIRCUIT_CLEARANCE));
+                .partition(|edge| {
+                    comes_near(&edge.polyline, circuit, CIRCUIT_CLEARANCE)
+                        || crosses_plans(&edge.polyline, &layout)
+                });
             network.edges = far;
             former = near.into_iter().map(|edge| edge.polyline).collect();
         }
@@ -141,10 +210,11 @@ impl Terrain {
             let (surface, dirt, structures) = crate::world::road_geometry::stamp_circuit(
                 &terrain,
                 circuit,
+                &layout.zones,
                 &crate::world::circuit::RACE,
                 &mut stamped.overlay,
                 &mut |sections| {
-                    sites = crate::world::settlements::site(&terrain, sections);
+                    sites = crate::world::settlements::site(&layout.towns, sections);
                     sites.iter().map(|site| site.span).collect()
                 },
             );
@@ -198,7 +268,14 @@ impl Terrain {
         // floor level off its own finished pad.
         crate::loading::stage(crate::loading::TOWNS);
         if let Some(sections) = &circuit_sections {
-            let mut towns = crate::world::settlements::build(&terrain, sections, &sites);
+            // Each town's side streets first, so its buildings keep off them
+            // and line them.
+            let network_lines = terrain.road_centrelines.len();
+            let streets: Vec<Vec<Vec<CrossSection>>> = sites
+                .iter()
+                .map(|site| terrain.add_streets(&site.plan, sections))
+                .collect();
+            let mut towns = crate::world::settlements::build(&terrain, sections, &sites, &streets);
             let pads = crate::world::terrain_adapt::adapt(
                 &terrain,
                 &crate::world::settlements::footprints(&towns),
@@ -210,7 +287,7 @@ impl Terrain {
             // The forks, last: each side road keeps clear of the towns just
             // built, and runs on to join a network road where one is near.
             crate::loading::stage(crate::loading::FORKS);
-            terrain.add_forks(sections, &former);
+            terrain.add_forks(sections, &former, network_lines);
         }
         terrain.structures.build_walls();
 

@@ -13,9 +13,9 @@ pub(crate) struct Contact {
 
 impl Town {
     /// Whether `p` is within the built-up area, give or take `margin`
-    /// metres: on the main street between its pavements, or in the yards and
-    /// lanes round its buildings. Measured from the street and the buildings
-    /// themselves, not a band either side of the street, so another stretch
+    /// metres: on one of its streets between the pavements, or in the yards and
+    /// lanes round its buildings. Measured from the streets and the buildings
+    /// themselves, not a band either side of them, so another stretch
     /// of road passing behind a town is not counted as in it.
     pub(crate) fn contains(&self, p: Vec2, margin: f32) -> bool {
         /// How far round a building its yard and lanes count as town.
@@ -25,8 +25,9 @@ impl Town {
             return false;
         }
         let street = PAVEMENT + margin;
-        self.spine
-            .windows(2)
+        std::iter::once(&self.spine)
+            .chain(&self.streets)
+            .flat_map(|line| line.windows(2))
             .any(|pair| segment_distance(p, pair[0].pos, pair[1].pos) <= street)
             || self
                 .buildings

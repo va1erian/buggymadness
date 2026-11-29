@@ -181,20 +181,15 @@ fn frontage_gap(kind: Kind, rng: &mut Rng, core: f32) -> f32 {
     }
 }
 
-/// Distance between cross streets and their width, for the kinds that have
-/// them.
-fn cross_streets(kind: Kind) -> Option<((f32, f32), f32)> {
-    match kind {
-        Kind::Village => None,
-        Kind::Town => Some(((55.0, 80.0), 9.0)),
-        Kind::City => Some(((50.0, 70.0), 11.0)),
-    }
-}
-
-/// Grows every settlement in `sites` along the stamped circuit `sections`.
-/// A site where too few buildings fit is dropped.
-pub(crate) fn build(terrain: &Terrain, sections: &[CrossSection], sites: &[Site]) -> Vec<Town> {
-    let s = arc_lengths(sections);
+/// Grows every settlement in `sites` along the stamped circuit `sections`
+/// and, index for index, its stamped side `streets`. A site where too few
+/// buildings fit is dropped.
+pub(crate) fn build(
+    terrain: &Terrain,
+    sections: &[CrossSection],
+    sites: &[Site],
+    streets: &[Vec<Vec<CrossSection>>],
+) -> Vec<Town> {
     let roads: Vec<Road> = terrain
         .road_centrelines()
         .iter()
@@ -208,141 +203,173 @@ pub(crate) fn build(terrain: &Terrain, sections: &[CrossSection], sites: &[Site]
     sites
         .iter()
         .enumerate()
-        .filter_map(|(k, site)| grow(terrain, sections, &s, &roads, site, k as u64))
+        .filter_map(|(k, site)| {
+            let side = streets.get(k).map_or(&[][..], Vec::as_slice);
+            grow(terrain, sections, &roads, site, side, k as u64)
+        })
+        .collect()
+}
+
+/// One settlement's buildings as they are laid.
+struct Grower<'a> {
+    terrain: &'a Terrain,
+    roads: &'a [Road<'a>],
+    plan: &'a TownPlan,
+    rng: Rng,
+    buildings: Vec<Building>,
+    reach: f32,
+    church: bool,
+}
+
+impl Grower<'_> {
+    /// How far towards the town's centre `p` is, from 0 at the edge of its
+    /// grid to 1 at the middle.
+    fn core(&self, p: Vec2) -> f32 {
+        let l = self.plan.frame.local(p);
+        let (hu, hv) = (self.plan.frame.u.1, self.plan.frame.w.1);
+        (1.0 - (l.x.abs() / hu).max(l.y.abs() / hv)).clamp(0.0, 1.0)
+    }
+
+    /// Lays a frontage along both sides of the street `sections` between
+    /// arc lengths `lo` and `hi` (`s` holds each section's arc length).
+    fn frontage(&mut self, sections: &[CrossSection], s: &[f32], (lo, hi): (f32, f32), main: bool) {
+        let kind = self.plan.kind;
+        for side in [1.0f32, -1.0] {
+            let mut cursor = lo + self.rng.range(0.0, 4.0);
+            while cursor < hi - 6.0 {
+                let core = self.core(sections[index_at(s, cursor)].pos);
+                let mut first = plot(kind, &mut self.rng, core, 0);
+                let wants_church = main && !self.church && core > 0.7 && side > 0.0;
+                if wants_church {
+                    first = Plot {
+                        width: 20.0,
+                        depth: 10.0,
+                        floors: 2,
+                        roof: Roof::Gable,
+                        kind: Use::Church,
+                    };
+                }
+                let end = (cursor + first.width).min(hi);
+                let width = end - cursor;
+                let gap = frontage_gap(kind, &mut self.rng, core);
+                if width < 6.0 {
+                    cursor = end + gap;
+                    continue;
+                }
+                let centre_s = cursor + width * 0.5;
+                let i = index_at(s, centre_s);
+                let section = &sections[i];
+                let along = (sections[(i + 1).min(sections.len() - 1)].pos
+                    - sections[i.saturating_sub(1)].pos)
+                    .normalize_or(perp(section.normal));
+                let embankment = [cursor, centre_s, end]
+                    .iter()
+                    .map(|&at| sections[index_at(s, at)].extent)
+                    .fold(0.0f32, f32::max);
+                let mut front = embankment.max(PAVEMENT) + FRONT_GAP;
+                let deep = rows(kind, &mut self.rng, core);
+                for row in 0..deep {
+                    let p = if row == 0 {
+                        first
+                    } else {
+                        plot(kind, &mut self.rng, core, row)
+                    };
+                    let building = Building {
+                        centre: section.pos + section.normal * side * (front + p.depth * 0.5),
+                        along,
+                        front: -section.normal * side,
+                        half: Vec2::new(width * 0.5, p.depth * 0.5),
+                        floors: p.floors,
+                        roof: p.roof,
+                        kind: p.kind,
+                        tone: self.rng.next_u64() as u32,
+                        base: section.height,
+                        foot: section.height,
+                    };
+                    if self.place(building, width) {
+                        self.reach = self.reach.max(front + p.depth);
+                    }
+                    front += p.depth + BACK_LANE;
+                }
+                cursor = end + gap;
+            }
+        }
+    }
+
+    /// Places `building` if it fits in the town, narrowed if need be (on the
+    /// inside of a bend neighbours fan in towards each other, and at a
+    /// corner the next street cuts in); whether it went in.
+    fn place(&mut self, mut building: Building, width: f32) -> bool {
+        if !self.plan.frame.contains(building.centre, 8.0) {
+            return false;
+        }
+        let mut fitted = fits(self.terrain, &building, self.roads, &self.buildings);
+        if !fitted && width > 9.0 {
+            building.half.x = width * 0.32;
+            fitted = fits(self.terrain, &building, self.roads, &self.buildings);
+        }
+        if fitted {
+            if building.kind == Use::Church {
+                self.church = true;
+            }
+            self.buildings.push(building);
+        }
+        fitted
+    }
+}
+
+/// The centreline of a street, as spine points every other section, at
+/// the finished road's height.
+fn spine_of(terrain: &Terrain, sections: &[CrossSection]) -> Vec<SpinePoint> {
+    sections
+        .iter()
+        .step_by(2)
+        .map(|section| SpinePoint {
+            pos: section.pos,
+            normal: section.normal,
+            height: terrain.height(section.pos.x, section.pos.y),
+        })
         .collect()
 }
 
 fn grow(
     terrain: &Terrain,
     sections: &[CrossSection],
-    s: &[f32],
     roads: &[Road],
     site: &Site,
+    streets: &[Vec<CrossSection>],
     salt: u64,
 ) -> Option<Town> {
-    let mut rng = Rng::new(terrain.seed ^ 0xB01D_1265_0000_0000 ^ salt.wrapping_mul(0x9E37_79B9));
-    let (lo, hi) = site.span;
-    let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
-    let mut buildings: Vec<Building> = Vec::new();
-    let mut reach: f32 = PAVEMENT;
-    let mut church = site.kind != Kind::Village;
-
-    // Where the cross streets meet the main street, chosen once so each one
-    // carries straight on across it rather than ending at the road.
-    let streets = cross_streets(site.kind);
-    let mut crossings = Vec::new();
-    if let Some(((shortest, longest), width)) = streets {
-        let mut at = lo + rng.range(shortest, longest) * 0.6;
-        while at < hi {
-            crossings.push(at);
-            at += width + rng.range(shortest, longest);
-        }
+    let s = arc_lengths(sections);
+    let mut grower = Grower {
+        terrain,
+        roads,
+        plan: &site.plan,
+        rng: Rng::new(terrain.seed ^ 0xB01D_1265_0000_0000 ^ salt.wrapping_mul(0x9E37_79B9)),
+        buildings: Vec::new(),
+        reach: PAVEMENT,
+        church: site.kind != Kind::Village,
+    };
+    grower.frontage(sections, &s, site.span, true);
+    for street in streets {
+        let along = arc_lengths(street);
+        let length = along.last().copied().unwrap_or(0.0);
+        grower.frontage(street, &along, (0.0, length), false);
     }
-    let width_of_crossing = streets.map_or(0.0, |(_, width)| width);
-
-    for side in [1.0f32, -1.0] {
-        let mut ahead = crossings.iter().copied();
-        let mut next_cross = ahead.next();
-        let mut cursor = lo + rng.range(0.0, 4.0);
-        while cursor < hi - 6.0 {
-            if let Some(cross) = next_cross {
-                if cursor + 6.0 > cross {
-                    cursor = cursor.max(cross + width_of_crossing);
-                    next_cross = ahead.next();
-                    continue;
-                }
-            }
-            let core = (1.0 - (cursor - mid).abs() / half).clamp(0.0, 1.0);
-            let mut first = plot(site.kind, &mut rng, core, 0);
-            let wants_church = !church && core > 0.7 && side > 0.0;
-            if wants_church {
-                first = Plot {
-                    width: 20.0,
-                    depth: 10.0,
-                    floors: 2,
-                    roof: Roof::Gable,
-                    kind: Use::Church,
-                };
-            }
-            let end = (cursor + first.width)
-                .min(next_cross.unwrap_or(f32::MAX))
-                .min(hi);
-            let width = end - cursor;
-            let gap = frontage_gap(site.kind, &mut rng, core);
-            if width < 6.0 {
-                cursor = end + gap;
-                continue;
-            }
-            let centre_s = cursor + width * 0.5;
-            let i = index_at(s, centre_s);
-            let section = &sections[i];
-            let along = (sections[(i + 1).min(sections.len() - 1)].pos
-                - sections[i.saturating_sub(1)].pos)
-                .normalize_or(perp(section.normal));
-            let embankment = [cursor, centre_s, end]
-                .iter()
-                .map(|&at| sections[index_at(s, at)].extent)
-                .fold(0.0f32, f32::max);
-            let mut front = embankment.max(PAVEMENT) + FRONT_GAP;
-            let deep = rows(site.kind, &mut rng, core);
-            for row in 0..deep {
-                let p = if row == 0 {
-                    first
-                } else {
-                    plot(site.kind, &mut rng, core, row)
-                };
-                let mut building = Building {
-                    centre: section.pos + section.normal * side * (front + p.depth * 0.5),
-                    along,
-                    front: -section.normal * side,
-                    half: Vec2::new(width * 0.5, p.depth * 0.5),
-                    floors: p.floors,
-                    roof: p.roof,
-                    kind: p.kind,
-                    tone: rng.next_u64() as u32,
-                    base: section.height,
-                    foot: section.height,
-                };
-                // On the inside of a bend neighbours fan in towards each
-                // other; a narrower building often still fits.
-                let mut fitted = fits(terrain, &building, roads, &buildings);
-                if !fitted && width > 9.0 {
-                    building.half.x = width * 0.32;
-                    fitted = fits(terrain, &building, roads, &buildings);
-                }
-                if fitted {
-                    if building.kind == Use::Church {
-                        church = true;
-                    }
-                    reach = reach.max(front + p.depth);
-                    buildings.push(building);
-                }
-                front += p.depth + BACK_LANE;
-            }
-            cursor = end + gap;
-        }
-    }
-
+    let Grower {
+        buildings, reach, ..
+    } = grower;
     if buildings.len() < 4 {
         return None;
     }
-    let (first, last) = (index_at(s, lo), index_at(s, hi));
-    let spine: Vec<SpinePoint> = (first..=last)
-        .step_by(2)
-        .map(|i| {
-            let section = &sections[i];
-            SpinePoint {
-                pos: section.pos,
-                normal: section.normal,
-                height: terrain.height(section.pos.x, section.pos.y),
-            }
-        })
-        .collect();
-    let centre = sections[index_at(s, mid)].pos;
+    let (first, last) = (index_at(&s, site.span.0), index_at(&s, site.span.1));
+    let spine = spine_of(terrain, &sections[first..=last]);
+    let streets: Vec<Vec<SpinePoint>> = streets.iter().map(|st| spine_of(terrain, st)).collect();
+    let centre = site.plan.frame.origin;
     let radius = buildings
         .iter()
         .flat_map(|b| b.corners())
-        .chain(spine.iter().map(|p| p.pos))
+        .chain(spine.iter().chain(streets.iter().flatten()).map(|p| p.pos))
         .map(|p| p.distance(centre))
         .fold(0.0f32, f32::max)
         + PAVEMENT;
@@ -351,6 +378,7 @@ fn grow(
         kind: site.kind,
         span: site.span,
         spine,
+        streets,
         reach,
         centre,
         radius,

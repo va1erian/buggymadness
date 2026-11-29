@@ -1,7 +1,7 @@
 //! Closed loops: the race circuit's centreline, cross-sections and stamp.
 
 use super::*;
-use crate::world::circuit::DirtSectors;
+use crate::world::circuit::{DirtSectors, Zone};
 use crate::world::structures::{Kind as StructureKind, Structure};
 
 // ---------------------------------------------------------------------------
@@ -33,7 +33,7 @@ pub(crate) fn smooth_cyclic(values: &[f32], radius: usize, passes: usize) -> Vec
 /// Catmull-Rom fit through a closed loop of control points, resampled at
 /// as close to `step` as divides the loop evenly - so the last sample sits
 /// exactly one step before the first and the loop has no short closing gap.
-fn fit_closed(points: &[Vec2], step: f32) -> Vec<Vec2> {
+pub(crate) fn fit_closed(points: &[Vec2], step: f32) -> Vec<Vec2> {
     let n = points.len();
     let mut fine: Vec<Vec2> = Vec::with_capacity(n * SPLINE_SUBSTEPS + 1);
     for i in 0..n {
@@ -79,8 +79,9 @@ fn resample_closed(fine: &[Vec2], step: f32) -> Vec<Vec2> {
     out
 }
 
-/// [`relax_curvature`], round a loop.
-fn relax_curvature_closed(points: &mut [Vec2], max_curvature: f32) {
+/// [`relax_curvature`], round a loop, with the bound read at each point -
+/// a set piece's [`Zone`] lets its own corners turn tighter than the rest.
+fn relax_curvature_closed(points: &mut [Vec2], max_curvature: &dyn Fn(Vec2) -> f32) {
     let n = points.len();
     if n < 4 {
         return;
@@ -94,7 +95,7 @@ fn relax_curvature_closed(points: &mut [Vec2], max_curvature: f32) {
                 continue;
             }
             let curvature = turn_angle(a, b, c).abs() / ((len_ab + len_bc) * 0.5);
-            if curvature > max_curvature {
+            if curvature > max_curvature(b) {
                 points[i] = b + ((a + c) * 0.5 - b) * 0.35;
                 changed = true;
             }
@@ -105,7 +106,8 @@ fn relax_curvature_closed(points: &mut [Vec2], max_curvature: f32) {
     }
 }
 
-/// Holds a loop's height profile to `max_grade` exactly, cutting the hills
+/// Holds a loop's height profile to `grades` (one bound per station; a step
+/// between two takes the mean of theirs) exactly, cutting the hills
 /// and filling the valleys in equal measure.
 ///
 /// The lower envelope `lo[i] = min_j(h[j] + g * d(i, j))` is the highest
@@ -118,12 +120,13 @@ fn relax_curvature_closed(points: &mut [Vec2], max_curvature: f32) {
 /// earlier version clamped stations against their neighbours sweep after
 /// sweep; on a long climb it had not converged after 400 sweeps and left
 /// 16-18% ramps on a profile meant to stay under 10%.)
-fn relax_grade_closed(heights: &mut [f32], positions: &[Vec2], max_grade: f32) {
+fn relax_grade_closed(heights: &mut [f32], positions: &[Vec2], grades: &[f32]) {
     let n = heights.len();
     if n < 3 {
         return;
     }
-    let step = |i: usize, j: usize| max_grade * positions[i].distance(positions[j]);
+    let step =
+        |i: usize, j: usize| (grades[i] + grades[j]) * 0.5 * positions[i].distance(positions[j]);
     let mut lo = heights.to_vec();
     let mut hi = heights.to_vec();
     for _ in 0..2 {
@@ -170,14 +173,22 @@ pub(crate) fn circuit_stations(
     terrain: &Terrain,
     loop_points: &[Vec2],
     profile: &RoadProfile,
+    zones: &[Zone],
 ) -> Vec<Station> {
+    let limit = |p: Vec2| {
+        zones
+            .iter()
+            .filter(|z| z.contains(p, 0.0))
+            .map(|z| z.max_curvature)
+            .fold(profile.max_curvature, f32::max)
+    };
     let mut xz = fit_closed(loop_points, RESAMPLE_STEP);
-    relax_curvature_closed(&mut xz, profile.max_curvature);
+    relax_curvature_closed(&mut xz, &limit);
     // Relaxation drifts spacing; even it out again and re-check.
     let mut ring = xz.clone();
     ring.push(xz[0]);
     xz = resample_closed(&ring, RESAMPLE_STEP);
-    relax_curvature_closed(&mut xz, profile.max_curvature);
+    relax_curvature_closed(&mut xz, &limit);
 
     let water = crate::config::WATER_LEVEL;
     let raw: Vec<f32> = xz
@@ -192,17 +203,49 @@ pub(crate) fn circuit_stations(
             ground.max(floor)
         })
         .collect();
+    // How much each station belongs to a set piece: one keeps more of the
+    // ground's own shape (a corkscrew's drop, a switchback's climb) and may
+    // be steeper than the rest of the lap.
+    let belonging: Vec<Option<(f32, &Zone)>> = xz
+        .iter()
+        .map(|&p| {
+            zones
+                .iter()
+                .map(|z| (z.weight(p, ZONE_FADE), z))
+                .filter(|(w, _)| *w > 0.0)
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+        })
+        .collect();
     let mut heights = smooth_cyclic(&raw, CIRCUIT_HEIGHT_BLUR, 3);
-    relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
+    let blurs: std::collections::BTreeSet<usize> = zones.iter().map(|z| z.blur).collect();
+    for blur in blurs {
+        let sharper = smooth_cyclic(&raw, blur, 3);
+        for (i, b) in belonging.iter().enumerate() {
+            if let Some((w, z)) = b {
+                if z.blur == blur {
+                    heights[i] += (sharper[i] - heights[i]) * w;
+                }
+            }
+        }
+    }
+    let grades: Vec<f32> = belonging
+        .iter()
+        .map(|b| match b {
+            Some((w, z)) => CIRCUIT_MAX_GRADE + (z.max_grade - CIRCUIT_MAX_GRADE).max(0.0) * w,
+            None => CIRCUIT_MAX_GRADE,
+        })
+        .collect();
+    relax_grade_closed(&mut heights, &xz, &grades);
     // A light second blur rounds off the kinks the grade limit leaves at the
     // top and bottom of each climb, then the limit again: the blur averages
     // by station, not by distance, and stations bunch up a little on bends.
     // Every height stays at or above the water floor throughout: the raw
     // profile does, and blurs and both envelopes never undershoot it.
     heights = smooth_cyclic(&heights, 2, 2);
-    relax_grade_closed(&mut heights, &xz, CIRCUIT_MAX_GRADE);
+    relax_grade_closed(&mut heights, &xz, &grades);
 
-    // Start on the straightest stretch.
+    // Start on the straightest stretch well clear of every set piece and
+    // town.
     let n = xz.len();
     let turn_at = |i: usize| turn_angle(xz[(i + n - 1) % n], xz[i], xz[(i + 1) % n]).abs();
     let window = 6;
@@ -211,8 +254,17 @@ pub(crate) fn circuit_stations(
             .map(|k| turn_at((c + n + k - window) % n))
             .sum::<f32>()
     };
-    let start = (0..n)
-        .min_by(|&a, &b| bend(a).total_cmp(&bend(b)).then(a.cmp(&b)))
+    let straightest = |candidates: &mut dyn Iterator<Item = usize>| {
+        candidates.min_by(|&a, &b| bend(a).total_cmp(&bend(b)).then(a.cmp(&b)))
+    };
+    let clear = |i: usize| zones.iter().all(|z| !z.contains(xz[i], START_CLEAR));
+    // Failing that, at least outside them all: a town straddling the start
+    // would have its main street split across the seam.
+    let start = straightest(&mut (0..n).filter(|&i| clear(i)))
+        .or_else(|| {
+            straightest(&mut (0..n).filter(|&i| zones.iter().all(|z| !z.contains(xz[i], 30.0))))
+        })
+        .or_else(|| straightest(&mut (0..n)))
         .unwrap_or(0);
     (0..n)
         .map(|k| {
@@ -224,6 +276,12 @@ pub(crate) fn circuit_stations(
         })
         .collect()
 }
+
+/// How far past a set piece's zone its sharper height profile and grade
+/// allowance fade out, in metres.
+const ZONE_FADE: f32 = 40.0;
+/// How far the start line keeps from a set piece or a town, in metres.
+const START_CLEAR: f32 = 150.0;
 
 /// [`cross_sections`] for a closed loop of stations: the spline wraps, the
 /// sections are evenly spaced all the way round, and the last section is an
@@ -308,11 +366,12 @@ pub(crate) type KeepPaved<'a> = dyn FnMut(&[CrossSection]) -> Vec<(f32, f32)> + 
 pub(crate) fn stamp_circuit(
     terrain: &Terrain,
     loop_points: &[Vec2],
+    zones: &[Zone],
     profile: &RoadProfile,
     overlay: &mut Overlay,
     keep_paved: &mut KeepPaved,
 ) -> (EdgeSurface, DirtSectors, Vec<Structure>) {
-    let stations = circuit_stations(terrain, loop_points, profile);
+    let stations = circuit_stations(terrain, loop_points, profile, zones);
     let sections = cross_sections_closed(&stations);
     let mut positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
     if let Some(&first) = positions.first() {
@@ -320,7 +379,9 @@ pub(crate) fn stamp_circuit(
     }
     let along = crate::world::settlements::arc_lengths(&sections);
     let length = along.last().copied().unwrap_or(0.0);
-    let towns = keep_paved(&sections);
+    let mut towns = keep_paved(&sections);
+    // The set pieces are paved and carry no tunnel or bridge either.
+    towns.extend(zone_spans(&sections, &along, zones));
     let planned = crate::world::structures::plan(terrain, &sections, &towns);
     // A structure is paved, with a little approach either side.
     let mut paved = towns;
@@ -351,4 +412,22 @@ pub(crate) fn stamp_circuit(
         dirt,
         structures,
     )
+}
+
+/// The arc-length spans of `sections` that run through any of `zones`, a
+/// little past either side.
+fn zone_spans(sections: &[CrossSection], along: &[f32], zones: &[Zone]) -> Vec<(f32, f32)> {
+    let mut spans = Vec::new();
+    for zone in zones {
+        let mut run: Option<(f32, f32)> = None;
+        for (section, &s) in sections.iter().zip(along) {
+            if zone.contains(section.pos, 10.0) {
+                run = Some(run.map_or((s, s), |(a, _)| (a, s)));
+            } else if let Some(r) = run.take() {
+                spans.push(r);
+            }
+        }
+        spans.extend(run);
+    }
+    spans
 }

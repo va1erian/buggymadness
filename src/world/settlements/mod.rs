@@ -1,42 +1,42 @@
 //! Towns along the race circuit: where they go, and every building in them.
 //!
-//! A town grows along the road that runs through it, the way a real high
-//! street does, so the settlements here are grown along the race circuit
-//! itself: the lap runs straight down each town's main street, between its
+//! A town is a grid of streets, and the race runs through it the way a
+//! street circuit does: along its avenues and round its corners, between its
 //! houses, shops and towers, and on out into open country again - no gate, no
 //! loading, nothing to leave the race for. This module answers "where is each
-//! town, and where does every building stand" purely as data; the pads under
-//! the buildings are [`crate::world::terrain_adapt`]'s job, and the meshes are
+//! town, where do its streets run and where does every building stand"
+//! purely as data; the pads under the buildings are
+//! [`crate::world::terrain_adapt`]'s job, and the meshes are
 //! [`crate::townscape`]'s.
 //!
-//! # Siting
+//! # Planning
 //!
-//! [`site`] runs on the circuit's cross-sections before they are stamped, so
-//! a town's stretch can be kept off the dirt sectors (a high street is
-//! paved). It slides a window the length of each [`Kind`] of town along the
-//! lap and scores the country either side: flat, dry, a gentle bend at most,
-//! the road running level with the ground rather than on a high embankment,
-//! and not bare rock or dune. A city is placed first, on the best stretch
-//! long enough for one, then a town and a village wherever there is still
-//! room, kept apart from each other and from the start line.
+//! [`plan_town`] runs on the routed lap before anything is built (see
+//! [`crate::world::circuit::features`]): it lays a grid across the lap where
+//! the ground is flat, dry and habitable, and reroutes the lap through it -
+//! in along one avenue, a jog of square corners down a cross street or two,
+//! out along another. [`site`] then finds the stretch of the stamped circuit
+//! each grid holds - its main street, kept paved - and [`lay_streets`]
+//! stamps every other street of the grid as a paved side street meeting the
+//! lap at its own height.
 //!
 //! # Layout
 //!
-//! [`build`] runs once the circuit is stamped, so it knows how far the road's
-//! embankment reaches at every cross-section. Each side of the main street
-//! is walked in arc length, laying a frontage of buildings facing the road
-//! just past the pavement: terraced and tall in a city, with cross streets
-//! every block and further rows behind a back lane; detached houses with
-//! gardens between them in a village. Buildings are taller towards a town's
-//! centre. Every footprint is checked against open water, every road
-//! centreline (the circuit's other stretches included), the ground's relief
-//! under it and every building already placed, and dropped if it fails any.
+//! [`build`] runs once the circuit and the side streets are stamped, so it
+//! knows how far each road's embankment reaches. Each side of every street,
+//! main street first, is walked in arc length, laying a frontage of buildings
+//! facing the road just past the pavement: terraced and tall in a city, with
+//! further rows behind a back lane; detached houses with gardens between them
+//! in a village. Buildings are taller towards a town's centre. Every
+//! footprint is checked against open water, every road centreline, the
+//! ground's relief under it and every building already placed, and dropped
+//! if it fails any - which is what leaves the corners of each block open.
 //!
 //! # Determinism
 //!
-//! Everything is visited in a fixed order - the circuit's own cross-sections,
-//! the sides in a fixed order, arc length increasing - and every random
-//! choice comes from one [`Rng`] seeded from the terrain seed per town.
+//! Everything is visited in a fixed order - the streets in grid order, the
+//! sides in a fixed order, arc length increasing - and every random choice
+//! comes from one [`Rng`] seeded from the terrain seed per town.
 
 use macroquad::math::Vec2;
 
@@ -48,12 +48,14 @@ use crate::terrain::Terrain;
 mod layout;
 mod query;
 mod siting;
+mod streets;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use layout::build;
 pub(crate) use query::{contact, Contact};
 pub(crate) use siting::site;
+pub(crate) use streets::{lay as lay_streets, plan_town, TownPlan};
 
 /// The carriageway's half-width, in metres - where the pavement starts.
 pub(crate) const KERB: f32 = crate::world::roads::GRADED.half_width;
@@ -76,25 +78,6 @@ impl Kind {
             Kind::Village => "village",
             Kind::Town => "town",
             Kind::City => "city",
-        }
-    }
-
-    /// Half the length of main street the settlement lines, in metres.
-    pub(crate) fn half_span(self) -> f32 {
-        match self {
-            Kind::Village => 75.0,
-            Kind::Town => 115.0,
-            Kind::City => 180.0,
-        }
-    }
-
-    /// How far either side of the road the settlement reaches, in metres -
-    /// the ground its siting score samples.
-    fn reach(self) -> f32 {
-        match self {
-            Kind::Village => 30.0,
-            Kind::Town => 45.0,
-            Kind::City => 70.0,
         }
     }
 }
@@ -193,6 +176,8 @@ pub(crate) struct Town {
     pub span: (f32, f32),
     /// The main street's centreline, every few metres along the span.
     pub spine: Vec<SpinePoint>,
+    /// Every side street's centreline, the same way.
+    pub streets: Vec<Vec<SpinePoint>>,
     /// How far from the spine the farthest building reaches, in metres.
     pub reach: f32,
     /// A circle round everything, for cheap rejection.
@@ -201,13 +186,15 @@ pub(crate) struct Town {
     pub buildings: Vec<Building>,
 }
 
-/// A stretch of the circuit [`site`] picked for a settlement, before any
-/// building is placed.
+/// A town's stretch of the circuit, found by [`site`] from its plan, before
+/// any building is placed.
 #[derive(Clone, Debug)]
 pub(crate) struct Site {
     pub kind: Kind,
     pub name: String,
     pub span: (f32, f32),
+    /// Its street grid.
+    pub plan: TownPlan,
 }
 
 /// `v` turned a quarter turn: `(x, y)` to `(-y, x)`.

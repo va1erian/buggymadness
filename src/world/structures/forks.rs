@@ -122,6 +122,7 @@ pub(crate) fn plan(
                     .iter()
                     .all(|st| s < st.start - STRUCTURE_CLEAR || s > st.end + STRUCTURE_CLEAR)
                 && !terrain.in_town(circuit[i].pos, 70.0)
+                && !terrain.in_feature(circuit[i].pos, 60.0)
                 && i >= 15
                 && i + 15 < n
                 && circuit[i - 15]

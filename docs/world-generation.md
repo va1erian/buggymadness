@@ -309,18 +309,50 @@ second:
    scored on that: length against a 3 km target, biome count, water, the
    sharpest turn and how close two separate stretches come.
 
-The winner gets the road-geometry treatment, closed: a closed Catmull-Rom fit
+The winner is a tour of the country, kept to gentle bends and grades. Before
+it is built, [`src/world/circuit/features/`](../src/world/circuit/features/)
+claims stretches of it and splices a designed path into each - towns first,
+since they need the most room, then the set pieces, then villages wherever
+there is still room:
+
+- **Towns** are street grids the lap turns through - see Settlements below.
+- **Switchbacks** climb a cliff in four or five tiers, 56 m apart and joined
+  by hairpins, then run on along a ridge that falls gently away along the lap
+  behind the top (44-67 m of climb).
+- **A corkscrew** climbs to a blind crest, then turns sharply one way and
+  straight into a sharper turn the other while dropping 15-19 m at up to
+  19%.
+- **A hairpin** turns off up a spur 150-190 m long, swings round a 30 m
+  hairpin at its end and comes back down beside itself.
+
+The landforms need not exist already: each set piece raises its own into the
+height residual before the lap is built over it (`features::Sculpt`). The
+switchbacks' cliff stands each tier on a level bench at the height the road
+reaches there, with a near-sheer band between benches, and runs on either
+side as a bare rock wall; the corkscrew's crest and the hairpin's spur are
+ridges following the path. Each set piece also carries a zone that lets its
+stretch of the lap turn tighter, climb steeper and blur its height profile
+less than the rest. A claim is kept only if nothing else of the lap runs
+through its ground, comes within 48 m of its path or is lifted by its
+landform, and nothing of another claim is either; network roads routed over
+the raised ground or through a town's grid are left out like those near the
+circuit. `--structure-stats N` lists each seed's set pieces with `--spawn-at`
+commands to see them.
+
+The result gets the road-geometry treatment, closed: a closed Catmull-Rom fit
 resampled evenly all the way round, curvature relaxation round the loop, and
 a height profile that is the terrain's own height **blurred along the loop
 first** (about 30 m either way) and only then held to a 10% grade - so the
 road rides over the country's long swells but not its bumps, with cut and
 fill taking up the difference - kept 1.2 m above the water plane where it
-crosses a lake on a bridge (see below). It starts on its straightest stretch, and its
+crosses a lake on a bridge (see below); in a set piece's zone the blur is shorter and
+the grade limit its own. It starts on its straightest stretch at least 150 m
+from any set piece or town, and its
 cross-sections are spaced evenly all the way round with the last a copy of the
 first, so it is stamped and meshed as one ribbon with no seam. Network roads
 that would come within 70 m of it are left out, so the circuit never shares
 ground with a junction or a crossing - though some of those roads come back
-as the forks below. The settlements grow along it - see below.
+as the forks below.
 
 `--map` draws a seed's world and circuit from above, the race line coloured by
 grade and the towns' buildings drawn in; `--race-sim N` drives it headless with the autopilot on N
@@ -389,30 +421,38 @@ kept inside a tunnel's bore.
 ## Settlements
 
 [`src/world/settlements/`](../src/world/settlements/) grows the villages,
-towns and cities the race runs through. A town grows along the road that
-reaches it, so they grow along the circuit itself: the lap is each one's main
-street, and driving through one is just more of the race - no gate, no
-loading, nothing streamed in late (every building is placed during world
+towns and cities the race runs through. Each is a grid of streets, and the
+race runs through it the way a street circuit does - along its avenues and
+round its corners - so driving through one is just more of the race: no gate,
+no loading, nothing streamed in late (every building is placed during world
 generation and meshed alongside the trackside furniture).
 
-**Siting** runs on the circuit's cross-sections before they are stamped, so a
-town's stretch can be kept off the dirt sectors (a high street is paved). A
-window the length of each kind of settlement - a city's main street is 360 m,
-a town's 230 m, a village's 150 m - slides along the lap, and the country
-either side of it is scored: steepness, how far the ground sits above or
-below the road (a road on a high embankment is a poor high street), how hard
-the road bends on average and at its sharpest, open water, and how habitable
-the biome is (bare rock and dune are not). The circuit is hilly and bends to
-its curvature limit somewhere in nearly every stretch, so windows are ranked
-rather than ruled out on any of these. A city takes the best stretch, then a
-town and a village wherever there is still room, at least 260 m of open road
-apart and clear of the start grid and the run to the finish.
+**Planning** runs on the routed lap, before anything is built (see Race
+circuit above). A grid is laid across the lap in a frame along the way it
+runs - 370 by 270 m for a city, 260 by 200 m for a town, 170 by 140 m for a
+village - wherever the lap enters at one end and leaves at the other, nothing
+else of the lap comes near, and the ground under it is dry, gentle enough
+(30-40 m of relief at most) and habitable (bare rock and dune are not).
+Avenues run the way the lap does, about 60-70 m apart and placed so the lap's
+way in and way out both sit near one; cross streets run square to them every
+80-88 m. The lap is rerouted along the grid: in along one avenue, a jog down a
+cross street or two - out to the next avenue and back again where it comes in
+and leaves on the same one - and out along another, every corner a kerbed 28 m
+quarter turn. A village usually runs straight down its main street.
 
-**Layout** runs once the circuit is stamped, so it knows how far the
-embankment reaches at every cross-section. Each side of the main street is
-walked in arc length, laying a frontage of buildings facing the road just past
-the pavement (or the embankment, where that reaches further): terraced shops
-with homes or offices above in a city, with cross streets every block and up
+Once the circuit is stamped, every stretch of the grid the lap does not take
+becomes a **side street**, paved and stamped like the forks below, each
+running from where it meets the lap outwards. All of a town's streets take
+their height from one function - the lap's own height near it, easing into
+the town's smoothed ground 14-54 m away - so two side streets crossing agree
+on the ground where they meet. The stretch of the circuit inside the grid is
+the town's main street and is kept paved.
+
+**Layout** runs once the circuit and the side streets are stamped, so it knows
+how far each road's embankment reaches. Each side of every street - the main
+street first - is walked in arc length, laying a frontage of buildings facing
+the road just past the pavement (or the embankment, where that reaches
+further): terraced shops with homes or offices above in a city, with up
 to two further rows of taller blocks and the odd tower behind a back lane;
 shops and houses under gabled or flat roofs in a town; detached houses with
 gardens between them, and a church with a tower and spire, in a village.
@@ -422,8 +462,9 @@ included), the relief of the ground under it (up to 7 m - the hills are the
 norm here - taken up by the pad and a stone plinth) and every building already
 placed (a separating-axis test), and dropped if it fails any; on the inside of
 a bend, where neighbours fan in towards each other, a narrower building is
-tried before giving up. Most dropped footprints are on steep ground behind the
-frontage.
+tried before giving up, and at a corner, where the next street cuts in. Most
+dropped footprints are on steep ground behind the frontage or at the corners
+of a block.
 
 [`src/world/terrain_adapt/`](../src/world/terrain_adapt/) then turns each
 footprint (grown by a 1.2 m apron) into a levelled pad, the same "where does
@@ -445,8 +486,9 @@ reaches down to the lowest ground round it.
 [`src/townscape/`](../src/townscape/) builds the meshes: each building's
 plinth, walls, windows on every face, a door or a shopfront with an awning,
 and a gabled roof (with the odd chimney) or a flat one behind a parapet with
-plant on top; a village church's square tower and spire; and along each main
-street pavements and kerbs, staggered street lamps and, in a town or a city, a
+plant on top; a village church's square tower and spire; and along every
+street pavements and kerbs (open across the mouth of each street that meets
+it), staggered street lamps and, in a town or a city, a
 zebra crossing at its centre. A town's colours follow the country it stands
 in: plaster, brick and tile in temperate country, adobe in the desert, stone
 and dark timber in the mountains. Trees, rocks and the trackside furniture
