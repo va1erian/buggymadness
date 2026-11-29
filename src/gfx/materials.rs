@@ -75,6 +75,8 @@ pub(super) fn build_world_material() -> Option<Material> {
                 UniformDesc::new("detail_strength", UniformType::Float1),
                 UniformDesc::new("shadow_normal_offset", UniformType::Float1),
                 UniformDesc::new("clip_height", UniformType::Float1),
+                UniformDesc::new("far_cut", UniformType::Float3),
+                UniformDesc::new("facade", UniformType::Float1),
             ],
         },
     )
@@ -178,6 +180,8 @@ pub(super) fn build_water_material() -> Option<Material> {
                 UniformDesc::new("reflection_amount", UniformType::Float1),
                 UniformDesc::new("reflection_reach", UniformType::Float1),
                 UniformDesc::new("view_projection", UniformType::Mat4),
+                UniformDesc::new("grid_box", UniformType::Float3),
+                UniformDesc::new("far_sheet", UniformType::Float1),
             ],
         },
     )

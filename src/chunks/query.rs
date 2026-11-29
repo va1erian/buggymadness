@@ -73,6 +73,45 @@ impl ChunkCache {
         self.spec.radius as f32 * self.spec.tile_size
     }
 
+    /// Half-width of the largest square round the last streaming centre
+    /// that this ring has ground drawn for without a gap: rings of tiles are
+    /// counted out from the centre tile until one has a tile missing (on the
+    /// GPU, when it keeps GPU copies, and with something to draw). `0` when
+    /// not even the centre tile is there. The far ring is cut away inside
+    /// this square, so it must never claim ground that is not actually
+    /// drawn - a hole would show the sky.
+    pub(crate) fn covered_half_extent(&self) -> f32 {
+        let size = self.spec.tile_size;
+        let (cx, cz) = world_to_chunk(size, self.centre);
+        let resident = |id: &ChunkId| match &self.gpu {
+            Some(gpu) => gpu.get(id).is_some_and(Option::is_some),
+            None => self.chunks.contains_key(id),
+        };
+        let mut rings = None;
+        'grow: for k in 0..=self.spec.radius {
+            for d in -k..=k {
+                let edge = [
+                    (cx + d, cz - k),
+                    (cx + d, cz + k),
+                    (cx - k, cz + d),
+                    (cx + k, cz + d),
+                ];
+                if !edge.iter().all(resident) {
+                    break 'grow;
+                }
+            }
+            rings = Some(k);
+        }
+        let Some(k) = rings else { return 0.0 };
+        let (x, z) = (self.centre.x, self.centre.z);
+        let low = |c: i32| (c - k) as f32 * size;
+        let high = |c: i32| (c + k + 1) as f32 * size;
+        (x - low(cx))
+            .min(high(cx) - x)
+            .min(z - low(cz))
+            .min(high(cz) - z)
+    }
+
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {
         self.chunks.values()
     }

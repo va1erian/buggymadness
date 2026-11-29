@@ -59,6 +59,21 @@ that matters:
   checkpoint gates, start gantry and lights, grandstand, marker posts, tyre
   walls and billboards are ordinary lit geometry
   ([`src/trackside.rs`](../src/trackside.rs), [`src/render/`](../src/render/)).
+- **Towns** - each building surface carries a material code in its vertex
+  alpha (`townscape::palette::Code`): plaster, brick, dressed stone, roof
+  tiles, timber, flat roofing or glass. The world shader, bound for the
+  towns with `facade` set (`Renderer::bind_facades`), paints each
+  procedurally in the face's own plane (`shaders::facade`): staggered brick
+  and stone courses with mortar, tile courses with shadowed lips, boards
+  and rain-streaked render. Windows carry their own UV, so the glass gets a
+  frame and glazing bars, curtains in some, and a Fresnel reflection of a
+  faked environment - sky, cloud, and a dark skyline of hills and roofs
+  that cuts across each pane at its own height as the view moves. The fine
+  patterns fade to their average with distance before they could shimmer.
+  Pavements follow the ground in strips across their width and never climb
+  a bank: where the ground rises above the road they run into it, so the
+  only solid-looking thing beside the street is the ground the buggy
+  actually drives on.
 - **Scenery** - scattered per biome ([`chunks::scenery`](../src/chunks/)):
   conifers, cacti, dry scrub, grass clumps, reeds, broadleaf trees and
   boulders, each archetype with its own density and mix. Foliage lobes and
@@ -111,11 +126,24 @@ that matters:
   far more expensive per tile than the far ring's coarse, scenery-free
   ones - check `--render-bench` after a large change.
 
-  The two rings never draw overlapping ground on purpose - the far ring
-  skips any tile the near ring's own radius already fully covers - but a
-  tile straddling that boundary is still built and drawn in full, so the
-  two levels' independently-interpolated surfaces can still meet in a thin
-  band. A per-vertex height bias (also tunable: `far_height_bias`,
+  The far ring skips any tile the near ring's own radius already fully
+  covers, but its tiles are 512 m across, so one straddling that boundary
+  reaches hundreds of metres in under the near ground. Its 16 m lattice
+  knows nothing of a road cutting or a town's levelled pads, so there it
+  can stand metres above the real surface - drawn over the road, while the
+  buggy, which drives on the real surface, went straight through it. So the
+  far ring is cut away per pixel wherever the near ring has ground: the
+  world shader discards a far-ring fragment inside the square round the
+  streaming centre that the near ring has resident, gap-free tiles for
+  (`ChunkCache::covered_half_extent`, out to the geomorph band's end -
+  `Renderer::draw_retained_ground`). Only one level is ever drawn at a
+  point, and it is the fine one wherever there is one. The cover is counted
+  in whole rings of tiles out from the centre and stops at the first
+  missing one, so a tile still streaming in never leaves a hole to the sky:
+  the far ring shows through there until it arrives.
+
+  Outside that square the two levels still meet in a thin band. A
+  per-vertex height bias (also tunable: `far_height_bias`,
   `far_height_bias_steep`) pushes the far ring's surface down to settle
   that tie in the near ring's favour: flat on level ground, scaled up
   sharply by local steepness on mountains, where the far ring's much
@@ -180,16 +208,24 @@ that matters:
 
   This mesh is itself only the *near* LOD: it is a fixed-size grid that
   follows the camera (`gfx::WATER_EXTENT`, 620 m across), so a distant lake's
-  far shore runs off the edge of it long before fog would hide it. Rather
-  than a second water mesh, the far LOD piggybacks on the terrain LOD rings
-  that already reach every distance: `Terrain::surface_color` tints any
-  vertex below `WATER_LEVEL` towards the same shallow/deep palette the near
-  mesh shades with, ramping in over the first 1.5 m of depth so the handoff
-  from dry shore reads as a wet edge rather than a colour cut. It is baked
-  into the chunk's vertex colours alongside the rest of `surface_color`, so
-  it costs nothing extra at render time and needs no LOD tier of its own -
-  a lake reads as water at any distance the terrain itself streams to,
-  animated up close and a flat, correctly-coloured bed everywhere past that.
+  far shore runs off the edge of it long before fog would hide it. Past it, a
+  *far sheet* carries the water on to the fog line
+  (`gfx::meshes::far_water_sheet`): a flat grid of 96 m cells round the
+  camera, drawn with the same water shader - Fresnel, the planar reflection
+  and the sun glint - so a lake a few kilometres off still mirrors the
+  hills behind it rather than reading as a blue floor. The near grid is cut
+  out of it in the shader, and the swell dies away over the outer part of
+  the near grid so the two meet without a step. Its seabed is sampled once
+  per cell vertex on a world-aligned lattice and cached, so moving a cell
+  only samples the new edge; the sheet is discarded wherever that seabed is
+  above the water, so it does not flood the far ring's beaches (lowered a
+  little by its seam bias). The reflection pass draws the far terrain ring
+  as well, for those distant shores to have something to reflect; when the
+  pass is skipped for want of water nearby, the far sheet reflects the sky.
+
+  Under all of it, `Terrain::surface_color` still tints any vertex below
+  `WATER_LEVEL` towards the same shallow/deep palette, ramping in over the
+  first 1.5 m of depth, so the shore reads as a wet edge from any distance.
 - **Post** - the scene renders with 4x MSAA (it used to be 1.5x oversampled
   as well; with mipmapped detail textures only edges needed antialiasing, and
   MSAA covers those), then goes through

@@ -131,6 +131,13 @@ impl Renderer {
         ))
     }
 
+    /// Marks the reflection buffer stale: the pass was skipped this frame,
+    /// so the far water sheet - which can show lakes past the reach the pass
+    /// is skipped by - shades from the sky instead of last frame's world.
+    pub fn skip_reflection(&mut self) {
+        self.reflection_ready = false;
+    }
+
     /// Closes the reflection pass and marks its buffer as usable.
     pub fn end_reflection(&mut self) {
         self.clip_height = NO_CLIP;
@@ -214,7 +221,26 @@ impl Renderer {
         world.set_texture("rock_tex", self.detail.rock.clone());
         world.set_uniform("track_start", self.track_start);
         world.set_uniform("track_grid", self.track_grid);
+        world.set_uniform("far_cut", Vec3::ZERO);
+        world.set_uniform("facade", 0.0f32);
         gl_use_material(world);
+    }
+
+    /// [`Renderer::bind_world`] for the towns' buildings, whose vertex alpha
+    /// is a facade material code - see `shaders::facade`.
+    pub fn bind_facades(
+        &self,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+    ) {
+        self.bind_world(camera_position, specular, detail, sun, palette, fog_range);
+        if let Some(world) = &self.world {
+            world.set_uniform("facade", 1.0f32);
+        }
     }
 
     /// Draws the lake surface: a camera-following grid displaced by travelling
@@ -234,6 +260,7 @@ impl Renderer {
         fog_range: Vec2,
     ) {
         self.build_water_mesh(terrain, camera.position);
+        self.build_far_water(terrain, camera.position, fog_range.y);
         let (Some(water), Some(mesh)) = (&self.water, &self.water_mesh) else {
             return;
         };
@@ -257,10 +284,45 @@ impl Renderer {
         // the matrix the reflection buffer was drawn with as well.
         water.set_uniform("view_projection", camera.matrix());
         water.set_texture("reflection", self.reflection.texture.clone());
+        water.set_uniform("grid_box", self.water_box);
 
         gl_use_material(water);
+        // The far sheet first, cut away under the grid, then the grid.
+        if let Some(far) = &self.water_far {
+            water.set_uniform("far_sheet", 1.0f32);
+            draw_mesh(far);
+        }
+        water.set_uniform("far_sheet", 0.0f32);
         draw_mesh(mesh);
         gl_use_default_material();
+    }
+
+    /// Rebuilds the far water sheet when the camera moves into a new cell
+    /// of it, or the fog it reaches to moves.
+    fn build_far_water(&mut self, terrain: &Terrain, camera_position: Vec3, reach: f32) {
+        let origin = (
+            (camera_position.x / FAR_WATER_CELL).round() as i32,
+            (camera_position.z / FAR_WATER_CELL).round() as i32,
+        );
+        let cells = ((2.0 * reach / FAR_WATER_CELL).ceil() as usize + 2)
+            .next_multiple_of(2)
+            .min(FAR_WATER_MAX_CELLS);
+        let key = (terrain.seed, origin.0, origin.1, cells);
+        if self.water_far_key == Some(key) {
+            return;
+        }
+        if self.seabed_far.0 != terrain.seed || self.seabed_far.1.len() > 60_000 {
+            self.seabed_far = (terrain.seed, std::collections::HashMap::new());
+        }
+        let cache = &mut self.seabed_far.1;
+        self.water_far = Some(far_water_sheet(
+            terrain,
+            origin,
+            FAR_WATER_CELL,
+            cells,
+            cache,
+        ));
+        self.water_far_key = Some(key);
     }
 
     /// Rebuilds the water grid if the camera has moved into a new cell.
@@ -279,6 +341,11 @@ impl Renderer {
         }
         self.water_mesh = Some(water_grid(terrain, origin, cell, &mut self.seabed.1));
         self.water_cell = Some(key);
+        self.water_box = Vec3::new(
+            origin.0 as f32 * cell,
+            origin.1 as f32 * cell,
+            WATER_EXTENT * 0.5,
+        );
     }
 
     pub fn unbind(&self) {

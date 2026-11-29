@@ -186,3 +186,26 @@ fn a_freshly_buildable_far_tile_is_not_also_immediately_droppable() {
          the hysteresis dead zone between the two thresholds has collapsed to nothing"
     );
 }
+
+#[test]
+fn the_near_rings_cover_stops_at_its_first_missing_tile() {
+    let terrain = Terrain::new(7);
+    let sun = sun_direction(34.0, 60.0);
+    let spec = ChunkSpec::lod0_tuned(1, 0.0);
+    let mut near = ChunkCache::with_spec(terrain.seed, sun, spec);
+    assert_eq!(
+        near.covered_half_extent(),
+        0.0,
+        "an empty ring covers ground"
+    );
+
+    // A 3x3 square of 64 m tiles, (-64, -64) to (128, 128), round a centre
+    // that is not on a tile corner: the cover is to its nearest edge.
+    let centre = Vec3::new(10.0, 0.0, 20.0);
+    near.prime(&terrain, centre, sun);
+    assert_eq!(near.covered_half_extent(), 74.0);
+
+    // One tile of the outer ring missing: only the centre tile counts.
+    near.chunks.remove(&(1, 0));
+    assert_eq!(near.covered_half_extent(), 10.0);
+}

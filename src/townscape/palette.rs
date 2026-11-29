@@ -15,6 +15,47 @@ pub(super) const WOOD: Vec3 = Vec3::new(0.30, 0.20, 0.13);
 /// Flat roofs and rooftop plant.
 pub(super) const ROOFING: Vec3 = Vec3::new(0.30, 0.30, 0.31);
 
+/// What a building surface is made of, carried in its vertices' alpha for
+/// the world shader to paint it by - see `shaders::facade`. Read there as
+/// tenths, so each must stay a whole tenth apart from the others.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Code {
+    Roofing,
+    Timber,
+    Glass,
+    Tiles,
+    Stone,
+    Brick,
+    Plaster,
+    /// Left in its own flat paint: awnings, plant, belfry openings.
+    Paint,
+}
+
+impl Code {
+    pub(super) fn alpha(self) -> f32 {
+        match self {
+            Code::Roofing => 0.2,
+            Code::Timber => 0.3,
+            Code::Glass => 0.4,
+            Code::Tiles => 0.5,
+            Code::Stone => 0.6,
+            Code::Brick => 0.7,
+            Code::Plaster => 0.8,
+            Code::Paint => 1.0,
+        }
+    }
+
+    /// What a wall of colour `wall` is built of: brick where it is
+    /// brick-red, rendered plaster otherwise.
+    pub(super) fn for_wall(wall: Vec3) -> Code {
+        if wall.x > wall.y * 1.5 && wall.x > wall.z * 1.8 {
+            Code::Brick
+        } else {
+            Code::Plaster
+        }
+    }
+}
+
 /// Every colour one town's buildings choose from.
 pub(super) struct Palette {
     walls: &'static [Vec3],

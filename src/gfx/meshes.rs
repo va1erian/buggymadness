@@ -164,3 +164,51 @@ pub(super) fn water_grid(
         texture: None,
     }
 }
+
+/// Builds the far water sheet: a flat grid of `cells` x `cells` cells of
+/// `cell` metres round the camera's cell `origin`, carrying the seabed under
+/// each vertex in `normal.w` the way [`water_grid`] does. The near grid is
+/// cut out of it in the shader, so it is drawn only past that grid's edge,
+/// out to where the fog closes in.
+///
+/// Its vertices sit on whole cells of a world-aligned lattice, so the seabed
+/// under each one is one cached `Terrain::height` call: moving a cell only
+/// samples the new row along the leading edge.
+pub(super) fn far_water_sheet(
+    terrain: &Terrain,
+    origin: (i32, i32),
+    cell: f32,
+    cells: usize,
+    seabed_cache: &mut std::collections::HashMap<(i32, i32), f32>,
+) -> Mesh {
+    let stride = cells + 1;
+    let first = (origin.0 - cells as i32 / 2, origin.1 - cells as i32 / 2);
+    let mut vertices = Vec::with_capacity(stride * stride);
+    for row in 0..stride {
+        for column in 0..stride {
+            let key = (first.0 + column as i32, first.1 + row as i32);
+            let (x, z) = (key.0 as f32 * cell, key.1 as f32 * cell);
+            let seabed = *seabed_cache
+                .entry(key)
+                .or_insert_with(|| terrain.height(x, z));
+            let mut vertex = Vertex::new(x, WATER_LEVEL + WATER_BIAS, z, 0.0, 0.0, WHITE);
+            vertex.normal = Vec4::new(0.0, 1.0, 0.0, seabed);
+            vertices.push(vertex);
+        }
+    }
+    let mut indices = Vec::with_capacity(cells * cells * 6);
+    for row in 0..cells {
+        for column in 0..cells {
+            let a = (row * stride + column) as u16;
+            let b = a + 1;
+            let c = a + stride as u16;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh {
+        vertices,
+        indices,
+        texture: None,
+    }
+}

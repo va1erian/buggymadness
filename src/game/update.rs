@@ -103,7 +103,11 @@ impl Game {
             self.chunks_far.set_spec(self.far_spec());
             self.chunks_far.update_streaming(&self.terrain, centre, sun);
         });
-        self.renderer.set_morph(centre, self.chunks.half_extent());
+        self.renderer.set_morph(
+            centre,
+            self.chunks.half_extent(),
+            self.chunks.covered_half_extent(),
+        );
     }
 
     fn update_race(&mut self, dt: f32) {

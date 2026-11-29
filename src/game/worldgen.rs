@@ -214,6 +214,13 @@ impl Game {
         self.chunks.prime(&self.terrain, start, sun);
         self.chunks_far.set_spec(self.far_spec());
         self.chunks_far.prime(&self.terrain, start, sun);
+        // The far ring's cut-out follows the primed rings at once, not a
+        // frame later from the next streaming update.
+        self.renderer.set_morph(
+            start,
+            self.chunks.half_extent(),
+            self.chunks.covered_half_extent(),
+        );
     }
 
     /// Waits on the world being generated, and starts the race once it is.

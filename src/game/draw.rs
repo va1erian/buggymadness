@@ -186,6 +186,7 @@ impl Game {
         buggies: &Buggies,
     ) {
         if !self.water_in_view(camera3d.position) {
+            self.renderer.skip_reflection();
             return;
         }
         let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else {
@@ -202,16 +203,20 @@ impl Game {
         // Only what is in front of the camera: the mirror flips height, not
         // heading, so the same cone the main pass draws covers it.
         if self.renderer.retained_available() {
-            let ground = self.chunks.gpu_visible(eye, forward);
+            // The far ring too, so a distant lake mirrors the hills behind
+            // it rather than empty haze.
+            let far = self.chunks_far.gpu_visible(eye, forward);
+            let near = self.chunks.gpu_visible(eye, forward);
             self.renderer
-                .draw_retained(eye, 0.15, 0.0, sun, sky, fog_range, &ground);
+                .draw_retained_ground(eye, 0.15, 0.0, sun, sky, fog_range, far, near);
         } else {
             for mesh in self.chunks.meshes_visible(eye, forward) {
                 draw_mesh(mesh);
             }
         }
         draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
-        self.renderer.bind_world(eye, 0.3, 0.0, sun, sky, fog_range);
+        self.renderer
+            .bind_facades(eye, 0.3, 0.0, sun, sky, fog_range);
         for mesh in self.townscape.meshes_within(eye, 700.0) {
             draw_mesh(mesh);
         }
@@ -247,23 +252,18 @@ impl Game {
         self.renderer.draw_sky(eye, sun, sky);
 
         // Solid geometry, filling the depth buffer. The far ring is drawn
-        // first: its tiles never overlap the near ring's (see
-        // ChunkSpec::inner_exclude), so draw order between the two does not
-        // affect correctness, but drawing the coarser, more distant geometry
-        // first is the natural front-to-back order for early depth
-        // rejection once anything nearer covers it - not that either ring
-        // does today, but it costs nothing to have it already the right way
-        // round for when #63's geomorph band starts drawing both rings over
-        // the same ground on purpose.
+        // first, cut away per pixel wherever the near ring has ground (see
+        // `Renderer::draw_retained_ground`), so its coarse surface never
+        // stands through the real one the buggy drives on.
         self.renderer
             .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         let forward = camera3d.target - camera3d.position;
         let forward = Vec2::new(forward.x, forward.z);
         if self.renderer.retained_available() {
-            let mut ground = self.chunks_far.gpu_visible(eye, forward);
-            ground.extend(self.chunks.gpu_visible(eye, forward));
+            let far = self.chunks_far.gpu_visible(eye, forward);
+            let near = self.chunks.gpu_visible(eye, forward);
             self.renderer
-                .draw_retained(eye, 0.15, 1.0, sun, sky, fog_range, &ground);
+                .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near);
         } else {
             for mesh in self.chunks_far.meshes_visible(eye, forward) {
                 draw_mesh(mesh);
@@ -280,9 +280,9 @@ impl Game {
         for mesh in self.trackside.meshes_near(eye) {
             draw_mesh(mesh);
         }
-        // The towns: plaster, brick and glass, a little more surface detail.
+        // The towns: plaster, brick, tiles and glass - see `shaders::facade`.
         self.renderer
-            .bind_world(eye, 0.35, 0.12, sun, sky, fog_range);
+            .bind_facades(eye, 0.35, 0.12, sun, sky, fog_range);
         for mesh in self.townscape.meshes_near(eye) {
             draw_mesh(mesh);
         }

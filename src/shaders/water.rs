@@ -20,6 +20,19 @@ use super::*;
 /// geometry and the lighting agree.
 const WAVES: &str = r#"
 uniform float time;
+// The near water grid: its centre in `xy`, half its side in `z`.
+uniform vec3 grid_box;
+// `1` while the far sheet is drawn - see `gfx::meshes::far_water_sheet`.
+uniform float far_sheet;
+
+// How far the swell has died away at `p`: none near the camera, all of it
+// by the near grid's edge, so the grid meets the flat far sheet without a
+// step. The waves are under a metre; from 300 m off nobody sees them go.
+float calm_at(vec2 p) {
+    vec2 off = abs(p - grid_box.xy);
+    float edge = max(off.x, off.y) / max(grid_box.z, 1.0);
+    return max(smoothstep(0.55, 0.95, edge), far_sheet);
+}
 
 const vec2 WAVE_A = vec2(1.00, 0.30);
 const vec2 WAVE_B = vec2(-0.55, 0.85);
@@ -74,7 +87,7 @@ void main() {{
     // The grid sits flat on the water plane before the waves lift it, so this is
     // the fragment's footprint on the plane the reflection was mirrored in.
     v_plane = world.xyz;
-    world.y += wave_height(world.xz);
+    world.y += wave_height(world.xz) * (1.0 - calm_at(world.xz));
     v_world = world.xyz;
 
     highp vec4 clip = Projection * world;
@@ -139,6 +152,17 @@ vec2 ripple_slope(vec2 p) {{
 }}
 
 void main() {{
+    // The far sheet only carries water on past the near grid, and only over
+    // ground that is under water: its seabed is sampled every 96 m, and the
+    // far terrain it lies on is lowered a little at its LOD seam, so without
+    // this it would flood the beaches.
+    if (far_sheet > 0.5) {{
+        vec2 off = abs(v_plane.xz - grid_box.xy);
+        if (max(off.x, off.y) < grid_box.z || v_seabed > v_plane.y) {{
+            discard;
+        }}
+    }}
+
     // The ripple has to fade out with distance or it aliases into a shimmering
     // mess long before the fog would have hidden it. Tuned against a chase
     // camera sitting a couple of metres off the water, where "close" tops out
@@ -151,7 +175,7 @@ void main() {{
     float detail = 1.0 - smoothstep(20.0, 110.0, v_depth);
 
     vec2 slope = ripple_slope(v_world.xz) * detail;
-    vec3 swell = wave_normal(v_world.xz);
+    vec3 swell = normalize(mix(wave_normal(v_world.xz), vec3(0.0, 1.0, 0.0), calm_at(v_plane.xz)));
     vec3 ripple = vec3(-slope.x, 0.0, -slope.y);
 
     // Two normals off the same surface. The highlight wants every last capillary

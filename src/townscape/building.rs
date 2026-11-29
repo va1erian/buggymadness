@@ -3,7 +3,7 @@
 
 use macroquad::prelude::*;
 
-use super::palette::{self, Palette, GLASS, ROOFING, STONE, WOOD};
+use super::palette::{self, Code, Palette, GLASS, ROOFING, STONE, WOOD};
 use crate::mesh::MeshBuilder;
 use crate::world::settlements::{perp, Building, Roof, Use, STOREY};
 
@@ -44,7 +44,15 @@ impl Frame {
     }
 
     /// A box in this frame round `(x, z)` = `at`, from `y.0` up to `y.1`.
-    fn block(&self, b: &mut MeshBuilder, at: Vec2, half: Vec2, y: (f32, f32), colour: Vec3) {
+    fn block(
+        &self,
+        b: &mut MeshBuilder,
+        at: Vec2,
+        half: Vec2,
+        y: (f32, f32),
+        colour: Vec3,
+        code: Code,
+    ) {
         let (y0, y1) = y;
         let mid = (y0 + y1) * 0.5;
         b.box_at(
@@ -53,23 +61,41 @@ impl Frame {
             Vec3::new(at.x, mid, at.y),
             Vec3::new(half.x, ((y1 - y0) * 0.5).max(0.02), half.y),
             colour,
-            1.0,
+            code.alpha(),
         );
     }
 }
 
 /// A flat rectangle facing `normal` (horizontal), centred on `centre`.
-fn panel(b: &mut MeshBuilder, centre: Vec3, normal: Vec3, width: f32, height: f32, colour: Vec3) {
+fn panel(
+    b: &mut MeshBuilder,
+    centre: Vec3,
+    normal: Vec3,
+    (width, height): (f32, f32),
+    colour: Vec3,
+    code: Code,
+) {
     let right = Vec3::Y.cross(normal) * (width * 0.5);
     let up = Vec3::Y * (height * 0.5);
+    let first = b.vertices.len();
     b.quad(
         centre - right - up,
         centre + right - up,
         centre + right + up,
         centre - right + up,
         colour,
-        1.0,
+        code.alpha(),
     );
+    if code == Code::Glass {
+        // Glass carries its own UV for the shader to frame and glaze it by,
+        // plus a seed from its position in whole steps of two on `u`, so
+        // each window gets its own curtains and tilt.
+        let seed = (centre.x * 7.13 + centre.y * 3.71 + centre.z * 5.29).abs() as u32 % 61;
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        for (vertex, (u, v)) in b.vertices[first..].iter_mut().zip(corners) {
+            vertex.uv = Vec2::new(u + seed as f32 * 2.0, v);
+        }
+    }
 }
 
 /// A row of windows on one face of the walls, every floor from `first`.
@@ -95,7 +121,14 @@ fn windows(
         for k in 0..count {
             let t = (k as f32 + 0.5) / count as f32 - 0.5;
             let p = face * offset + along * t * length;
-            panel(b, frame.at(p.x, y, p.y), normal, 1.25, height, GLASS);
+            panel(
+                b,
+                frame.at(p.x, y, p.y),
+                normal,
+                (1.25, height),
+                GLASS,
+                Code::Glass,
+            );
         }
     }
 }
@@ -106,6 +139,11 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
     let half = building.half;
     let (base, foot) = (building.base, building.foot);
     let wall = palette.wall(building.kind, building.tone);
+    let wall_code = if building.kind == Use::Church {
+        Code::Stone
+    } else {
+        Code::for_wall(wall)
+    };
     let eaves = base + building.wall_height();
     // Which way along the frame's z the street lies.
     let street = building.front.dot(perp(building.along)).signum();
@@ -117,8 +155,16 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
         half + Vec2::splat(0.12),
         (foot, base + 0.35),
         STONE,
+        Code::Stone,
     );
-    frame.block(b, Vec2::new(0.0, 0.0), half, (base + 0.35, eaves), wall);
+    frame.block(
+        b,
+        Vec2::new(0.0, 0.0),
+        half,
+        (base + 0.35, eaves),
+        wall,
+        wall_code,
+    );
 
     // Windows on every face long enough for them; a shop's ground floor is a
     // shopfront instead on the street side.
@@ -147,17 +193,17 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
             b,
             frame.at(0.0, base + 1.75, front_z),
             normal,
-            width,
-            2.4,
+            (width, 2.4),
             GLASS,
+            Code::Glass,
         );
         panel(
             b,
             frame.at(0.0, base + 3.2, front_z + street * 0.04),
             normal,
-            width + 0.4,
-            0.5,
+            (width + 0.4, 0.5),
             WOOD,
+            Code::Timber,
         );
         let awning = palette::pick(palette.awnings, building.tone >> 4);
         frame.block(
@@ -166,6 +212,7 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
             Vec2::new(half.x - 0.6, 0.7),
             (base + 2.95, base + 3.1),
             awning,
+            Code::Paint,
         );
     } else {
         let door = if building.kind == Use::Church {
@@ -182,9 +229,9 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
             b,
             frame.at(x, base + 0.35 + 1.1, front_z),
             normal,
-            door,
-            2.2,
+            (door, 2.2),
             WOOD,
+            Code::Timber,
         );
     }
 
@@ -195,7 +242,7 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
             building,
             eaves,
             palette.roof(building.tone),
-            wall,
+            (wall, wall_code),
         ),
         Roof::Flat => flat(b, &frame, building, eaves),
     }
@@ -211,6 +258,7 @@ pub(super) fn build(b: &mut MeshBuilder, building: &Building, palette: &Palette)
             Vec2::new(0.35, 0.35),
             (eaves, ridge + 0.6),
             STONE * 0.9,
+            Code::Brick,
         );
     }
 }
@@ -222,7 +270,7 @@ fn gable(
     building: &Building,
     eaves: f32,
     roof: Vec3,
-    wall: Vec3,
+    (wall, wall_code): (Vec3, Code),
 ) {
     let (hx, hz) = (building.half.x, building.half.y);
     let rise = hz.min(hx) * 0.9;
@@ -236,16 +284,16 @@ fn gable(
             frame.at(x * side, ridge, 0.0),
             frame.at(-x * side, ridge, 0.0),
         );
-        b.quad(a, bb, c, d, roof, 1.0);
+        b.quad(a, bb, c, d, roof, Code::Tiles.alpha());
         // The underside, so the overhang is not see-through from below.
-        b.quad(d, c, bb, a, roof * 0.5, 1.0);
+        b.quad(d, c, bb, a, roof * 0.5, Code::Timber.alpha());
         // The gable end's triangle of wall.
         b.triangle(
             frame.at(hx * side, eaves, hz * side),
             frame.at(hx * side, eaves, -hz * side),
             frame.at(hx * side, ridge, 0.0),
             wall,
-            1.0,
+            wall_code.alpha(),
         );
     }
 }
@@ -261,6 +309,7 @@ fn flat(b: &mut MeshBuilder, frame: &Frame, building: &Building, eaves: f32) {
         Vec2::new(hx - 0.2, hz - 0.2),
         (eaves - 0.1, eaves + 0.05),
         ROOFING,
+        Code::Roofing,
     );
     for (x, z, half) in [
         (0.0, hz - 0.15, Vec2::new(hx, 0.15)),
@@ -268,7 +317,14 @@ fn flat(b: &mut MeshBuilder, frame: &Frame, building: &Building, eaves: f32) {
         (hx - 0.15, 0.0, Vec2::new(0.15, hz)),
         (-hx + 0.15, 0.0, Vec2::new(0.15, hz)),
     ] {
-        frame.block(b, Vec2::new(x, z), half, (eaves - 0.2, top), trim);
+        frame.block(
+            b,
+            Vec2::new(x, z),
+            half,
+            (eaves - 0.2, top),
+            trim,
+            Code::Stone,
+        );
     }
     if building.floors >= 4 {
         let size = Vec2::new(hx.min(4.0) * 0.6, hz.min(4.0) * 0.6);
@@ -283,6 +339,7 @@ fn flat(b: &mut MeshBuilder, frame: &Frame, building: &Building, eaves: f32) {
             size,
             (eaves, eaves + 2.2),
             ROOFING * 1.25,
+            Code::Paint,
         );
     }
 }
@@ -298,6 +355,7 @@ fn tower(b: &mut MeshBuilder, frame: &Frame, building: &Building) {
         half + Vec2::splat(0.1),
         (building.foot, base + 0.35),
         STONE,
+        Code::Stone,
     );
     frame.block(
         b,
@@ -305,6 +363,7 @@ fn tower(b: &mut MeshBuilder, frame: &Frame, building: &Building) {
         half,
         (base + 0.35, base + TOWER),
         STONE * 1.15,
+        Code::Stone,
     );
     // Belfry openings on all four sides.
     for (fx, fz) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
@@ -313,9 +372,9 @@ fn tower(b: &mut MeshBuilder, frame: &Frame, building: &Building) {
             b,
             frame.at(p.x, base + TOWER - 2.2, p.y),
             frame.dir(fx, fz),
-            1.3,
-            2.4,
+            (1.3, 2.4),
             GLASS * 0.6,
+            Code::Paint,
         );
     }
     let apex = frame.at(x, base + TOWER + SPIRE, 0.0);
@@ -327,6 +386,12 @@ fn tower(b: &mut MeshBuilder, frame: &Frame, building: &Building) {
     ];
     let slate = Vec3::new(0.24, 0.26, 0.30);
     for k in 0..4 {
-        b.triangle(corners[(k + 1) % 4], corners[k], apex, slate, 1.0);
+        b.triangle(
+            corners[(k + 1) % 4],
+            corners[k],
+            apex,
+            slate,
+            Code::Tiles.alpha(),
+        );
     }
 }
