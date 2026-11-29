@@ -116,10 +116,17 @@ uniform vec2 shadow_texel;
 uniform float specular_strength;
 uniform float detail_strength;
 uniform float clip_height;
+// The far terrain ring is cut away inside the square the near ring covers:
+// centre in `xy`, half-width in `z`, `0` everywhere else.
+uniform vec3 far_cut;
+// `1` for the towns' buildings, whose vertex alpha is a facade material code
+// rather than a road one - see `facade_shade`.
+uniform float facade;
 
 {PACK}
 {NOISE}
 {AERIAL}
+{FACADE}
 
 /// Percentage-closer filtering over a widely spaced 3x3 grid of taps.
 ///
@@ -168,6 +175,10 @@ void main() {{
     if (v_world.y < clip_height) {{
         discard;
     }}
+    vec2 from_cut = abs(v_world.xz - far_cut.xy);
+    if (max(from_cut.x, from_cut.y) < far_cut.z) {{
+        discard;
+    }}
 
     // A race-track vertex's colour carries data, not paint (curvature in
     // green, its dirt share in alpha): its plain colour is asphalt blending
@@ -203,7 +214,20 @@ void main() {{
     // aliases into glitter on a receding slope - fades out early.
     float detail_fade = detail_strength * (1.0 - clamp((v_depth - 90.0) / 260.0, 0.0, 1.0));
     float bump_fade = detail_strength * (1.0 - clamp((v_depth - 12.0) / 70.0, 0.0, 1.0));
-    if (detail_strength > 0.002) {{
+    vec3 view = normalize(camera_position - v_world);
+    vec3 facade_glow = vec3(0.0);
+    // A building surface with a facade code; anything else drawn with the
+    // towns (pavements, lamps) keeps the ordinary detail below.
+    float code = floor(v_color.a * 10.0 + 0.5);
+    if (facade > 0.5 && code < 9.5 && v_emissive < 0.5) {{
+        facade_shade(code, v_track, view, albedo, normal, facade_glow);
+        if (abs(code - 4.0) < 0.5) {{
+            // Glass carries its UV in `texcoord`, not baked lighting - the
+            // whole window, frame and all, is open to the sky.
+            sky_visibility = 1.0;
+            sun_visibility = 1.0;
+        }}
+    }} else if (detail_strength > 0.002) {{
         highp vec2 p = v_world.xz;
         float te = 1.0 / 256.0;
         // Broad stains everywhere, so no tile ever reads as a repeat.
@@ -353,8 +377,6 @@ void main() {{
         albedo *= mix(1.0, patches, far_t);
     }}
 
-    vec3 view = normalize(camera_position - v_world);
-
     // Hemisphere ambient: sky above, warm bounce off the ground below, scaled
     // by how much sky this point can actually see.
     vec3 ambient = mix(ground_ambient, sky_ambient, normal.y * 0.5 + 0.5) * sky_visibility;
@@ -372,6 +394,9 @@ void main() {{
 
     vec3 lit = albedo * (ambient + sun_color * lambert * shadow)
              + sun_color * specular * shadow;
+
+    // Window glass reflecting the sky, brighter where the sun reaches it.
+    lit += facade_glow * mix(0.6, 1.0, shadow);
 
     // Emissive surfaces ignore all of that and show their own colour.
     lit = mix(lit, v_color.rgb, v_emissive);

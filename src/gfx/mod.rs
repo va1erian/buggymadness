@@ -21,6 +21,7 @@ mod lighting;
 mod materials;
 mod meshes;
 mod passes;
+mod retained;
 mod targets;
 
 use lighting::to_color;
@@ -29,7 +30,7 @@ use materials::{
     build_blur_material, build_bright_material, build_composite_material, build_depth_material,
     build_sky_material, build_water_material, build_world_material,
 };
-use meshes::{build_sky_dome, water_grid};
+use meshes::{build_sky_dome, far_water_sheet, water_grid};
 use targets::{blit, build_scene_targets, screen_size};
 
 /// Resolution of the shadow map, in texels per side. Fixed - unlike the
@@ -65,6 +66,13 @@ const SHADOW_DEPTH_RATIO: f32 = 420.0 / SHADOW_EXTENT;
 /// attempt and revert.
 const WATER_EXTENT: f32 = 620.0;
 const WATER_CELLS: usize = 128;
+
+/// Cell size of the far water sheet that carries lakes on past the water
+/// grid to the fog line, and the most cells it may have a side. Flat and
+/// seen from far off, so it only needs to be fine enough for its seabed
+/// samples to say where the shallows are.
+const FAR_WATER_CELL: f32 = 96.0;
+const FAR_WATER_MAX_CELLS: usize = 120;
 
 /// Metres the water plane sits above `WATER_LEVEL` - see [`water_grid`]'s doc
 /// comment for why a flat plane exactly at `WATER_LEVEL` fights the rising
@@ -160,6 +168,13 @@ pub struct Renderer {
     /// the new lake.
     water_mesh: Option<Mesh>,
     water_cell: Option<(u64, i32, i32)>,
+    /// Where the water grid is: its centre in `xy`, half its side in `z`.
+    water_box: Vec3,
+    /// The far water sheet - see [`meshes::far_water_sheet`] - keyed like
+    /// `water_cell`, plus its side in cells, which follows the fog.
+    water_far: Option<Mesh>,
+    water_far_key: Option<(u64, i32, i32, usize)>,
+    seabed_far: (u64, std::collections::HashMap<(i32, i32), f32>),
     /// Seabed heights already sampled for the water grid, by lattice point,
     /// and the seed they belong to. Consecutive grids overlap almost
     /// entirely, so each rebuild only samples the strip it newly covers.
@@ -190,6 +205,9 @@ pub struct Renderer {
     /// [`Renderer::set_morph`].
     morph_centre: Vec2,
     morph_start: f32,
+    /// Half-width of the square round `morph_centre` the near ring has
+    /// resident ground for - see [`Renderer::set_morph`].
+    near_cover: f32,
 }
 
 impl Renderer {
@@ -223,6 +241,10 @@ impl Renderer {
             dome_directions,
             water_mesh: None,
             water_cell: None,
+            water_box: Vec3::ZERO,
+            water_far: None,
+            water_far_key: None,
+            seabed_far: (0, std::collections::HashMap::new()),
             seabed: (u64::MAX, std::collections::HashMap::new()),
 
             bright: build_bright_material(),
@@ -239,108 +261,8 @@ impl Renderer {
             projection: Mat4::IDENTITY,
             morph_centre: Vec2::ZERO,
             morph_start: 1.0e9,
+            near_cover: 0.0,
         }
-    }
-
-    /// Whether retained geometry can be drawn at all on this machine.
-    pub fn retained_available(&self) -> bool {
-        self.retained.available()
-    }
-
-    /// Where the near ring blends into the far one: a square of half-width
-    /// `half_extent` round `centre` - see `chunks::morph_deltas`.
-    pub fn set_morph(&mut self, centre: Vec3, half_extent: f32) {
-        self.morph_centre = Vec2::new(centre.x, centre.z);
-        self.morph_start = half_extent - crate::chunks::GEOMORPH_BAND;
-    }
-
-    /// Draws retained `meshes` lit, into the current pass - the same
-    /// shading [`Renderer::bind_world`] sets up for macroquad meshes.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_retained(
-        &self,
-        camera_position: Vec3,
-        specular: f32,
-        detail: f32,
-        sun: Vec3,
-        palette: &SkyPalette,
-        fog_range: Vec2,
-        meshes: &[&crate::gpu::GpuMesh],
-    ) {
-        let block = self.world_block(camera_position, specular, detail, sun, palette, fog_range);
-        self.retained.draw_world(
-            self.pass,
-            block,
-            self.world_textures(),
-            meshes.iter().copied(),
-        );
-    }
-
-    /// [`Renderer::draw_retained`] for rigid templates each drawn at their
-    /// own model matrix - the buggies' bodies and wheels.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_retained_placed(
-        &self,
-        camera_position: Vec3,
-        specular: f32,
-        detail: f32,
-        sun: Vec3,
-        palette: &SkyPalette,
-        fog_range: Vec2,
-        placed: &[(&crate::gpu::GpuMesh, Mat4)],
-    ) {
-        if placed.is_empty() {
-            return;
-        }
-        let block = self.world_block(camera_position, specular, detail, sun, palette, fog_range);
-        self.retained.draw_world_placed(
-            self.pass,
-            block,
-            self.world_textures(),
-            placed.iter().copied(),
-        );
-    }
-
-    /// The shadow map and detail textures the retained world shader samples.
-    fn world_textures(&self) -> [TextureId; 3] {
-        [
-            self.shadow_map.texture.raw_miniquad_id(),
-            self.detail.ground.raw_miniquad_id(),
-            self.detail.rock.raw_miniquad_id(),
-        ]
-    }
-
-    /// The retained world pipeline's uniforms for this pass - see
-    /// [`crate::gpu::WORLD_UNIFORMS`].
-    fn world_block(
-        &self,
-        camera_position: Vec3,
-        specular: f32,
-        detail: f32,
-        sun: Vec3,
-        palette: &SkyPalette,
-        fog_range: Vec2,
-    ) -> crate::gpu::Block {
-        crate::gpu::Block::default()
-            .mat4(self.projection)
-            .mat4(Mat4::IDENTITY)
-            .mat4(self.light_matrix)
-            .f1(2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5)
-            .f2(self.morph_centre)
-            .f2(Vec2::new(self.morph_start, crate::chunks::GEOMORPH_BAND))
-            .f1(self.track_start)
-            .f3(self.track_grid)
-            .f3(sun)
-            .f3(palette.sun_color)
-            .f3(palette.sky_ambient)
-            .f3(palette.ground_ambient)
-            .f3(camera_position)
-            .f4(palette.haze.extend(1.0))
-            .f2(fog_range)
-            .f2(Vec2::splat(1.0 / SHADOW_RESOLUTION as f32))
-            .f1(specular)
-            .f1(detail)
-            .f1(self.clip_height)
     }
 
     /// Rebuilds the offscreen targets when the window changes size.

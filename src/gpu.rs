@@ -159,6 +159,8 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("specular_strength", UniformType::Float1),
     ("detail_strength", UniformType::Float1),
     ("clip_height", UniformType::Float1),
+    ("far_cut", UniformType::Float3),
+    ("facade", UniformType::Float1),
 ];
 
 /// Where `Model` sits in both blocks, in floats: straight after `Projection`.
@@ -196,6 +198,10 @@ impl Block {
         self
     }
 }
+
+/// Meshes drawn with one set of uniforms, each at its own model matrix if
+/// it has one.
+type Group<'a> = (Block, Vec<(&'a GpuMesh, Option<Mat4>)>);
 
 /// The retained pipelines: the lit world, and the depth-only shadow pass.
 pub struct Retained {
@@ -245,22 +251,25 @@ impl Retained {
         self.world.is_some() && self.depth.is_some()
     }
 
-    /// Draws `meshes` with the lit world shader into `pass` (`None` for the
-    /// screen). `uniforms` must follow [`WORLD_UNIFORMS`]; `textures` are the
-    /// shadow map, ground and rock detail textures.
-    pub fn draw_world<'a>(
+    /// Draws several groups of meshes lit, in one render pass,
+    /// each group with its own uniforms - the far ring with its cut-out
+    /// under the near ring, then the near ring without one.
+    pub fn draw_world_groups(
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
-        uniforms: Block,
+        groups: Vec<(Block, Vec<&GpuMesh>)>,
         textures: [TextureId; 3],
-        meshes: impl Iterator<Item = &'a GpuMesh>,
     ) {
         let Some(program) = &self.world else { return };
         let images = vec![self.white, textures[0], textures[1], textures[2]];
-        self.draw(program, pass, uniforms, images, meshes.map(|m| (m, None)));
+        let groups = groups
+            .into_iter()
+            .map(|(block, meshes)| (block, meshes.into_iter().map(|m| (m, None)).collect()))
+            .collect();
+        self.draw_groups(program, pass, images, groups);
     }
 
-    /// [`Self::draw_world`] for meshes that each carry their own model
+    /// [`Self::draw_world_groups`] for meshes that each carry their own model
     /// matrix - one rigid template drawn in many places, like the buggies'
     /// bodies and wheels.
     pub fn draw_world_placed<'a>(
@@ -320,8 +329,16 @@ impl Retained {
         images: Vec<TextureId>,
         meshes: impl Iterator<Item = (&'a GpuMesh, Option<Mat4>)>,
     ) {
-        debug_assert_eq!(uniforms.0.len(), program.uniform_floats);
-        let mut uniforms = uniforms;
+        self.draw_groups(program, pass, images, vec![(uniforms, meshes.collect())]);
+    }
+
+    fn draw_groups(
+        &self,
+        program: &Program,
+        pass: Option<macroquad::window::miniquad::RenderPass>,
+        images: Vec<TextureId>,
+        groups: Vec<Group>,
+    ) {
         debug_assert_eq!(images.len(), program.images);
         let mut gl = unsafe { get_internal_gl() };
         // Whatever macroquad has batched so far is drawn first, so the
@@ -339,25 +356,28 @@ impl Retained {
         ctx.apply_pipeline(&program.pipeline);
         ctx.apply_viewport(0, 0, width as i32, height as i32);
         ctx.apply_scissor_rect(0, 0, width as i32, height as i32);
-        let mut uniforms_applied = false;
-        for (mesh, model) in meshes {
-            ctx.apply_bindings(&Bindings {
-                vertex_buffers: vec![mesh.vertices, mesh.morph],
-                index_buffer: mesh.indices,
-                images: images.clone(),
-            });
-            if let Some(model) = model {
-                uniforms.0[MODEL..MODEL + 16].copy_from_slice(&model.to_cols_array());
-                uniforms_applied = false;
+        for (mut uniforms, meshes) in groups {
+            debug_assert_eq!(uniforms.0.len(), program.uniform_floats);
+            let mut uniforms_applied = false;
+            for (mesh, model) in meshes {
+                ctx.apply_bindings(&Bindings {
+                    vertex_buffers: vec![mesh.vertices, mesh.morph],
+                    index_buffer: mesh.indices,
+                    images: images.clone(),
+                });
+                if let Some(model) = model {
+                    uniforms.0[MODEL..MODEL + 16].copy_from_slice(&model.to_cols_array());
+                    uniforms_applied = false;
+                }
+                if !uniforms_applied {
+                    ctx.apply_uniforms_from_bytes(
+                        uniforms.0.as_ptr() as *const u8,
+                        uniforms.0.len() * 4,
+                    );
+                    uniforms_applied = true;
+                }
+                ctx.draw(0, mesh.count, 1);
             }
-            if !uniforms_applied {
-                ctx.apply_uniforms_from_bytes(
-                    uniforms.0.as_ptr() as *const u8,
-                    uniforms.0.len() * 4,
-                );
-                uniforms_applied = true;
-            }
-            ctx.draw(0, mesh.count, 1);
         }
         ctx.end_render_pass();
     }

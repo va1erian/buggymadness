@@ -4,8 +4,9 @@
 use macroquad::prelude::*;
 
 use super::Batcher;
+use crate::mesh::MeshBuilder;
 use crate::terrain::Terrain;
-use crate::world::settlements::{Kind, Town, KERB, PAVEMENT};
+use crate::world::settlements::{Kind, SpinePoint, Town, KERB, PAVEMENT};
 
 /// How high a pavement stands over the ground under it, in metres. Drawn
 /// only: the buggy drives over it on the ground the physics reads, so it is
@@ -24,31 +25,21 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, town: &Town) {
     let ground = |p: Vec2| terrain.height(p.x, p.y);
     let point = |p: Vec2, lift: f32| Vec3::new(p.x, ground(p) + lift, p.y);
 
-    // Pavements and kerbs, one quad per spine step and side.
+    // Pavements and kerbs, a strip per spine step and side.
     for pair in town.spine.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let at = Vec3::new(a.pos.x, a.height, a.pos.y);
         let builder = batch.next(at);
         for side in [1.0f32, -1.0] {
-            let inner = |p: &crate::world::settlements::SpinePoint| p.pos + p.normal * side * KERB;
-            let outer =
-                |p: &crate::world::settlements::SpinePoint| p.pos + p.normal * side * PAVEMENT;
-            let (ia, ib, oa, ob) = (inner(&a), inner(&b), outer(&a), outer(&b));
-            let corners = [
-                point(ia, RAISE),
-                point(ib, RAISE),
-                point(ob, RAISE),
-                point(oa, RAISE),
-            ];
-            // Wound to face up whichever side of the road it is on.
-            if side > 0.0 {
-                builder.quad(corners[3], corners[2], corners[1], corners[0], PAVING, 1.0);
-            } else {
-                builder.quad(corners[0], corners[1], corners[2], corners[3], PAVING, 1.0);
-            }
+            pavement(builder, &ground, (&a, &b), side);
             // The kerb's face, towards the road.
+            let inner = |p: &SpinePoint| p.pos + p.normal * side * KERB;
+            let (ia, ib) = (inner(&a), inner(&b));
             let (low_a, low_b) = (point(ia, -0.05), point(ib, -0.05));
-            let (top_a, top_b) = (corners[0], corners[1]);
+            let top = |p: Vec2, spine: &SpinePoint| {
+                Vec3::new(p.x, paving_height(ground(p), spine.height), p.y)
+            };
+            let (top_a, top_b) = (top(ia, &a), top(ib, &b));
             if side > 0.0 {
                 builder.quad(low_b, low_a, top_a, top_b, KERBSTONE, 1.0);
             } else {
@@ -60,6 +51,47 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, town: &Town) {
     lamps(batch, town, &point);
     if town.kind != Kind::Village {
         crossing(batch, town);
+    }
+}
+
+/// How far the ground may rise above the road before the pavement stops
+/// climbing with it, in metres.
+const PAVING_CLIMB: f32 = 0.3;
+/// Strips a pavement is cut into across its width.
+const PAVING_STRIPS: usize = 4;
+
+/// The height of the pavement's top over ground at `ground`, beside a road
+/// at `road`: on the ground, unless the ground rises into a bank, where it
+/// stays at the road's level and so runs into the bank and under it.
+///
+/// A pavement that climbed every bank its street is cut through floated
+/// over the slope as one flat quad from the kerb to the top, a pale ramp
+/// the buggy drove straight through - only the ground is solid.
+pub(super) fn paving_height(ground: f32, road: f32) -> f32 {
+    ground.min(road + PAVING_CLIMB) + RAISE
+}
+
+/// One side's pavement between spine points `a` and `b`, cut into strips
+/// across its width so it follows the ground under it.
+fn pavement(
+    builder: &mut MeshBuilder,
+    ground: &dyn Fn(Vec2) -> f32,
+    (a, b): (&SpinePoint, &SpinePoint),
+    side: f32,
+) {
+    let at = |p: &SpinePoint, k: usize| {
+        let across = KERB + (PAVEMENT - KERB) * k as f32 / PAVING_STRIPS as f32;
+        let flat = p.pos + p.normal * side * across;
+        Vec3::new(flat.x, paving_height(ground(flat), p.height), flat.y)
+    };
+    for k in 0..PAVING_STRIPS {
+        let (ia, ib, oa, ob) = (at(a, k), at(b, k), at(a, k + 1), at(b, k + 1));
+        // Wound to face up whichever side of the road it is on.
+        if side > 0.0 {
+            builder.quad(oa, ob, ib, ia, PAVING, 1.0);
+        } else {
+            builder.quad(ia, ib, ob, oa, PAVING, 1.0);
+        }
     }
 }
 

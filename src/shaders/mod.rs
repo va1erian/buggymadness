@@ -34,12 +34,14 @@
 //!   that are not part of the terrain.
 
 mod depth;
+mod facade;
 mod post;
 mod sky;
 mod water;
 mod world;
 
 pub use depth::{depth_fragment, DEPTH_VERTEX};
+use facade::FACADE;
 pub use post::{BLUR_FRAGMENT, BRIGHT_FRAGMENT, COMPOSITE_FRAGMENT, POST_VERTEX};
 pub use sky::{SKY_FRAGMENT, SKY_VERTEX};
 pub use water::{water_fragment, water_vertex};
