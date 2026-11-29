@@ -15,6 +15,7 @@
 mod ai;
 mod bench;
 mod camera;
+mod carmodel;
 mod chunks;
 mod cli;
 mod clip;
@@ -22,6 +23,7 @@ mod config;
 mod course;
 mod debugview;
 mod effects;
+mod embedded;
 mod game;
 mod gfx;
 mod gpu;
@@ -119,6 +121,13 @@ pub extern "C" fn quad_main() {
 #[macroquad::main(window_conf)]
 async fn main() {
     let options = parse_args();
+    if let Some(name) = &options.car {
+        if name.is_empty() || !carmodel::Car::choose(name) {
+            let names: Vec<&str> = carmodel::Car::ALL.iter().map(|c| c.name()).collect();
+            eprintln!("--car: no car called `{name}` (try {})", names.join(", "));
+            return;
+        }
+    }
     if let Some(scale) = options.world_scale {
         world::WorldScale::set_override(scale);
     }

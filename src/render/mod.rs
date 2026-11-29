@@ -14,5 +14,5 @@ use crate::terrain::Terrain;
 mod buggy;
 mod gates;
 
-pub use buggy::{buggy, Buggy, BuggyModels};
+pub use buggy::{buggy, car_title, Buggy, BuggyModels};
 pub use gates::{gate_curtain, gates_mesh, start_lights_mesh};

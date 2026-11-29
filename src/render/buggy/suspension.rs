@@ -10,20 +10,24 @@ use std::f32::consts::TAU;
 
 use macroquad::math::{Quat, Vec3};
 
-use super::engine::DIFF;
-use super::frame::{FRONT_SHOCK_TOP, REAR_SHOCK_TOP};
-use super::palette::*;
-use super::shapes::{basis, rod, rounded_box, sweep, tube};
 use super::{place, Part};
+use crate::carmodel::shapes::{basis, sweep, tube};
+use crate::carmodel::{Model, Slot, Suspension};
 use crate::mesh::MeshBuilder;
 use crate::vehicle::Vehicle;
 
 const ARM: f32 = 0.019;
-/// Length of a damper body, top eye to where the shaft comes out.
-const DAMPER: f32 = 0.26;
+const ARMS: Vec3 = Vec3::new(0.32, 0.33, 0.35);
+const CASTING: Vec3 = Vec3::new(0.46, 0.46, 0.45);
+const CHROME: Vec3 = Vec3::new(0.86, 0.87, 0.89);
+const STEEL: Vec3 = Vec3::new(0.46, 0.46, 0.48);
+const BOOT: Vec3 = Vec3::new(0.088, 0.088, 0.096);
+const SPRING: Vec3 = Vec3::new(0.92, 0.72, 0.10);
 
-/// The rigid pieces of the suspension, each in its own frame.
+/// The suspension as a model describes it: its style, the rigid pieces,
+/// each in its own frame, and where it meets the body.
 pub(super) struct Parts {
+    style: Suspension,
     /// Gripping the disc behind the axle; origin at the hub.
     caliper_right: Part,
     caliper_left: Part,
@@ -35,62 +39,29 @@ pub(super) struct Parts {
     /// Bottom eye and lower spring seat, from the bottom eye (origin) up
     /// along +X.
     foot: Part,
+    /// Length of the damper body.
+    damper_length: f32,
+    /// Right-hand damper top eyes.
+    front_top: Vec3,
+    rear_top: Vec3,
+    /// Where the driveshafts start, if they are drawn.
+    diff: Option<Vec3>,
 }
 
 impl Parts {
-    pub(super) fn build() -> Self {
-        let caliper = |sx: f32| {
-            let mut b = MeshBuilder::new();
-            b.with_gloss(0.8, |b| {
-                let at = Vec3::new(-0.02 * sx, 0.07, 0.115);
-                rounded_box(
-                    b,
-                    at,
-                    Quat::from_rotation_x(-0.55),
-                    Vec3::new(0.022, 0.045, 0.03),
-                    0.01,
-                    CALIPER,
-                );
-            });
-            Part::from(b)
-        };
-        let mut carrier = MeshBuilder::new();
-        carrier.with_gloss(0.5, |b| {
-            rounded_box(
-                b,
-                Vec3::ZERO,
-                Quat::IDENTITY,
-                Vec3::new(0.03, 0.12, 0.11),
-                0.015,
-                CASTING,
-            );
-        });
-        let x = Vec3::X;
-        let mut damper = MeshBuilder::new();
-        damper.with_gloss(0.6, |b| {
-            rod(b, Vec3::ZERO, x * DAMPER, 0.033, 0.033, 10, ALLOY);
-            rod(b, -x * 0.01, x * 0.03, 0.022, 0.022, 6, CASTING);
-            rod(
-                b,
-                x * (DAMPER - 0.04),
-                x * (DAMPER - 0.032),
-                0.05,
-                0.05,
-                10,
-                CASTING,
-            );
-        });
-        let mut foot = MeshBuilder::new();
-        foot.with_gloss(0.6, |b| {
-            rod(b, -x * 0.01, x * 0.03, 0.02, 0.02, 6, CASTING);
-            rod(b, x * 0.042, x * 0.05, 0.05, 0.05, 10, CASTING);
-        });
+    pub(super) fn build(model: &Model) -> Self {
+        let caliper = Part::from(model.part(Slot::Caliper));
         Self {
-            caliper_right: caliper(1.0),
-            caliper_left: caliper(-1.0),
-            carrier: carrier.into(),
-            damper: damper.into(),
-            foot: foot.into(),
+            style: model.suspension,
+            caliper_left: caliper.mirrored(),
+            caliper_right: caliper,
+            carrier: model.part(Slot::Carrier).into(),
+            damper: model.part(Slot::Damper).into(),
+            foot: model.part(Slot::Foot).into(),
+            damper_length: model.damper,
+            front_top: model.anchor("front_shock_top").unwrap_or_default(),
+            rear_top: model.anchor("rear_shock_top").unwrap_or_default(),
+            diff: model.anchor("diff"),
         }
     }
 }
@@ -107,19 +78,27 @@ pub(super) fn suspension(b: &mut MeshBuilder, vehicle: &Vehicle, parts: &Parts, 
             &parts.caliper_left
         };
         let corner = Corner { parts, near, sx };
-        if wheel.spec.mount.z < 0.0 {
-            let steer = vehicle.steer_rotation();
-            corner.front(b, hub, steer);
-            place(b, caliper, hub, steer, None);
+        let front = wheel.spec.mount.z < 0.0;
+        let steer = if front {
+            vehicle.steer_rotation()
         } else {
-            corner.rear(b, hub);
-            place(b, caliper, hub, Quat::IDENTITY, None);
+            Quat::IDENTITY
+        };
+        match (parts.style, front) {
+            (Suspension::Rail, true) => corner.front(b, hub, steer),
+            (Suspension::Rail, false) => corner.rear(b, hub),
+            (Suspension::Strut, _) => corner.strut(b, hub, steer, front),
         }
+        place(b, caliper, hub, steer, None);
     }
 }
 
 fn m(sx: f32, x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x * sx, y, z)
+}
+
+fn mirror(p: Vec3, sx: f32) -> Vec3 {
+    Vec3::new(p.x * sx, p.y, p.z)
 }
 
 struct Corner<'a> {
@@ -168,11 +147,7 @@ impl Corner<'_> {
         });
         let lower_mid = (lower_pivots[0] + lower_pivots[1]) * 0.5;
         let seat = lower_mid.lerp(lower_joint, 0.78) + Vec3::new(0.0, 0.03, 0.04);
-        self.coilover(
-            b,
-            seat,
-            m(sx, FRONT_SHOCK_TOP.x, FRONT_SHOCK_TOP.y, FRONT_SHOCK_TOP.z),
-        );
+        self.coilover(b, seat, mirror(self.parts.front_top, sx));
     }
 
     fn rear(&self, b: &mut MeshBuilder, hub: Vec3) {
@@ -207,34 +182,55 @@ impl Corner<'_> {
                 6,
                 ARMS,
             );
-            // Driveshaft out of the transaxle, a boot on each joint.
-            let inner = m(sx, DIFF.x + 0.02, DIFF.y, DIFF.z);
-            let outer = carrier - Vec3::X * sx * 0.03;
-            let dir = (outer - inner).normalize_or(Vec3::X);
-            tube(
-                b,
-                inner + dir * 0.02,
-                inner + dir * 0.08,
-                0.042,
-                7,
-                RUBBER * 1.6,
-            );
-            tube(b, inner + dir * 0.08, outer - dir * 0.08, 0.02, 6, STEEL);
-            tube(
-                b,
-                outer - dir * 0.08,
-                outer - dir * 0.02,
-                0.042,
-                7,
-                RUBBER * 1.6,
-            );
         });
+        self.driveshaft(b, carrier - Vec3::X * sx * 0.03);
         let seat = pivot.lerp(carrier, 0.78) + Vec3::new(0.0, 0.06, 0.0);
-        self.coilover(
-            b,
-            seat,
-            m(sx, REAR_SHOCK_TOP.x, REAR_SHOCK_TOP.y, REAR_SHOCK_TOP.z),
-        );
+        self.coilover(b, seat, mirror(self.parts.rear_top, sx));
+    }
+
+    /// A road car's corner, tucked up inside the arch: a lower arm in to
+    /// the floor, and a damper from the hub carrier up to its tower.
+    fn strut(&self, b: &mut MeshBuilder, hub: Vec3, steer: Quat, front: bool) {
+        let (sx, z) = (self.sx, hub.z);
+        let at = |x: f32, y: f32, dz: f32| hub + steer * Vec3::new(x * sx, y, dz);
+        let knuckle = at(-0.12, -0.12, 0.0);
+        b.with_gloss(0.6, |b| {
+            tube(b, at(-0.11, 0.0, 0.0), hub, 0.028, 6, CASTING);
+            tube(
+                b,
+                at(-0.12, -0.14, 0.0),
+                at(-0.12, 0.16, 0.0),
+                0.03,
+                6,
+                CASTING,
+            );
+            for dz in [-0.16, 0.16] {
+                tube(b, m(sx, 0.42, -0.06, z + dz), knuckle, ARM, 6, ARMS);
+            }
+        });
+        if !front {
+            self.driveshaft(b, hub - Vec3::X * sx * 0.12);
+        }
+        let top = if front {
+            self.parts.front_top
+        } else {
+            self.parts.rear_top
+        };
+        self.coilover(b, at(-0.12, 0.10, 0.0), mirror(top, sx));
+    }
+
+    /// A driveshaft out of the transaxle to `outer`, a boot on each joint.
+    fn driveshaft(&self, b: &mut MeshBuilder, outer: Vec3) {
+        let Some(diff) = self.parts.diff else {
+            return;
+        };
+        let inner = m(self.sx, diff.x + 0.02, diff.y, diff.z);
+        let dir = (outer - inner).normalize_or(Vec3::X);
+        b.with_gloss(0.5, |b| {
+            tube(b, inner + dir * 0.02, inner + dir * 0.08, 0.042, 7, BOOT);
+            tube(b, inner + dir * 0.08, outer - dir * 0.08, 0.02, 6, STEEL);
+            tube(b, outer - dir * 0.08, outer - dir * 0.02, 0.042, 7, BOOT);
+        });
     }
 
     /// A coilover between its bottom eye `low` and top eye `high`: the
@@ -256,7 +252,7 @@ impl Corner<'_> {
             Quat::from_rotation_arc(Vec3::X, dir),
             None,
         );
-        let body_end = high - dir * DAMPER;
+        let body_end = high - dir * self.parts.damper_length;
         b.with_gloss(1.0, |b| {
             tube(b, low, body_end + dir * 0.02, 0.011, 6, CHROME)
         });
@@ -265,7 +261,7 @@ impl Corner<'_> {
         }
         // The spring, from seat to seat.
         let seat_low = low + dir * 0.05;
-        let seat_high = high - dir * (DAMPER - 0.04);
+        let seat_high = high - dir * (self.parts.damper_length - 0.04);
         let (side, up) = basis(dir);
         const COILS: f32 = 5.5;
         const STEPS: usize = 38;

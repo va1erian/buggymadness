@@ -16,7 +16,7 @@
 //!
 //! Each texture is a plain-text recipe, as in miniscent, in
 //! `assets/textures/*.recipe` - see [`recipe`] for the language. The recipes
-//! are built into the executable; a copy of `assets/textures` beside the
+//! are built into the executable, deflated (`build.rs`); a copy of `assets/textures` beside the
 //! working directory overrides them, so a recipe can be edited and seen
 //! (`--textures` exports the channels as PNGs) without a rebuild.
 //!
@@ -30,6 +30,7 @@ use macroquad::prelude::*;
 
 pub mod recipe;
 
+use crate::embedded::{embedded, Embedded};
 use recipe::Recipe;
 
 /// Stateless integer hash of a lattice point, the same mix miniscent uses.
@@ -142,13 +143,10 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The recipes built into the executable, by name.
-const BUILT_IN: [(&str, &str); 2] = [
-    (
-        "ground",
-        include_str!("../../assets/textures/ground.recipe"),
-    ),
-    ("rock", include_str!("../../assets/textures/rock.recipe")),
+/// The recipes built into the executable, compressed, by name.
+const BUILT_IN: [(&str, Embedded); 2] = [
+    ("ground", embedded!("ground.recipe")),
+    ("rock", embedded!("rock.recipe")),
 ];
 
 /// The recipe called `name`: `assets/textures/<name>.recipe` from the
@@ -158,7 +156,7 @@ pub fn load(name: &str) -> Recipe {
     let built_in = BUILT_IN
         .iter()
         .find(|(n, _)| *n == name)
-        .map(|(_, text)| *text)
+        .map(|(_, packed)| packed.text())
         .unwrap_or_else(|| panic!("no built-in texture recipe called `{name}`"));
     let path = format!("assets/textures/{name}.recipe");
     if let Ok(text) = std::fs::read_to_string(&path) {
@@ -169,7 +167,7 @@ pub fn load(name: &str) -> Recipe {
             }
         }
     }
-    recipe::parse(built_in).unwrap_or_else(|error| panic!("built-in recipe `{name}`: {error}"))
+    recipe::parse(&built_in).unwrap_or_else(|error| panic!("built-in recipe `{name}`: {error}"))
 }
 
 /// Bakes a recipe into RGBA8 bytes, `recipe.size` texels square.

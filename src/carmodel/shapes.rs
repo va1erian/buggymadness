@@ -1,4 +1,5 @@
-//! Smooth-shaded primitives for the buggy: tubes, swept paths, lathes, lofts.
+//! Smooth-shaded primitives for the car models: tubes, swept paths, lathes,
+//! lofts.
 //!
 //! `MeshBuilder`'s own boxes and limbs are flat-shaded, which is right for
 //! scenery scattered by the thousand. The buggy is drawn up close every
@@ -366,12 +367,18 @@ pub fn rounded_box(b: &mut MeshBuilder, centre: Vec3, rot: Quat, half: Vec3, bev
         .map(|&(px, py)| centre + rot * Vec3::new(px, py, z))
         .collect()
     };
-    let sections = vec![
-        ring(-hz, e),
-        ring(-hz + e, 0.0),
-        ring(hz - e, 0.0),
-        ring(hz, e),
-    ];
+    // Without a bevel the octagon's corner pairs coincide, and the faces
+    // between them are skipped as degenerate: a plain box.
+    let sections = if e > 0.0 {
+        vec![
+            ring(-hz, e),
+            ring(-hz + e, 0.0),
+            ring(hz - e, 0.0),
+            ring(hz, e),
+        ]
+    } else {
+        vec![ring(-hz, 0.0), ring(hz, 0.0)]
+    };
     loft(
         b,
         &sections,
@@ -382,17 +389,4 @@ pub fn rounded_box(b: &mut MeshBuilder, centre: Vec3, rot: Quat, half: Vec3, bev
         },
         c,
     );
-}
-
-/// Mirrors a half-section (x >= 0, listed bottom to top) into a full ring
-/// round the centreline, at depth `z`.
-pub fn mirrored(half: &[(f32, f32)], z: f32) -> Vec<Vec3> {
-    let mut ring: Vec<Vec3> = half.iter().map(|&(x, y)| Vec3::new(x, y, z)).collect();
-    ring.extend(
-        half.iter()
-            .rev()
-            .filter(|&&(x, _)| x > 1e-4)
-            .map(|&(x, y)| Vec3::new(-x, y, z)),
-    );
-    ring
 }

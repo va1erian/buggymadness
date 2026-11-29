@@ -15,8 +15,9 @@
 | `perf` | `PERF_LOG=1` frame profiler | [Performance](performance.md) |
 | `gfx`, `shaders` | Materials, shadow pass, sky, water, post chain | [Rendering](rendering.md) |
 | `texgen` | Procedural detail textures baked at start-up from plain-text recipes | [Rendering](rendering.md) |
+| `carmodel` | The cars' shapes, read from plain-text models in `assets/models` | [Rendering](rendering.md) |
 | `ribbon`, `clip` | The road ribbon mesh and the terrain grid cut around it | [World generation](world-generation.md) |
-| `mesh`, `render` | Model assembly for the buggy, checkpoint gates and start lights | [Rendering](rendering.md) |
+| `mesh`, `render` | Drawing the cars in their poses, checkpoint gates and start lights | [Rendering](rendering.md) |
 | `trackside` | Race furniture along the circuit: gantry, grandstand, posts, tyre walls, billboards | [Rendering](rendering.md) |
 | `townscape` | The towns along the circuit as meshes: buildings, pavements, kerbs, lamps, crossings | [World generation](world-generation.md) |
 | `tuning` | Live physics values and the F2 panel | [Physics](physics.md) |

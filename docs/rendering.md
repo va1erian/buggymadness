@@ -78,25 +78,38 @@ that matters:
   conifers, cacti, dry scrub, grass clumps, reeds, broadleaf trees and
   boulders, each archetype with its own density and mix. Foliage lobes and
   stones are faceted blobs (`MeshBuilder::blob`) rather than boxes.
-- **The buggy** - a single-seat, rear-engined sand rail
-  ([`src/render/buggy/`](../src/render/buggy/)): a bent-tube space frame and
-  roll cage, moulded nose and side pods with a stripe and number boards, a
-  helmeted driver at the wheel, an air-cooled flat four with its exhausts,
-  oil cooler and transaxle, knobbly tyres on beadlock rims with the brake
-  discs and calipers showing through, and long-travel suspension -
-  wishbones and tie rods in front, trailing arms and driveshafts behind,
-  and a coilover at every corner whose spring squeezes with the wheel's
-  travel. Round parts are smooth-shaded (`shapes.rs`: swept tubes, lathes,
-  lofted sections with creases). The rigid parts - about twenty thousand
-  vertices, most of it the body and the four wheels - are built once and
-  uploaded once (`BuggyModels`), then drawn through the retained pipeline
-  at a model matrix per car and per wheel; only the suspension and the
-  painted panels (tinted per car, so the CPU fleet shares every template)
-  are rebuilt each frame. Wheels past 45 m drop their tread blocks and
-  springs. Each lit vertex can also carry a gloss in `normal.w`
-  (`mesh::gloss_flag`, `0` to `-0.4`), which scales the specular highlight
-  so tyres are matte next to glossy paint. `--buggy-tour` screenshots the
-  car from all round.
+- **The cars** - each described in plain text, after the texture recipes:
+  [`assets/models/buggy.model`](../assets/models/buggy.model), a
+  single-seat, rear-engined sand rail, and
+  [`assets/models/stratos.model`](../assets/models/stratos.model), a
+  mid-engined rally coupe after the Lancia Stratos HF. The language
+  ([`src/carmodel/`](../src/carmodel/), whose module doc lists every
+  statement) names colours, numbers and points, sets a part, colour and
+  gloss, and builds smooth-shaded shapes - tubes, swept and bent paths,
+  lathes, bevelled boxes, tapering bars, flat polygons and lofted sections
+  with creases - placed by `group`s (move, turn, scale, `mirror`, copies
+  spun `around` an axis) and reusable `define`/`use` pieces. Mistakes are
+  reported with their line. A model builds its painted panels (tinted per
+  car), the rest of the body, a near and a far wheel and the suspension's
+  rigid pieces, and names anchors the game reads: the damper tops, the
+  transaxle and the exhaust tips the boost flame comes out of. The models
+  are built into the executable (deflated by `build.rs`, like the
+  texture recipes), and a copy of `assets/models` in the
+  working directory overrides them, so `--buggy-tour --car stratos`
+  re-shoots an edited model without a rebuild. The rigid parts - about
+  twenty thousand vertices for the rail - are built once and uploaded
+  once (`BuggyModels`, [`src/render/buggy/`](../src/render/buggy/)), then
+  drawn through the retained pipeline at a model matrix per car and per
+  wheel; only the suspension and the painted panels are rebuilt each
+  frame. The suspension follows each wheel's travel and steer in code, in
+  the style the model asks for: a `rail`'s wishbones, tie rods, trailing
+  arms and driveshafts, or a `strut`'s damper and lower arm tucked into
+  the arch, with a coilover whose spring squeezes with the travel at every
+  corner. Wheels past 45 m drop their tread blocks and springs. Each lit
+  vertex can also carry a gloss in `normal.w` (`mesh::gloss_flag`, `0` to
+  `-0.4`), which scales the specular highlight so tyres are matte next to
+  glossy paint. The car is picked on the options screen (CAR) or with
+  `--car`; the fleet races in the same car as the player.
 - **HUD font** - the game ships no font file. At startup it looks for Impact,
   then a couple of plain bold sans-serifs, wherever the host OS keeps its
   fonts, and uses whichever loads first; on a machine with none of them it

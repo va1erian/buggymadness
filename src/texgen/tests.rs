@@ -8,8 +8,8 @@ use super::*;
 /// right edge continues into the left with no seam.
 #[test]
 fn the_textures_tile() {
-    for (name, text) in BUILT_IN {
-        let recipe = parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for (name, packed) in BUILT_IN {
+        let recipe = parse(&packed.text()).unwrap_or_else(|e| panic!("{name}: {e}"));
         for i in 0..24 {
             for j in 0..24 {
                 let (u, v) = (i as f32 / 24.0 + 0.013, j as f32 / 24.0 + 0.007);
@@ -34,8 +34,8 @@ fn the_textures_tile() {
 /// channel (a misnamed store, say) would still tile.
 #[test]
 fn every_channel_has_detail() {
-    for (name, text) in BUILT_IN {
-        let recipe = parse(text).unwrap();
+    for (name, packed) in BUILT_IN {
+        let recipe = parse(&packed.text()).unwrap();
         let samples: Vec<[f32; 4]> = (0..400)
             .map(|i| recipe.texel((i % 20) as f32 / 20.0 + 0.01, (i / 20) as f32 / 20.0 + 0.02))
             .collect();

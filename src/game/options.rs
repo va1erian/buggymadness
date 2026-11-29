@@ -1,6 +1,7 @@
 //! The options screen: race settings and rebinding every control.
 
 use super::*;
+use crate::carmodel::Car;
 use crate::hud::{OptionsRow, OptionsView};
 use crate::input::{key_name, Action, MenuAction, KEY_SLOTS, PAD_SLOTS};
 
@@ -10,6 +11,7 @@ const MAX_RIVALS: f32 = 12.0;
 /// The options screen's rows, top to bottom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Row {
+    Car,
     Rivals,
     Rumble,
     Bind(Action),
@@ -19,7 +21,7 @@ pub(crate) enum Row {
 
 impl Row {
     fn all() -> Vec<Row> {
-        [Row::Rivals, Row::Rumble]
+        [Row::Car, Row::Rivals, Row::Rumble]
             .into_iter()
             .chain(Action::ALL.into_iter().map(Row::Bind))
             .chain([Row::Reset, Row::Back])
@@ -80,6 +82,7 @@ impl Game {
                 *count = (count.round() + step as f32).clamp(0.0, MAX_RIVALS);
                 self.options.tuning_changed = true;
             }
+            Row::Car if step != 0 => self.step_car(step),
             Row::Rumble if step != 0 => self.toggle_rumble(),
             Row::Bind(_) if step != 0 => {
                 self.options.column =
@@ -90,6 +93,7 @@ impl Game {
 
         if self.input.menu(MenuAction::Confirm) {
             match row {
+                Row::Car => self.step_car(1),
                 Row::Rivals => {}
                 Row::Rumble => self.toggle_rumble(),
                 Row::Bind(_) => {
@@ -154,6 +158,17 @@ impl Game {
         }
     }
 
+    /// Moves the car choice `step` along the list, wrapping, from the car
+    /// on screen - which `--car` may have picked; from here on the saved
+    /// choice decides.
+    fn step_car(&mut self, step: i32) {
+        let count = Car::ALL.len() as i32;
+        let next = (self.car().index() as i32 + step).rem_euclid(count);
+        Car::forget_chosen();
+        self.tuning.car = next as f32;
+        self.options.tuning_changed = true;
+    }
+
     /// Turns rumble on or off, with a buzz to show it working when on.
     fn toggle_rumble(&mut self) {
         self.bindings.rumble = !self.bindings.rumble;
@@ -179,6 +194,10 @@ impl Game {
         let rows = Row::all()
             .into_iter()
             .map(|row| match row {
+                Row::Car => OptionsRow::Value {
+                    label: "CAR",
+                    value: self.car_title().to_uppercase(),
+                },
                 Row::Rivals => OptionsRow::Value {
                     label: "RIVALS",
                     value: format!("{}", self.tuning.cpu_driver_count.round() as i32),

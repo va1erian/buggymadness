@@ -12,6 +12,14 @@ macroquad = "0.4.16"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 gilrs = "0.11"
 
+# Inflates the models and texture recipes, which `build.rs` deflates into
+# the executable. Already in the tree through macroquad's PNG decoder.
+[dependencies.miniz_oxide]
+version = "0.8"
+
+[build-dependencies]
+miniz_oxide = "0.8"
+
 [profile.release]
 opt-level = 3
 lto = true

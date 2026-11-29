@@ -153,7 +153,11 @@ mod tests {
             vec![
                 "macroquad = \"0.4.16\"",
                 "[target.'cfg(not(target_os = \"android\"))'.dependencies]",
-                "gilrs = \"0.11\""
+                "gilrs = \"0.11\"",
+                "[dependencies.miniz_oxide]",
+                "version = \"0.8\"",
+                "[build-dependencies]",
+                "miniz_oxide = \"0.8\"",
             ],
             "a dependency was added - re-check it does not embed image or data assets \
              before assuming this project's \"no assets anywhere\" rule still holds"
