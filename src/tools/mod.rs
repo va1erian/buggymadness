@@ -7,10 +7,12 @@ use crate::course::Course;
 use crate::terrain::Terrain;
 use crate::world::{Grid, WorldField};
 
+mod buggy_tour;
 mod render_bench;
 mod stats;
 mod tours;
 
+pub(crate) use buggy_tour::buggy_tour;
 pub(crate) use render_bench::render_bench;
 pub(crate) use stats::{geom_stats, road_stats, settlement_stats};
 pub(crate) use tours::{biome_tour, race_tour, road_flight, road_tour};

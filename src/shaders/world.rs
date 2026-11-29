@@ -22,6 +22,7 @@ varying highp float v_depth;
 varying highp vec4 v_light_space;
 varying highp vec2 v_track;
 varying lowp float v_is_track;
+varying lowp float v_gloss;
 
 void main() {
     highp vec4 world = Model * vec4(position, 1.0);
@@ -35,6 +36,10 @@ void main() {
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
     v_emissive = max(normal.w, 0.0);
+    // `normal.w` in `(-0.5, 0)` scales the highlight down - `mesh::gloss_flag`
+    // - so a tyre can be matte beside glossy paint. Track and emissive
+    // vertices keep the full highlight.
+    v_gloss = 1.0 - clamp(-normal.w / 0.4, 0.0, 1.0) * (1.0 - track);
     v_color = color0 / 255.0;
 
     // Normal-offset bias: look the shadow up from a point pushed out along the
@@ -91,6 +96,7 @@ varying highp float v_depth;
 varying highp vec4 v_light_space;
 varying highp vec2 v_track;
 varying lowp float v_is_track;
+varying lowp float v_gloss;
 
 uniform sampler2D Texture;
 uniform sampler2D shadow_map;
@@ -362,7 +368,7 @@ void main() {{
     // cannot glow through geometry.
     vec3 half_vector = normalize(sun_direction + view);
     float specular = pow(max(dot(normal, half_vector), 0.0), 48.0)
-                   * specular_strength * step(0.001, lambert);
+                   * specular_strength * v_gloss * step(0.001, lambert);
 
     vec3 lit = albedo * (ambient + sun_color * lambert * shadow)
              + sun_color * specular * shadow;

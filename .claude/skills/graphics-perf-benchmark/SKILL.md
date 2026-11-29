@@ -151,6 +151,16 @@ trees on top. The fix (`Terrain::surface_color` blending the archetype's
 grass-to-dry-scrub ramp itself) is what `--biome-tour` was built to verify by
 eye across every archetype at once, in one command.
 
+### `--buggy-tour [--seed N]` - close-ups of the car itself
+
+Lets the player's buggy settle on the start grid, then saves seven framings
+of it (`screenshots/buggy_<angle>_...png`): chase, rear and front quarters,
+side, the steered front wheel, low rear with the boost lit, and from above.
+Reach for it after any change to the model in `src/render/buggy/` or to how
+it is lit. For its cost, `cargo test --release print_build -- --ignored
+--nocapture` times one car's per-frame build, and `--render-bench`'s
+`start` stop has the whole field in view.
+
 ### F9 - manual screenshot during normal play
 
 Press F9 any time during a normal (non-benchmark) run to save
@@ -209,9 +219,9 @@ description) so the numbers can be reproduced later.
 5. If it regressed, the two most common levers for procedural scenery
    specifically:
    - **Geometry complexity per instance** - fewer sides/segments on curved
-     primitives (see `MeshBuilder::limb` in `mesh.rs`, a 6-sided uncapped
-     alternative to the 12-sided capped `MeshBuilder::cylinder`, added
-     specifically because wheel-grade roundness is wasted on geometry
+     primitives (see `MeshBuilder::limb` in `mesh.rs`, a 6-sided uncapped,
+     flat-shaded tube, because the smooth, many-sided roundness the buggy's
+     own primitives in `render/buggy/shapes.rs` spend is wasted on geometry
      scattered by the hundreds), fewer recursive tiers, fewer sub-features
      per instance.
    - **Instance density** - the scatter/spawn chance (see `TREE_CHANCE` in

@@ -4,6 +4,35 @@ use super::*;
 use crate::hud::HudInfo;
 use crate::{camera, config, debugview, gfx, hud, loading, perf, render, tuning};
 
+/// This frame's cars - see [`Game::buggies`].
+struct Buggies {
+    player: render::Buggy,
+    fleet: Vec<render::Buggy>,
+}
+
+impl Buggies {
+    fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
+        with_player
+            .then_some(&self.player)
+            .into_iter()
+            .chain(&self.fleet)
+    }
+
+    /// Every car's rigid parts on the GPU, at their model matrices.
+    fn placed<'a>(
+        &'a self,
+        models: Option<&'a render::BuggyModels>,
+        with_player: bool,
+    ) -> Vec<(&'a crate::gpu::GpuMesh, Mat4)> {
+        let Some(models) = models else {
+            return Vec::new();
+        };
+        self.cars(with_player)
+            .flat_map(|car| car.placed(models))
+            .collect()
+    }
+}
+
 impl Game {
     // -----------------------------------------------------------------------
     // Draw
@@ -29,21 +58,28 @@ impl Game {
         let time = get_time() as f32;
         let sun = self.sun();
         let sky = self.sky();
+        // Every car is built once a frame and shared by all three passes.
+        if self.buggy_models.is_none() && self.renderer.retained_available() {
+            self.buggy_models = render::BuggyModels::upload();
+        }
+        let buggies = perf::time("buggies", || self.buggies(camera3d.position));
 
         // Pass one: the world from the sun, into the shadow map. Only the near
         // chunks are drawn - the shadow volume does not reach any further, and
         // the rest would be wasted work.
-        perf::time("shadow", || self.shadow_pass(&camera3d, sun));
+        perf::time("shadow", || self.shadow_pass(&camera3d, sun, &buggies));
 
         // Pass two: the world from the camera mirrored in the lake surface, into
         // the reflection buffer the water shader samples.
         perf::time("reflect", || {
-            self.reflection_pass(&camera3d, time, sun, &sky)
+            self.reflection_pass(&camera3d, time, sun, &sky, &buggies)
         });
 
         // Pass three: the world from the camera, into the offscreen scene target.
         self.renderer.begin_scene(&camera3d);
-        perf::time("world", || self.draw_world(&camera3d, time, sun, &sky));
+        perf::time("world", || {
+            self.draw_world(&camera3d, time, sun, &sky, &buggies)
+        });
 
         // Pass four: resolve the offscreen scene onto the screen through the
         // bloom and tone mapping chain, then the interface on top of that.
@@ -61,7 +97,21 @@ impl Game {
         }
     }
 
-    fn shadow_pass(&mut self, camera3d: &Camera3D, sun: Vec3) {
+    /// The player's car and the CPU fleet in their current poses, detailed
+    /// for being seen from `eye`.
+    fn buggies(&self, eye: Vec3) -> Buggies {
+        let retained = self.buggy_models.is_some();
+        Buggies {
+            player: render::buggy(&self.vehicle, None, eye, retained),
+            fleet: self
+                .cpu_drivers
+                .iter()
+                .map(|driver| render::buggy(&driver.vehicle, Some(driver.colour), eye, retained))
+                .collect(),
+        }
+    }
+
+    fn shadow_pass(&mut self, camera3d: &Camera3D, sun: Vec3, buggies: &Buggies) {
         // Aim the shadow volume slightly ahead of the buggy, where the driver is
         // looking, rather than centring it on the car. Skipped in noclip: there
         // the "ahead" vector is the free camera's mouse-look direction, which
@@ -80,12 +130,6 @@ impl Game {
         };
 
         let extent = self.tuning.shadow_distance;
-        let buggy = render::buggy_mesh(&self.vehicle);
-        let cpu_buggies: Vec<_> = self
-            .cpu_drivers
-            .iter()
-            .map(|driver| render::buggy_mesh_coloured(&driver.vehicle, driver.colour))
-            .collect();
         let retained = self.renderer.retained_available();
         let ground = (!retained).then(|| self.chunks.meshes_near(focus, extent));
         let casters = ground
@@ -93,11 +137,11 @@ impl Game {
             .flatten()
             .chain(self.trackside.meshes_near(focus))
             .chain(self.townscape.meshes_within(focus, extent))
-            .chain(std::iter::once(&buggy))
-            .chain(cpu_buggies.iter());
+            .chain(buggies.cars(true).map(|car| &car.mesh));
         let retained_ground = self.chunks.gpu_near(focus, extent);
+        let placed = buggies.placed(self.buggy_models.as_ref(), true);
         self.renderer
-            .shadow_pass(focus, casters, &retained_ground, sun, extent);
+            .shadow_pass(focus, casters, &retained_ground, &placed, sun, extent);
     }
 
     /// Draws the world into the reflection buffer, from underneath the lake.
@@ -139,6 +183,7 @@ impl Game {
         time: f32,
         sun: Vec3,
         sky: &gfx::SkyPalette,
+        buggies: &Buggies,
     ) {
         if !self.water_in_view(camera3d.position) {
             return;
@@ -173,10 +218,12 @@ impl Game {
 
         self.renderer
             .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
-        draw_mesh(&render::buggy_mesh(&self.vehicle));
-        for driver in &self.cpu_drivers {
-            draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
+        for car in buggies.cars(true) {
+            draw_mesh(&car.mesh);
         }
+        let placed = buggies.placed(self.buggy_models.as_ref(), true);
+        self.renderer
+            .draw_retained_placed(eye, 0.85, 0.0, sun, sky, fog_range, &placed);
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
@@ -186,7 +233,14 @@ impl Game {
         self.renderer.end_reflection();
     }
 
-    fn draw_world(&mut self, camera3d: &Camera3D, time: f32, sun: Vec3, sky: &gfx::SkyPalette) {
+    fn draw_world(
+        &mut self,
+        camera3d: &Camera3D,
+        time: f32,
+        sun: Vec3,
+        sky: &gfx::SkyPalette,
+        buggies: &Buggies,
+    ) {
         let eye = camera3d.position;
         let fog_range = self.fog_range();
 
@@ -242,12 +296,14 @@ impl Game {
         // painted, glossy thing in the scene.
         self.renderer
             .bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
-        if self.camera.mode != camera::CameraMode::Cockpit || self.screen == Screen::Preview {
-            draw_mesh(&render::buggy_mesh(&self.vehicle));
+        let with_player =
+            self.camera.mode != camera::CameraMode::Cockpit || self.screen == Screen::Preview;
+        for car in buggies.cars(with_player) {
+            draw_mesh(&car.mesh);
         }
-        for driver in &self.cpu_drivers {
-            draw_mesh(&render::buggy_mesh_coloured(&driver.vehicle, driver.colour));
-        }
+        let placed = buggies.placed(self.buggy_models.as_ref(), with_player);
+        self.renderer
+            .draw_retained_placed(eye, 0.85, 0.10, sun, sky, fog_range, &placed);
 
         // Then everything see-through, drawn last so it blends over the world.
         self.renderer

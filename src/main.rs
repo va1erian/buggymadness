@@ -60,8 +60,8 @@ use crate::tuning::Tuning;
 use cli::parse_args;
 use game::{load_fonts, ring_caches, spawn_world, Game};
 use tools::{
-    biome_tour, geom_stats, inspect, race_tour, render_bench, road_flight, road_stats, road_tour,
-    save_screenshot, settlement_stats,
+    biome_tour, buggy_tour, geom_stats, inspect, race_tour, render_bench, road_flight, road_stats,
+    road_tour, save_screenshot, settlement_stats,
 };
 
 pub use ai::{autopilot, autopilot_towards, collide_cars, cool_down, cpu_pace, Pace};
@@ -176,6 +176,11 @@ async fn main() {
 
     if options.biome_tour {
         biome_tour(seed).await;
+        return;
+    }
+
+    if options.buggy_tour {
+        buggy_tour(seed).await;
         return;
     }
 

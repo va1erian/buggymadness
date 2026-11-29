@@ -32,6 +32,7 @@ cargo run --release
 | `--map` | Save top-down PNGs of the seed's world and course, the circuit coloured by grade and the towns' buildings drawn in, then exit |
 | `--race-sim [n]` | Drive the road race headless with the autopilot on `n` seeds from `--seed`; with `FIELD=5` set, a whole field with traffic |
 | `--race-tour` | Screenshot the road race from a driver's eye all round the lap, then exit |
+| `--buggy-tour` | Screenshot the player's buggy close up from seven angles, then exit |
 | `--textures` | Save the baked detail textures' channels as PNGs, then exit |
 
 ## Controls

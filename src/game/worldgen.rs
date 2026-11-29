@@ -178,6 +178,7 @@ impl Game {
             mouse_freed: false,
             want_screenshot: false,
             water_near: None,
+            buggy_models: None,
             minimap_line: Vec::new(),
             loading: None,
         }

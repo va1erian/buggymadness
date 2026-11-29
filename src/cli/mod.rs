@@ -24,6 +24,8 @@ pub(crate) struct Options {
     /// Fly to each biome archetype's most representative point and save a
     /// screenshot of each, then exit.
     pub(crate) biome_tour: bool,
+    /// Screenshot the player's buggy close up from all round, then exit.
+    pub(crate) buggy_tour: bool,
     /// Fly to a handful of representative road spots (a tight curve, the
     /// steepest grade, the road nearest the origin) and save an oblique and
     /// a driver-height screenshot of each, then exit.
@@ -74,6 +76,7 @@ pub(crate) fn parse_args() -> Options {
         geom_stats: false,
         render_bench: false,
         biome_tour: false,
+        buggy_tour: false,
         road_tour: false,
         road_flight: false,
         no_ribbon: false,
@@ -105,6 +108,7 @@ pub(crate) fn parse_args() -> Options {
             "--geom-stats" => options.geom_stats = true,
             "--render-bench" => options.render_bench = true,
             "--biome-tour" => options.biome_tour = true,
+            "--buggy-tour" => options.buggy_tour = true,
             "--road-tour" => options.road_tour = true,
             "--road-flight" => options.road_flight = true,
             "--no-ribbon" => options.no_ribbon = true,
