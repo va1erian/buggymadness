@@ -43,6 +43,7 @@ use crate::world::structures::Structures;
 use crate::world::{biomes, edge_fade, WorldField, WorldScale};
 
 mod generate;
+mod layers;
 mod shading;
 mod surface;
 

@@ -60,7 +60,8 @@ impl Vehicle {
         if self.grounded_wheels() < 3 || self.up().y < 0.75 || self.submersion > 0.0 {
             return;
         }
-        if terrain.height(self.pos.x, self.pos.z) < WATER_LEVEL + SAFE_GROUND_CLEARANCE {
+        if terrain.ground(self.pos.x, self.pos.z, self.pos.y) < WATER_LEVEL + SAFE_GROUND_CLEARANCE
+        {
             return;
         }
         if terrain.steepness(self.pos.x, self.pos.z) > SAFE_GROUND_STEEPNESS {

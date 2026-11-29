@@ -31,12 +31,12 @@ impl Vehicle {
 
         for corner in corners {
             let world = self.pos + self.rot * (CHASSIS_CENTRE + corner);
-            let penetration = terrain.height(world.x, world.z) - world.y;
+            let penetration = terrain.ground(world.x, world.z, world.y) - world.y;
             if penetration <= 0.0 {
                 continue;
             }
 
-            let normal = terrain.normal(world.x, world.z);
+            let normal = terrain.ground_normal(world.x, world.z, world.y);
             let arm = world - self.pos;
             let contact_velocity = self.vel + self.ang_vel.cross(arm);
             let approach = contact_velocity.dot(normal);
@@ -139,12 +139,12 @@ impl Vehicle {
 
         // What the chassis should be lined up with: level, or - once the ground
         // is close - the slope about to be landed on.
-        let height = self.pos.y - terrain.height(self.pos.x, self.pos.z);
+        let height = self.pos.y - terrain.ground(self.pos.x, self.pos.z, self.pos.y);
         let closing = height < tuning.landing_assist_height && self.vel.y < 0.0;
         let (target_up, strength) = if closing {
             let proximity = 1.0 - (height / tuning.landing_assist_height).clamp(0.0, 1.0);
             (
-                terrain.normal(self.pos.x, self.pos.z),
+                terrain.ground_normal(self.pos.x, self.pos.z, self.pos.y),
                 tuning.landing_assist * proximity,
             )
         } else {

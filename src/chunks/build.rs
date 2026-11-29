@@ -296,10 +296,23 @@ pub(super) fn build_chunk_counted(
         vertex
     };
 
+    // The far ring draws no ribbon, so no cover either: its own grid takes
+    // the natural ground over a tunnel and under a bridge, rather than the
+    // stamped road (an open cutting, a solid dam) from afar.
+    let far = !spec.corridor_tessellation;
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
         for column in 0..stride {
-            vertices.push(vertex_at(column as f32, row as f32, None));
+            let (x, z) = (
+                origin_x + column as f32 * cell,
+                origin_z + row as f32 * cell,
+            );
+            let natural = far && terrain.structures().footprint(Vec2::new(x, z)).is_some();
+            vertices.push(if natural {
+                natural_at(column as f32, row as f32)
+            } else {
+                vertex_at(column as f32, row as f32, None)
+            });
         }
     }
 

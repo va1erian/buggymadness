@@ -16,8 +16,9 @@ const PIER_SPACING: f32 = 22.0;
 const MIN_PIERED: f32 = 28.0;
 /// Lateral offset of each of a pier's two columns.
 const COLUMN: f32 = 5.0;
-/// How far the parapets run on past each end, along the approach.
-const APPROACH: f32 = 10.0;
+/// How far below the road an approach's parapet reaches, into its
+/// embankment.
+const APPROACH_FOOT: f32 = 1.6;
 
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, bridge: &Structure) {
     let sections = &bridge.sections;
@@ -40,42 +41,7 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, bridge: &Structure) 
             );
         });
         for side in [-1.0f32, 1.0] {
-            let outward = Vec3::new(a.normal.x, 0.0, a.normal.y) * side;
-            let (edge, inner) = (side * EDGE, side * HALF_WIDTH);
-            // The slab's edge and the parapet over it, one face.
-            face(
-                builder,
-                [
-                    at(a, edge, -DECK_DEPTH),
-                    at(b, edge, -DECK_DEPTH),
-                    at(b, edge, PARAPET),
-                    at(a, edge, PARAPET),
-                ],
-                CONCRETE,
-                outward,
-            );
-            face(
-                builder,
-                [
-                    at(a, inner, -0.1),
-                    at(b, inner, -0.1),
-                    at(b, inner, PARAPET),
-                    at(a, inner, PARAPET),
-                ],
-                CONCRETE * 0.95,
-                -outward,
-            );
-            face(
-                builder,
-                [
-                    at(a, inner, PARAPET),
-                    at(b, inner, PARAPET),
-                    at(b, edge, PARAPET),
-                    at(a, edge, PARAPET),
-                ],
-                CONCRETE * 1.05,
-                Vec3::Y,
-            );
+            parapet(builder, a, b, side, DECK_DEPTH);
             // A steel railing along the parapet's top.
             let rail = side * (HALF_WIDTH + 0.3);
             let mid = (at(a, rail, RAIL) + at(b, rail, RAIL)) * 0.5;
@@ -122,6 +88,57 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, bridge: &Structure) 
             abutment(batch, terrain, end, next);
         }
     }
+    // The parapets run on along each approach's own sections, bends and all,
+    // where its walls are (see `Structures::build_walls`).
+    for approach in &bridge.approaches {
+        for pair in approach.windows(2) {
+            let builder = batch.next(at(&pair[0], 0.0, 0.0));
+            for side in [-1.0f32, 1.0] {
+                parapet(builder, &pair[0], &pair[1], side, APPROACH_FOOT);
+            }
+        }
+    }
+}
+
+/// One side's parapet from section `a` to `b`: its outer face (the slab's
+/// edge, on the deck) reaching `foot` metres under the road, its inner face
+/// and its top.
+fn parapet(builder: &mut MeshBuilder, a: &CrossSection, b: &CrossSection, side: f32, foot: f32) {
+    let outward = Vec3::new(a.normal.x, 0.0, a.normal.y) * side;
+    let (edge, inner) = (side * EDGE, side * HALF_WIDTH);
+    face(
+        builder,
+        [
+            at(a, edge, -foot),
+            at(b, edge, -foot),
+            at(b, edge, PARAPET),
+            at(a, edge, PARAPET),
+        ],
+        CONCRETE,
+        outward,
+    );
+    face(
+        builder,
+        [
+            at(a, inner, -0.1),
+            at(b, inner, -0.1),
+            at(b, inner, PARAPET),
+            at(a, inner, PARAPET),
+        ],
+        CONCRETE * 0.95,
+        -outward,
+    );
+    face(
+        builder,
+        [
+            at(a, inner, PARAPET),
+            at(b, inner, PARAPET),
+            at(b, edge, PARAPET),
+            at(a, edge, PARAPET),
+        ],
+        CONCRETE * 1.05,
+        Vec3::Y,
+    );
 }
 
 /// A pier under section `i`: two columns standing from below the ground (the
@@ -161,8 +178,7 @@ fn pier(batch: &mut Batcher, terrain: &Terrain, sections: &[CrossSection], i: us
 
 /// The abutment at the bridge's end `end` (`next` the next section onto the
 /// deck): a block under the approach whose face closes the gap between the
-/// road and the ground at the mouth, and the parapets carried on beside the
-/// approach.
+/// road and the ground at the mouth.
 fn abutment(batch: &mut Batcher, terrain: &Terrain, end: &CrossSection, next: &CrossSection) {
     let out = (end.pos - next.pos).normalize_or_zero();
     let reach = EDGE + 1.2;
@@ -182,17 +198,6 @@ fn abutment(batch: &mut Batcher, terrain: &Terrain, end: &CrossSection, next: &C
             out,
             Vec3::new(reach, (top - foot) * 0.5, 1.25),
             CONCRETE * 0.92,
-        );
-    }
-    for side in [-1.0f32, 1.0] {
-        let p = end.pos + end.normal * (side * (HALF_WIDTH + 0.3)) + out * (APPROACH * 0.5);
-        let bottom = end.height - 1.6;
-        oriented_box(
-            builder,
-            lift(p, (bottom + end.height + PARAPET) * 0.5),
-            out,
-            Vec3::new(0.3, (end.height + PARAPET - bottom) * 0.5, APPROACH * 0.5),
-            CONCRETE,
         );
     }
 }

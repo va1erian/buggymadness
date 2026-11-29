@@ -144,3 +144,58 @@ fn forks_leave_the_circuit_and_are_closed_clear_of_it() {
         assert!(!fork.cones.is_empty(), "no cones across the mouth");
     }
 }
+
+/// No wall stands where the field drives: a car's hull anywhere across the
+/// carriageway, all the way round the lap, touches none - the parapets run
+/// on along the approaches' own bends, not straight off the ends. Seeds 1,
+/// 3 and 4 all have bridges whose approaches bend.
+#[test]
+fn no_wall_stands_on_the_carriageway() {
+    for seed in [1, 3, 4] {
+        let terrain = Terrain::new(seed);
+        let walls = &terrain.structures().walls;
+        let circuit = terrain.race_circuit().expect("a circuit");
+        let n = circuit.len() - 1;
+        for i in 0..n {
+            let (prev, next) = (circuit[(i + n - 1) % n], circuit[(i + 1) % n]);
+            let normal = (next - prev).normalize().perp();
+            for k in -7..=7 {
+                let p = circuit[i] + normal * (k as f32 * 1.1);
+                let y = terrain.height(p.x, p.y) + 0.8;
+                assert!(
+                    walls.contact(p, y, 1.05).is_none(),
+                    "seed {seed}: a wall {:.1} m across the road at {p:?}",
+                    k as f32 * 1.1
+                );
+            }
+        }
+    }
+}
+
+/// Over a tunnel a body on the hill stands on the hill and one in the bore
+/// on its floor; under a bridge a body on the deck stands on the deck and one
+/// down in the valley on the valley floor.
+#[test]
+fn a_structure_has_a_ground_at_each_level() {
+    let terrain = seed_3();
+    for structure in &terrain.structures().list {
+        let mid = &structure.sections[structure.sections.len() / 2];
+        let (x, z) = (mid.pos.x, mid.pos.y);
+        let natural = terrain.natural_height(x, z);
+        let road = mid.height;
+        let on_road = terrain.ground(x, z, road + 0.5);
+        assert!(
+            (on_road - road).abs() < 0.05,
+            "{:?}: {on_road} on the road",
+            structure.kind
+        );
+        if structure.is_tunnel() || natural < road - 3.0 {
+            let on_ground = terrain.ground(x, z, natural + 0.5);
+            assert!(
+                (on_ground - natural).abs() < 1e-3,
+                "{:?}: {on_ground} over the natural ground at {natural}",
+                structure.kind
+            );
+        }
+    }
+}

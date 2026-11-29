@@ -40,10 +40,11 @@ pub(crate) fn build(batch: &mut Batcher, terrain: &Terrain) {
         }
         batch.flush();
     }
+    // One mesh per closure, so each is culled on its own.
     for fork in &structures.forks {
         closure::build(batch, terrain, fork);
+        batch.flush();
     }
-    batch.flush();
 }
 
 /// The point `lateral` metres across `section` (along its normal) and `up`

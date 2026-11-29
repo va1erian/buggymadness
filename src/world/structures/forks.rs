@@ -19,7 +19,8 @@ use crate::world::Overlay;
 
 /// Most forks one lap gets...
 const MAX_FORKS: usize = 3;
-/// ...and how many it is given even if none can rejoin the network.
+/// ...and how many dead ends are tried for when fewer than this rejoin the
+/// network (a lap with no straight to spare may still get none).
 const MIN_FORKS: usize = 2;
 /// Least distance from the circuit at which a side road meets a former road,
 /// and keeps from it all the way along that road's line, in metres.
@@ -96,8 +97,8 @@ pub(crate) struct Spur {
 ///
 /// Side roads that rejoin the network come first: one that runs out along a
 /// former road's own line, back to the junction it led to, reads as a road
-/// the circuit cut, which is the whole point. A dead end is added only while
-/// the lap has fewer than [`MIN_FORKS`].
+/// the circuit cut, which is the whole point. Dead ends are tried for only
+/// while the lap has fewer than [`MIN_FORKS`].
 pub(crate) fn plan(
     terrain: &Terrain,
     circuit: &[CrossSection],
@@ -340,10 +341,16 @@ impl Context<'_> {
         // the circuit's: where a point at the side road's edge, on the circuit's
         // side, is a few metres beyond the circuit's edge.
         let reach = HALF_WIDTH + road_geometry::SHOULDER + CLOSURE_CLEAR;
+        // The barrier's wall runs out past the verges (see
+        // `Structures::build_walls`): its ends must stay off the circuit too.
         let closure = sections.iter().position(|section| {
             [1.0f32, -1.0].iter().all(|&edge| {
-                let p = section.pos + section.normal * (HALF_WIDTH * edge);
-                circuit_points.iter().all(|c| c.distance(p) > reach)
+                let corner = section.pos + section.normal * (HALF_WIDTH * edge);
+                let wall_end = section.pos + section.normal * ((section.extent + 1.0) * edge);
+                circuit_points.iter().all(|c| {
+                    c.distance(corner) > reach
+                        && c.distance(wall_end) > HALF_WIDTH + road_geometry::SHOULDER + 1.5
+                })
             })
         })?;
         if closure + 4 >= sections.len() {
