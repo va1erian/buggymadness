@@ -254,6 +254,8 @@ pub struct Terrain {
     /// building in them standing on its stamped pad. Empty without a
     /// circuit.
     towns: Vec<crate::world::settlements::Town>,
+    /// The set pieces spliced into the race circuit.
+    circuit_features: Vec<crate::world::circuit::features::Feature>,
     /// The race circuit's tunnels and bridges, the forks where side roads
     /// leave it, and their walls. Empty without a circuit.
     structures: Structures,
@@ -350,6 +352,19 @@ impl Terrain {
     /// Whether `p` is within `margin` metres of a town's built-up area.
     pub(crate) fn in_town(&self, p: Vec2, margin: f32) -> bool {
         self.towns.iter().any(|town| town.contains(p, margin))
+    }
+
+    /// The set pieces spliced into the race circuit: its hairpins, corkscrew
+    /// and switchbacks.
+    pub(crate) fn circuit_features(&self) -> &[crate::world::circuit::features::Feature] {
+        &self.circuit_features
+    }
+
+    /// Whether `p` is within `margin` metres of a set piece's ground.
+    pub(crate) fn in_feature(&self, p: Vec2, margin: f32) -> bool {
+        self.circuit_features
+            .iter()
+            .any(|f| f.zone.contains(p, margin))
     }
 
     /// The race circuit's dirt sectors - see [`crate::world::circuit::DirtSectors`].

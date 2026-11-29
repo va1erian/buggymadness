@@ -1,4 +1,4 @@
-//! `--structure-stats`: the tunnels, bridges and forks along a seed's circuit.
+//! `--structure-stats`: the tunnels, bridges, forks and set pieces along a seed's circuit.
 
 use super::*;
 use crate::world::structures::Kind;
@@ -41,6 +41,7 @@ fn approach(terrain: &Terrain, from: Vec2, at: Vec3, back: f32) -> String {
 pub(crate) fn structure_stats(seed: u64, count: u64) {
     let (mut tunnels, mut bridges, mut forks, mut joined) = (0, 0, 0, 0);
     let mut seeds_with = [0; 3];
+    let mut features = 0;
     for seed in seed..seed + count.max(1) {
         let terrain = Terrain::new(seed);
         let structures = terrain.structures();
@@ -133,6 +134,30 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             );
             joined += usize::from(fork.joins);
         }
+        for feature in terrain.circuit_features() {
+            let zone = &feature.zone;
+            let middle = zone.world(Vec2::new(
+                (zone.u.0 + zone.u.1) * 0.5,
+                (zone.w.0 + zone.w.1) * 0.5,
+            ));
+            let entry = zone.world(Vec2::new(zone.u.0, 0.0));
+            println!(
+                "  {}: {:.0} m of climb or drop, {} hairpins",
+                feature.kind.label(),
+                feature.height,
+                feature.hairpins
+            );
+            println!(
+                "    from above: --seed {seed} {}",
+                spawn_at_command(&terrain, middle)
+            );
+            let target = Vec3::new(middle.x, terrain.height(middle.x, middle.y) + 3.0, middle.y);
+            println!(
+                "    drive in: --seed {seed} {}",
+                approach(&terrain, entry, target, 80.0)
+            );
+            features += 1;
+        }
         tunnels += structures.tunnels().count();
         bridges += structures.bridges().count();
         forks += structures.forks.len();
@@ -145,5 +170,6 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             "{count} seeds: {tunnels} tunnels (on {} seeds), {bridges} bridges (on {}), {forks} forks (on {}, {joined} joining a road)",
             seeds_with[0], seeds_with[1], seeds_with[2]
         );
+        println!("{features} set pieces");
     }
 }

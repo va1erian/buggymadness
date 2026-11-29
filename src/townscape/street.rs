@@ -1,5 +1,5 @@
-//! A main street's furniture: pavements and kerbs either side of the
-//! carriageway, street lamps, and a zebra crossing in a town's centre.
+//! A town's street furniture: pavements and kerbs either side of every
+//! street's carriageway, street lamps, and a zebra crossing in its centre.
 
 use macroquad::prelude::*;
 
@@ -25,32 +25,63 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, town: &Town) {
     let ground = |p: Vec2| terrain.height(p.x, p.y);
     let point = |p: Vec2, lift: f32| Vec3::new(p.x, ground(p) + lift, p.y);
 
+    let streets: Vec<&[SpinePoint]> = std::iter::once(&town.spine)
+        .chain(&town.streets)
+        .map(Vec::as_slice)
+        .collect();
+    // Where another street runs into this one there is no pavement or kerb
+    // across its mouth.
+    let mouth = |p: Vec2, own: usize| {
+        streets.iter().enumerate().any(|(k, line)| {
+            k != own
+                && line.windows(2).any(|pair| {
+                    crate::world::settlements::segment_distance(p, pair[0].pos, pair[1].pos)
+                        < KERB + 0.5
+                })
+        })
+    };
     // Pavements and kerbs, a strip per spine step and side.
-    for pair in town.spine.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let at = Vec3::new(a.pos.x, a.height, a.pos.y);
-        let builder = batch.next(at);
-        for side in [1.0f32, -1.0] {
-            pavement(builder, &ground, (&a, &b), side);
-            // The kerb's face, towards the road.
-            let inner = |p: &SpinePoint| p.pos + p.normal * side * KERB;
-            let (ia, ib) = (inner(&a), inner(&b));
-            let (low_a, low_b) = (point(ia, -0.05), point(ib, -0.05));
-            let top = |p: Vec2, spine: &SpinePoint| {
-                Vec3::new(p.x, paving_height(ground(p), spine.height), p.y)
-            };
-            let (top_a, top_b) = (top(ia, &a), top(ib, &b));
-            if side > 0.0 {
-                builder.quad(low_b, low_a, top_a, top_b, KERBSTONE, 1.0);
-            } else {
-                builder.quad(low_a, low_b, top_b, top_a, KERBSTONE, 1.0);
-            }
+    for (k, street) in streets.iter().enumerate() {
+        for pair in street.windows(2) {
+            street_step(batch, &ground, (&pair[0], &pair[1]), &|p| mouth(p, k));
         }
+        lamps(batch, street, &point, &|p| mouth(p, k));
     }
-
-    lamps(batch, town, &point);
     if town.kind != Kind::Village {
         crossing(batch, town);
+    }
+}
+
+/// One step of a street's pavements and kerbs, both sides.
+fn street_step(
+    batch: &mut Batcher,
+    ground: &dyn Fn(Vec2) -> f32,
+    (a, b): (&SpinePoint, &SpinePoint),
+    mouth: &dyn Fn(Vec2) -> bool,
+) {
+    let point = |p: Vec2, lift: f32| Vec3::new(p.x, ground(p) + lift, p.y);
+    let (a, b) = (*a, *b);
+    let at = Vec3::new(a.pos.x, a.height, a.pos.y);
+    let builder = batch.next(at);
+    for side in [1.0f32, -1.0] {
+        let middle = (a.pos + b.pos) * 0.5 + a.normal * side * (KERB + PAVEMENT) * 0.5;
+        if mouth(middle) {
+            continue;
+        }
+        pavement(builder, ground, (&a, &b), side);
+        // The kerb's face, towards the road.
+        let inner = |p: &SpinePoint| p.pos + p.normal * side * KERB;
+        let (ia, ib) = (inner(&a), inner(&b));
+        let (low_a, low_b) = (point(ia, -0.05), point(ib, -0.05));
+        let top = |p: Vec2, spine: &SpinePoint| {
+            Vec3::new(p.x, paving_height(ground(p), spine.height), p.y)
+        };
+        let (top_a, top_b) = (top(ia, &a), top(ib, &b));
+        if side > 0.0 {
+            builder.quad(low_b, low_a, top_a, top_b, KERBSTONE, 1.0);
+        } else {
+            builder.quad(low_a, low_b, top_b, top_a, KERBSTONE, 1.0);
+        }
     }
 }
 
@@ -95,13 +126,18 @@ fn pavement(
     }
 }
 
-/// Street lamps along both sides, staggered, their heads leaning out over
-/// the road.
-fn lamps(batch: &mut Batcher, town: &Town, point: &dyn Fn(Vec2, f32) -> Vec3) {
+/// Street lamps along both sides of `street`, staggered, their heads leaning
+/// out over the road - none in another street's mouth.
+fn lamps(
+    batch: &mut Batcher,
+    street: &[SpinePoint],
+    point: &dyn Fn(Vec2, f32) -> Vec3,
+    mouth: &dyn Fn(Vec2) -> bool,
+) {
     let mut travelled = 0.0;
     let mut next = LAMP_SPACING * 0.5;
     let mut side = 1.0f32;
-    for pair in town.spine.windows(2) {
+    for pair in street.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         travelled += a.pos.distance(b.pos);
         if travelled < next {
@@ -109,7 +145,11 @@ fn lamps(batch: &mut Batcher, town: &Town, point: &dyn Fn(Vec2, f32) -> Vec3) {
         }
         next += LAMP_SPACING * 0.5;
         side = -side;
-        let foot = point(a.pos + a.normal * side * (PAVEMENT - 0.7), 0.0);
+        let at = a.pos + a.normal * side * (PAVEMENT - 0.7);
+        if mouth(at) {
+            continue;
+        }
+        let foot = point(at, 0.0);
         let out = Vec3::new(-a.normal.x, 0.0, -a.normal.y) * side;
         let yaw = Quat::from_rotation_y((-a.normal.y).atan2(a.normal.x));
         let builder = batch.next(foot);

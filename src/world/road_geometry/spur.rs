@@ -67,3 +67,35 @@ pub(crate) fn stamp_spur(
         Pavement::Dirt
     })
 }
+
+/// Steepest a town street may climb, rise over run.
+const STREET_MAX_GRADE: f32 = 0.2;
+
+/// The relaxed stations of a town street along `path`, at the heights
+/// `height` gives - one function for every street in a town, so two streets
+/// that cross agree on the ground where they meet.
+pub(crate) fn street_stations(path: &[Vec2], height: &dyn Fn(Vec2) -> f32) -> Vec<Station> {
+    let xz = fit_and_resample(path, RESAMPLE_STEP);
+    if xz.len() < 3 {
+        return Vec::new();
+    }
+    let mut heights: Vec<f32> = xz.iter().map(|&p| height(p)).collect();
+    relax_grade(&mut heights, &xz, STREET_MAX_GRADE);
+    xz.into_iter()
+        .zip(heights)
+        .map(|(pos, height)| Station { pos, height })
+        .collect()
+}
+
+/// Stamps a town street's stations into `overlay`, paved, and returns its
+/// cross-sections with their extents filled in.
+pub(crate) fn stamp_street(
+    terrain: &Terrain,
+    stations: &[Station],
+    overlay: &mut Overlay,
+) -> Vec<CrossSection> {
+    let sections = cross_sections(stations);
+    stamp_sections(terrain, sections, &GRADED, overlay, false, &[], &|_| {
+        Pavement::Tarmac
+    })
+}

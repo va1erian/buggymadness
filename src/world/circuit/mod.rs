@@ -22,7 +22,9 @@
 //!    built - length, biome count, water, sharpest turn, how close two
 //!    separate stretches come - and the best one kept.
 //!
-//! The result is only a centreline polyline. [`super::road_geometry`] turns it
+//! The result is only a centreline polyline. [`features`] then splices the
+//! towns' street grids and the set pieces - hairpins, a corkscrew,
+//! switchbacks up a cliff - into it, and [`super::road_geometry`] turns it
 //! into a smooth closed spline with a smoothed, gently graded height profile.
 
 use macroquad::math::Vec2;
@@ -37,8 +39,10 @@ use crate::route::Route;
 use crate::terrain::Terrain;
 
 mod dirt;
+pub(crate) mod features;
 mod routing;
 pub(crate) use dirt::*;
+pub(crate) use features::Zone;
 use routing::*;
 
 /// Routing profile for the circuit: the graded road's width and curvature,
@@ -337,7 +341,7 @@ struct Routed {
 fn route_and_score(terrain: &Terrain, cells: &RouteCells, shape: &Shape) -> Option<Routed> {
     let (points, skipped) = route_shape(terrain, cells, shape)?;
     let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
-    let built: Vec<Vec2> = super::road_geometry::circuit_stations(terrain, &points, &RACE)
+    let built: Vec<Vec2> = super::road_geometry::circuit_stations(terrain, &points, &RACE, &[])
         .iter()
         .map(|s| s.pos)
         .collect();
