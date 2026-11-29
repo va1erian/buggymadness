@@ -19,6 +19,7 @@ convention). A benchmark whose seed moves is not a benchmark.
 | Chunk build cost | `cargo test --release -- --ignored time_road_chunks --nocapture` | Wall time of `build_chunk` over 48 chunks a road runs through, ribbon on versus off: mean, median, p90, max. |
 | Where a build spends its time | `cargo test --release -- --ignored time_build_phases --nocapture` | Per-chunk split of the lighting lattices, scenery + lighting bake, and the whole build. |
 | Stamp cost | `--road-stats` | Time to stamp the road network into the overlay (startup cost, once per seed). |
+| Frame time round the lap | `--race-tour` | Average and worst frame time over 60 frames (after 40 settle frames) at twelve driver's-eye spots evenly round the race lap and a few overhead ones, and saves a screenshot of each. Passes through the towns, so it is the one to run for anything they draw. |
 | Handling regression | `--bench 6 --seconds 60` | Autopilot fleet. Insensitive to roads (the autopilot drives mostly off-road) - it only says the world still drives. |
 
 `--no-ribbon` switches the road back to the previous grid tessellation, so any
@@ -98,3 +99,15 @@ demo race on seed 1000 measured with `PERF_LOG=1`:
 time, and every frame over 20 ms with its breakdown (`src/perf.rs`).
 `WINDOW=3840x2160` opens the window at another size and `VSYNC=0` turns off
 vsync, for measuring what a big screen costs.
+
+## Towns along the circuit
+
+The towns are meshed once per world, cut into meshes of at most 24 000
+vertices each, and drawn when within 1.3 km (shadows within the shadow
+distance, reflections within 700 m). `--race-tour --seed 2` with `VSYNC=0`,
+twice each build, alternated, against the commit before them (whose lap is the
+same; it just had no towns): the mean frame time over the sixteen stops went
+from 1.9 ms to 2.3 ms, and at the two stops inside the city (`race_01_low`,
+`race_02_low`) from 1.9-2.0 ms to 2.6 ms. Worst frames stayed in the same
+3-8 ms band on both. Building the towns adds about 40-130 ms of pad stamping to
+world generation (see `--settlement-stats`).

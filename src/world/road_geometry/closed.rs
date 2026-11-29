@@ -276,15 +276,24 @@ pub(crate) fn cross_sections_closed(stations: &[Station]) -> Vec<CrossSection> {
     sections
 }
 
+/// Picks the arc-length spans of a circuit, from its unstamped
+/// cross-sections, that must stay tarmac - see [`stamp_circuit`].
+pub(crate) type KeepPaved<'a> = dyn FnMut(&[CrossSection]) -> Vec<(f32, f32)> + 'a;
+
 /// Stamps the race circuit into `overlay`; see [`circuit_stations`] and
 /// [`cross_sections_closed`]. The returned stations and sections both end
 /// with a copy of their first entry, closing the loop. The circuit is
 /// tarmac but for its seeded dirt sectors, which come back with it.
+///
+/// `keep_paved` sees the circuit's cross-sections before they are stamped and
+/// returns the arc-length spans that must stay tarmac whatever the dirt
+/// sectors say - the main streets of the towns sited along it.
 pub(crate) fn stamp_circuit(
     terrain: &Terrain,
     loop_points: &[Vec2],
     profile: &RoadProfile,
     overlay: &mut Overlay,
+    keep_paved: &mut KeepPaved,
 ) -> (EdgeSurface, DirtSectors) {
     let stations = circuit_stations(terrain, loop_points, profile);
     let sections = cross_sections_closed(&stations);
@@ -296,7 +305,7 @@ pub(crate) fn stamp_circuit(
         .windows(2)
         .map(|pair| pair[0].pos.distance(pair[1].pos))
         .sum();
-    let dirt = DirtSectors::generate(terrain.seed, length);
+    let dirt = DirtSectors::generate(terrain.seed, length).clear_of(&keep_paved(&sections));
     let sections = stamp_sections(terrain, sections, profile, overlay, true, &|s| {
         dirt.pavement_at(s)
     });

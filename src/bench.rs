@@ -110,7 +110,7 @@ pub fn run(first_seed: u64, count: usize, seconds: f32) {
 /// Drives one buggy for `seconds` and reports how it got on.
 fn drive(seed: u64, seconds: f32, tuning: &Tuning) -> Outcome {
     let terrain = Terrain::new(seed);
-    let mut course = Course::generate(seed, &terrain);
+    let mut course = Course::generate(&terrain);
     let mut vehicle = Vehicle::new(course.start, course.start_heading);
 
     let mut crashed = false;
@@ -153,10 +153,11 @@ fn drive(seed: u64, seconds: f32, tuning: &Tuning) -> Outcome {
         }
 
         // Keep the course moving, so the autopilot has somewhere to aim rather
-        // than circling a flag it has already reached.
+        // than circling a checkpoint it has already reached: a finished lap
+        // starts again from the line it just crossed.
         course.update(vehicle.pos, elapsed);
         if course.finished() {
-            course = Course::generate(seed.wrapping_add(0xABCD), &terrain);
+            course = Course::generate(&terrain);
         }
     }
 

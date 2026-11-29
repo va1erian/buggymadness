@@ -82,7 +82,7 @@ impl Default for Pace {
 /// carry on round towards and an easy pace. Anything else is unchanged.
 pub fn cool_down(course: &Course, next: usize, pace: Pace) -> (usize, Pace) {
     let len = course.flags.len();
-    let lap = course.route.as_ref().is_some_and(|r| r.is_closed());
+    let lap = course.route.is_closed();
     if lap && len > 0 && next >= len {
         (
             next % len,

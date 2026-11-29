@@ -9,9 +9,6 @@ pub(crate) struct Options {
     pub(crate) inspect: bool,
     /// Skip the title screen and let the autopilot drive the course.
     pub(crate) demo: bool,
-    /// Lay the course out along the road network instead of over open
-    /// country. Applies to `--inspect` and to the game itself.
-    pub(crate) road_race: bool,
     /// Run the headless handling benchmark instead of opening a window.
     pub(crate) bench: Option<usize>,
     /// Seconds each benchmark buggy drives for.
@@ -43,8 +40,8 @@ pub(crate) struct Options {
     /// Print the routed road network's site and edge stats for both cost
     /// profiles and exit, instead of opening a window.
     pub(crate) road_stats: bool,
-    /// Print every settlement grown from the road network - site count,
-    /// block/parcel counts - and exit, instead of opening a window.
+    /// Print every town grown along the race circuit - kind, span, building
+    /// counts - and exit, instead of opening a window.
     pub(crate) settlement_stats: bool,
     /// Skip the title screen and start straight in noclip at this eye
     /// position and look orientation - `x,y,z,yaw,pitch`, the exact fields
@@ -73,7 +70,6 @@ pub(crate) fn parse_args() -> Options {
         seed: None,
         inspect: false,
         demo: false,
-        road_race: false,
         bench: None,
         bench_seconds: 60.0,
         pregen_bench: false,
@@ -105,7 +101,9 @@ pub(crate) fn parse_args() -> Options {
             "--seed" => options.seed = args.next().and_then(|value| value.parse().ok()),
             "--inspect" => options.inspect = true,
             "--demo" => options.demo = true,
-            "--road-race" => options.road_race = true,
+            // The road race is the only race now; the flag that picked it is
+            // still accepted so old scripts keep working.
+            "--road-race" => {}
             "--pregen-bench" => options.pregen_bench = true,
             "--geom-stats" => options.geom_stats = true,
             "--render-bench" => options.render_bench = true,

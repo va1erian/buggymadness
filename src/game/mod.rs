@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::ai::{cpu_pace, Pace};
 use crate::chunks::{ChunkCache, ChunkSpec};
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::debugview::FieldView;
 use crate::effects::Dust;
 use crate::noise::Rng;
@@ -17,7 +17,7 @@ use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
 use crate::vehicle::{Controls, Vehicle};
-use crate::{config, course, gfx, trackside};
+use crate::{config, course, gfx, townscape, trackside};
 
 mod draw;
 mod font;
@@ -49,10 +49,6 @@ enum Screen {
 
 pub(crate) struct Game {
     screen: Screen,
-    /// The kind of race picked on the title screen. The course actually being
-    /// driven may differ - a seed with no usable roads falls back to a flag
-    /// rally - so anything about the current race reads `course.mode`.
-    pub(crate) mode: Mode,
     seed: u64,
     /// Shared with the chunk builder threads.
     pub(crate) terrain: Arc<Terrain>,
@@ -62,6 +58,12 @@ pub(crate) struct Game {
     pub(crate) chunks: ChunkCache,
     /// Race furniture along a road race's circuit - see [`trackside`].
     trackside: trackside::Trackside,
+    /// Every building and street of the towns the circuit runs through -
+    /// see [`townscape`].
+    townscape: townscape::Townscape,
+    /// The town the player was last in, by index into `Terrain::towns`, for
+    /// the banner on the way in.
+    in_town: Option<usize>,
     /// The coarse, terrain-only far ring - see `chunks::ChunkSpec::LOD1`.
     /// Streamed and primed right alongside `chunks`, but never carries
     /// scenery and reaches much further out, for long-distance visibility
@@ -154,14 +156,13 @@ pub(crate) struct Game {
     loading: Option<Loading>,
 }
 
-/// One CPU-driven buggy. On a flag rally the autopilot aims it at the flag the
-/// player is hunting, and it never advances the course itself, so a fleet of
-/// them can share the same race without stepping on each other's progress. On a
-/// road race each one runs the route on its own, tracking its own checkpoint.
+/// One CPU-driven buggy, running the route on its own and tracking its own
+/// checkpoint, so a fleet of them can share the race without stepping on each
+/// other's progress.
 struct CpuDriver {
     vehicle: Vehicle,
     colour: Vec3,
-    /// The checkpoint this driver is hunting. Only used on a road race.
+    /// The checkpoint this driver is hunting.
     next: usize,
     /// Race clock when this driver took the last checkpoint.
     finished: Option<f32>,
@@ -185,9 +186,13 @@ impl Game {
 
     /// How far round the road race a driver hunting checkpoint `next` from
     /// `pos` has got, in metres of route - or, once finished, a value above
-    /// any distance, earlier finishers higher. `None` off a road race.
+    /// any distance, earlier finishers higher. `None` on a course with no
+    /// checkpoints.
     fn race_progress(&self, next: usize, pos: Vec3, finished: Option<f32>) -> Option<f32> {
-        let route = self.course.route.as_ref()?;
+        let route = &self.course.route;
+        if self.course.flags.is_empty() {
+            return None;
+        }
         if next >= self.course.flags.len() {
             return Some(1.0e9 - finished.unwrap_or(self.clock));
         }
@@ -215,20 +220,15 @@ impl Game {
         Some((ahead + 1, self.cpu_drivers.len() + 1))
     }
 
-    /// Tells the renderer where the start line and grid boxes are, for a
-    /// road race; moves them out of the way otherwise.
+    /// Tells the renderer where the start line and grid boxes are.
     fn paint_track(&mut self) {
-        if self.course.route.is_some() {
-            let rows = (self.cpu_drivers.len() as f32 / 2.0).ceil().max(1.0);
-            self.renderer.set_track(
-                self.course.start_s,
-                rows,
-                course::GRID_ROW,
-                course::GRID_LANE,
-            );
-        } else {
-            self.renderer.set_track(-1.0e6, 0.0, 1.0, 0.0);
-        }
+        let rows = (self.cpu_drivers.len() as f32 / 2.0).ceil().max(1.0);
+        self.renderer.set_track(
+            self.course.start_s,
+            rows,
+            course::GRID_ROW,
+            course::GRID_LANE,
+        );
     }
 
     /// Places a new CPU buggy on the starting grid (see

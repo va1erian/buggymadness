@@ -8,7 +8,7 @@
 
 use macroquad::prelude::*;
 
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::terrain::Terrain;
 use crate::world::biomes::ARCHETYPES;
 
@@ -93,7 +93,28 @@ pub fn render(
         }
     }
 
-    if let Some(route) = &course.route {
+    // Every town's buildings, as dark roofs.
+    for town in terrain.towns() {
+        for building in &town.buildings {
+            let step = (metres_per_pixel * 0.7).max(0.5);
+            let (nu, nv) = (
+                (building.half.x * 2.0 / step).ceil() as i32,
+                (building.half.y * 2.0 / step).ceil() as i32,
+            );
+            let across = Vec2::new(-building.along.y, building.along.x);
+            for iu in 0..=nu {
+                for iv in 0..=nv {
+                    let u = -building.half.x + iu as f32 * step;
+                    let v = -building.half.y + iv as f32 * step;
+                    let p = building.centre + building.along * u + across * v;
+                    plot(p, 0.6, Vec3::new(0.55, 0.22, 0.18));
+                }
+            }
+        }
+    }
+
+    {
+        let route = &course.route;
         let step = metres_per_pixel * 0.5;
         let mut s = 0.0;
         while s < route.length() {
@@ -200,9 +221,9 @@ fn print_relief_over(terrain: &Terrain, label: &str, extent: f32) {
 
 /// The `--map` entry point: builds the world and course for `seed` and saves
 /// two pictures, the whole arena and a close-up of the race.
-pub fn run(seed: u64, mode: Mode) {
+pub fn run(seed: u64) {
     let terrain = Terrain::new(seed);
-    let course = Course::generate_for(mode, seed, &terrain);
+    let course = Course::generate(&terrain);
     let _ = std::fs::create_dir_all("screenshots");
     print_relief(&terrain);
     render(
@@ -233,12 +254,10 @@ pub fn run(seed: u64, mode: Mode) {
     for flag in &course.flags {
         grow(Vec2::new(flag.pos.x, flag.pos.z));
     }
-    if let Some(route) = &course.route {
-        let mut s = 0.0;
-        while s < route.length() {
-            grow(route.at(s).0);
-            s += 10.0;
-        }
+    let mut s = 0.0;
+    while s < course.route.length() {
+        grow(course.route.at(s).0);
+        s += 10.0;
     }
     let extent = ((hi - lo).max_element() * 1.15).max(400.0);
     render(

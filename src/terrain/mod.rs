@@ -247,6 +247,10 @@ pub struct Terrain {
     /// Where the race circuit runs on dirt rather than tarmac, by arc length
     /// along its ribbon. Empty without a circuit.
     race_dirt: DirtSectors,
+    /// The villages, towns and cities along the race circuit, every
+    /// building in them standing on its stamped pad. Empty without a
+    /// circuit.
+    towns: Vec<crate::world::settlements::Town>,
 }
 
 /// How close a network road may come to the race circuit, in metres, before
@@ -304,6 +308,7 @@ impl Terrain {
             road_ribbons: Vec::new(),
             race_circuit: None,
             race_dirt: DirtSectors::default(),
+            towns: Vec::new(),
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -335,6 +340,11 @@ impl Terrain {
             &network,
             &crate::world::roads::GRADED,
         );
+        // The towns along the circuit are sited on its cross-sections before
+        // it is stamped, so their main streets can be kept paved, and built
+        // once it is, against the embankment it actually got.
+        let mut sites = Vec::new();
+        let mut circuit_sections = None;
         if let Some(circuit) = &circuit {
             // Stamped last so it wins any tie in the overlay, and listed
             // first so its ribbon wins any overlap in the mesher.
@@ -343,7 +353,12 @@ impl Terrain {
                 circuit,
                 &crate::world::circuit::RACE,
                 &mut stamped.overlay,
+                &mut |sections| {
+                    sites = crate::world::settlements::site(&terrain, sections);
+                    sites.iter().map(|site| site.span).collect()
+                },
             );
+            circuit_sections = Some(surface.sections.clone());
             terrain.race_circuit = Some(surface.stations.clone());
             terrain.race_dirt = dirt;
             stamped.stations.insert(0, surface.stations);
@@ -372,33 +387,29 @@ impl Terrain {
         }
         terrain.road_centrelines = stamped.stations;
         terrain.road_links = network.edges.iter().map(|e| (e.a, e.b)).collect();
-        if let Some(stations) = &terrain.race_circuit {
+        if terrain.race_circuit.is_some() {
             // The circuit is no edge between sites; a link from nowhere to
             // nowhere keeps the network's lap finder off it.
             terrain.road_links.insert(0, (usize::MAX, usize::MAX));
-            network.edges.push(crate::world::roads::RoadEdge {
-                a: usize::MAX,
-                b: usize::MAX,
-                cost: 0.0,
-                polyline: stations.clone(),
-            });
         }
 
-        // Settlements (#34) and their pad levelling (#36) run as a fourth
-        // pass, after the road overlay above is already installed: a
-        // settlement is sited relative to the road network the way a real
-        // town grows from the highway that reaches it, so its own siting
-        // and slope checks should see the ground the way roads have
-        // already reshaped it, not the pristine pre-road terrain the roads
-        // pass itself worked from. `settlements::generate` takes the same
-        // `network` already computed above rather than re-deriving it, so
-        // "every settlement connects to the network it grew from" is
-        // exactly the network actually stamped, not a second, possibly
-        // different one from calling `roads::generate` again.
-        let settlements =
-            crate::world::settlements::generate(&terrain, &network, &crate::world::roads::GRADED);
-        let pad_overlay = crate::world::terrain_adapt::adapt(&terrain, &settlements);
-        terrain.field.overlay_mut().merge(pad_overlay);
+        // The towns' buildings (#34/#35) and their pads (#36) run as a
+        // fourth pass, after the road overlay above is installed: each
+        // building is placed against the ground the way the circuit's
+        // embankment and every road have already reshaped it, and kept clear
+        // of every road centreline just stored. Each building then reads its
+        // floor level off its own finished pad.
+        crate::loading::stage(crate::loading::TOWNS);
+        if let Some(sections) = &circuit_sections {
+            let mut towns = crate::world::settlements::build(&terrain, sections, &sites);
+            let pads = crate::world::terrain_adapt::adapt(
+                &terrain,
+                &crate::world::settlements::footprints(&towns),
+            );
+            terrain.field.overlay_mut().merge(pads);
+            crate::world::settlements::settle(&terrain, &mut towns);
+            terrain.towns = towns;
+        }
 
         terrain
     }
@@ -458,6 +469,22 @@ impl Terrain {
     /// position of its `.0` site and the last that of its `.1`.
     pub fn race_circuit(&self) -> Option<&[Vec2]> {
         self.race_circuit.as_deref()
+    }
+
+    /// The villages, towns and cities along the race circuit, in lap order.
+    pub(crate) fn towns(&self) -> &[crate::world::settlements::Town] {
+        &self.towns
+    }
+
+    /// The town whose built-up area `p` is in, if any - by index into
+    /// [`Self::towns`].
+    pub(crate) fn town_at(&self, p: Vec2) -> Option<usize> {
+        self.towns.iter().position(|town| town.contains(p, 0.0))
+    }
+
+    /// Whether `p` is within `margin` metres of a town's built-up area.
+    pub(crate) fn in_town(&self, p: Vec2, margin: f32) -> bool {
+        self.towns.iter().any(|town| town.contains(p, margin))
     }
 
     /// The race circuit's dirt sectors - see [`crate::world::circuit::DirtSectors`].

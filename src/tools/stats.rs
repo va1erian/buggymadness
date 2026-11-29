@@ -159,98 +159,67 @@ pub(crate) fn road_stats(seed: u64) {
     }
 }
 
-/// Prints every settlement grown from the road network - the routing-only
-/// counterpart to `--road-stats` for a pass with no mesh or terrain
-/// footprint of its own yet: how many settlements, and each one's block
-/// and parcel counts - along with a `--spawn-at` command for the one
-/// nearest the origin, since settlements inherit the same "could be
-/// anywhere in ~4 km" problem `--road-stats` already has.
+/// Prints every town the race circuit runs through - its kind, where it
+/// lies along the lap, how many buildings of each use it has and how tall
+/// they get - along with a `--spawn-at` command looking down each main
+/// street, and how long building and padding them all took.
 pub(crate) fn settlement_stats(seed: u64) {
+    use world::settlements::Use;
+    let start = std::time::Instant::now();
     let terrain = Terrain::new(seed);
-    let network = roads::generate(&terrain, &roads::GRADED);
-    let settlements = world::settlements::generate(&terrain, &network, &roads::GRADED);
+    let total_seconds = start.elapsed().as_secs_f64();
+    let towns = terrain.towns();
 
-    println!(
-        "settlement stats for seed {seed}: {} settlements",
-        settlements.len()
-    );
-    for (i, settlement) in settlements.iter().enumerate() {
-        let parcels: usize = settlement.blocks.iter().map(|b| b.parcels.len()).sum();
-        let block_area: f32 = settlement
-            .blocks
+    println!("settlement stats for seed {seed}: {} towns", towns.len());
+    for town in towns {
+        let count = |kind: Use| town.buildings.iter().filter(|b| b.kind == kind).count();
+        let tallest = town.buildings.iter().map(|b| b.floors).max().unwrap_or(0);
+        let footprint: f32 = town
+            .buildings
             .iter()
-            .map(|b| b.polygon[0].distance(b.polygon[1]) * b.polygon[1].distance(b.polygon[2]))
+            .map(|b| b.half.x * b.half.y * 4.0)
             .sum();
-        // Longest street segment, as a cheap sanity check that the grid
-        // wasn't built with some wildly stretched-out spacing - every
-        // segment should be close to BLOCK_PITCH or its diagonal.
-        let longest_street = settlement
-            .street_edges
-            .iter()
-            .map(|e| {
-                settlement.streets[e.a]
-                    .pos
-                    .distance(settlement.streets[e.b].pos)
-            })
-            .fold(0.0f32, f32::max);
-        let smallest_footprint = settlement
-            .blocks
-            .iter()
-            .flat_map(|b| &b.parcels)
-            .map(|p| {
-                p.footprint[0].distance(p.footprint[1]) * p.footprint[1].distance(p.footprint[2])
-            })
-            .fold(f32::INFINITY, f32::min);
-        // How much of each parcel's own lot the setback actually eats,
-        // averaged - a sanity check that SETBACK isn't so large relative to
-        // TARGET_FRONTAGE that most lots lose the majority of their area.
-        let (lot_area, footprint_area): (f32, f32) = settlement
-            .blocks
-            .iter()
-            .flat_map(|b| &b.parcels)
-            .map(|p| {
-                let lot = p.polygon[0].distance(p.polygon[1]) * p.polygon[1].distance(p.polygon[2]);
-                let footprint = p.footprint[0].distance(p.footprint[1])
-                    * p.footprint[1].distance(p.footprint[2]);
-                (lot, footprint)
-            })
-            .fold((0.0, 0.0), |(la, fa), (l, f)| (la + l, fa + f));
-        let setback_coverage_pct = if lot_area > 0.0 {
-            footprint_area / lot_area * 100.0
-        } else {
-            0.0
-        };
-        let anchor_x = settlement.anchor.x;
-        let anchor_y = settlement.anchor.y;
-        let street_nodes = settlement.streets.len();
-        let street_segments = settlement.street_edges.len();
-        let block_count = settlement.blocks.len();
-        let distance_from_origin = settlement.anchor.length();
         println!(
-            "  {i}: anchor ({anchor_x:.0}, {anchor_y:.0}), {street_nodes} street nodes, \
-             {street_segments} street segments (longest {longest_street:.0} m), \
-             {block_count} blocks ({block_area:.0} m^2 total), {parcels} parcels \
-             (smallest footprint {smallest_footprint:.0} m^2, setback leaves \
-             {setback_coverage_pct:.0}% of lot area), {distance_from_origin:.0} m from origin",
+            "  {} ({}): {:.0}-{:.0} m along the lap, {} buildings ({} houses, {} shops, {} blocks, {} churches), up to {} floors, {:.0} m^2 built, reaching {:.0} m from the road",
+            town.name,
+            town.kind.label(),
+            town.span.0,
+            town.span.1,
+            town.buildings.len(),
+            count(Use::House),
+            count(Use::Shop),
+            count(Use::Block),
+            count(Use::Church),
+            tallest,
+            footprint,
+            town.reach,
+        );
+        let street = &town.spine[town.spine.len() / 2];
+        println!(
+            "    see it now: --seed {seed} {}",
+            spawn_at_command(&terrain, street.pos)
+        );
+        // From a driver's eye at the edge of town, looking down the street.
+        let (from, to) = (&town.spine[2], &town.spine[town.spine.len() / 3]);
+        let eye = Vec3::new(from.pos.x, from.height + 2.2, from.pos.y);
+        let look = Vec3::new(to.pos.x, to.height + 1.5, to.pos.y) - eye;
+        println!(
+            "    drive in: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+            eye.x,
+            eye.y,
+            eye.z,
+            look.z.atan2(look.x).to_degrees(),
+            (look.y / look.length()).asin().to_degrees()
         );
     }
 
     let adapt_start = std::time::Instant::now();
-    let pad_overlay = world::terrain_adapt::adapt(&terrain, &settlements);
+    let pad_overlay = world::terrain_adapt::adapt(&terrain, &world::settlements::footprints(towns));
     let adapt_seconds = adapt_start.elapsed().as_secs_f64();
     println!(
-        "  {} pad overlay cells stamped in {:.3} ms across every settlement's parcels",
+        "  {} pad overlay cells re-stamped in {:.3} ms across every building; whole world in {:.0} ms",
         pad_overlay.len(),
-        adapt_seconds * 1000.0
+        adapt_seconds * 1000.0,
+        total_seconds * 1000.0
     );
-
-    if let Some(nearest) = settlements
-        .iter()
-        .min_by(|a, b| a.anchor.length().partial_cmp(&b.anchor.length()).unwrap())
-    {
-        println!(
-            "  nearest to origin: see it now: --seed {seed} {}",
-            spawn_at_command(&terrain, nearest.anchor)
-        );
-    }
 }

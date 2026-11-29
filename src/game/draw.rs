@@ -136,6 +136,7 @@ impl Game {
             .into_iter()
             .flatten()
             .chain(self.trackside.meshes_near(focus))
+            .chain(self.townscape.meshes_within(focus, extent))
             .chain(buggies.cars(true).map(|car| &car.mesh));
         let retained_ground = self.chunks.gpu_near(focus, extent);
         let placed = buggies.placed(self.buggy_models.as_ref(), true);
@@ -209,7 +210,11 @@ impl Game {
                 draw_mesh(mesh);
             }
         }
-        draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
+        draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
+        self.renderer.bind_world(eye, 0.3, 0.0, sun, sky, fog_range);
+        for mesh in self.townscape.meshes_within(eye, 700.0) {
+            draw_mesh(mesh);
+        }
 
         self.renderer
             .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
@@ -221,7 +226,7 @@ impl Game {
             .draw_retained_placed(eye, 0.85, 0.0, sun, sky, fog_range, &placed);
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
-        if let Some(mesh) = render::beacon_mesh(&self.course, &self.terrain, time) {
+        if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
             draw_mesh(&mesh);
         }
 
@@ -267,12 +272,18 @@ impl Game {
                 draw_mesh(mesh);
             }
         }
-        draw_mesh(&render::flags_mesh(&self.course, &self.terrain, time));
+        draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
 
         // Trackside furniture: painted, so only a hint of surface detail.
         self.renderer
             .bind_world(eye, 0.3, 0.05, sun, sky, fog_range);
         for mesh in self.trackside.meshes_near(eye) {
+            draw_mesh(mesh);
+        }
+        // The towns: plaster, brick and glass, a little more surface detail.
+        self.renderer
+            .bind_world(eye, 0.35, 0.12, sun, sky, fog_range);
+        for mesh in self.townscape.meshes_near(eye) {
             draw_mesh(mesh);
         }
         if let Some(mesh) =
@@ -299,7 +310,7 @@ impl Game {
             .draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
-        if let Some(mesh) = render::beacon_mesh(&self.course, &self.terrain, time) {
+        if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
             draw_mesh(&mesh);
         }
         // Dust billboards face the camera, so they need its basis vectors.
@@ -320,10 +331,9 @@ impl Game {
                 // Blink the caret twice a second while the seed is being typed.
                 let blink = (get_time() * 2.0) as i64 % 2 == 0;
                 hud::draw_title(
-                    self.mode,
                     &self.seed_input,
                     self.records
-                        .best(self.mode, self.parsed_seed(), &self.tuning.world_scale()),
+                        .best(self.parsed_seed(), &self.tuning.world_scale()),
                     blink,
                     &help::title(device, &self.bindings),
                     fonts,
@@ -338,8 +348,7 @@ impl Game {
                 hud::draw_results(
                     self.final_position,
                     self.finish_time,
-                    self.records
-                        .best(self.course.mode, self.seed, self.terrain.scale()),
+                    self.records.best(self.seed, self.terrain.scale()),
                     self.new_record,
                     &splits,
                     &help::results(device),
@@ -378,11 +387,9 @@ impl Game {
             speed_kmh: self.vehicle.speed() * 3.6,
             flags_taken: self.course.next,
             flags_total: self.course.flags.len(),
-            target_noun: self.course.mode.target(),
+            target_noun: crate::course::TARGET_NOUN,
             seed: self.seed,
-            best: self
-                .records
-                .best(self.course.mode, self.seed, self.terrain.scale()),
+            best: self.records.best(self.seed, self.terrain.scale()),
             target: self.course.target().map(|flag| flag.pos),
             buggy: self.vehicle.pos,
             camera: camera3d,
@@ -440,14 +447,16 @@ impl Game {
         };
         hud::draw_preview(&hud::PreviewInfo {
             seed: self.seed,
-            mode_label: self.course.mode.label(),
-            fallback: self.mode != self.course.mode,
+            towns: self
+                .terrain
+                .towns()
+                .iter()
+                .map(|town| town.name.as_str())
+                .collect(),
             length_m: preview.length(),
             stops: self.course.flags.len(),
-            target_noun: self.course.mode.target(),
-            best: self
-                .records
-                .best(self.course.mode, self.seed, self.terrain.scale()),
+            target_noun: crate::course::TARGET_NOUN,
+            best: self.records.best(self.seed, self.terrain.scale()),
             minimap: hud::Minimap {
                 line: preview.line(),
                 player: preview.position(),

@@ -1,126 +1,140 @@
-//! Scoring and choosing settlement anchor sites along the roads.
+//! Choosing the stretches of the circuit the settlements line.
 
 use super::*;
 
-/// A candidate settlement site: a point along a road edge, the road's own
-/// tangent direction there (which fixes the settlement's grid
-/// orientation), and how good a site it looks like.
-pub(super) struct Candidate {
-    pub(super) pos: Vec2,
-    pub(super) tangent: Vec2,
-    score: f32,
-}
+/// Arc length kept clear of settlements after the circuit's first
+/// cross-section - the start grid, the grandstand and the run to the first
+/// corner - and before the loop closes, the run to the finish.
+const CLEAR_AFTER_START: f32 = 220.0;
+const CLEAR_BEFORE_START: f32 = 160.0;
+/// Open road kept between two settlements, at least, in metres.
+const GAP: f32 = 260.0;
+/// Spacing of candidate window centres and of the samples inside one.
+const STEP: f32 = 10.0;
+/// The most settlements one lap gets.
+const MAX_SETTLEMENTS: usize = 3;
+/// Scores below which a window is not worth a settlement of that kind.
+const MIN_SCORE: [(Kind, f32); 3] = [(Kind::City, 2.5), (Kind::Town, 1.5), (Kind::Village, 0.0)];
 
-/// Walks `points` at a fixed arc-length `step`, returning each station's
-/// position and the unit tangent of the segment it fell on - the same
-/// fixed-step marching [`crate::world::road_geometry`]'s corridor stamp
-/// uses, carrying leftover distance across segment boundaries so the
-/// spacing stays uniform along the whole polyline, not just within one
-/// segment.
-fn march_polyline(points: &[Vec2], step: f32) -> Vec<(Vec2, Vec2)> {
-    let mut out = Vec::new();
-    let mut carry = 0.0f32;
-    for pair in points.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let seg_len = a.distance(b);
-        if seg_len < 1e-4 {
-            continue;
-        }
-        let dir = (b - a) / seg_len;
-        let mut t = step - carry;
-        while t < seg_len {
-            out.push((a + dir * t, dir));
-            t += step;
-        }
-        carry = seg_len - (t - step);
-    }
-    out
-}
-
-/// How close `pos` is to open water, from `0.0` (nothing within
-/// [`WATER_SEARCH_RADII`]'s outermost ring) to `1.0` (water within the
-/// innermost one).
-fn water_proximity(terrain: &Terrain, pos: Vec2) -> f32 {
-    for (ring, &radius) in WATER_SEARCH_RADII.iter().enumerate() {
-        for direction in WATER_SEARCH_DIRECTIONS {
-            let probe = pos + direction * radius;
-            if terrain.is_underwater(probe.x, probe.y) {
-                return 1.0 - ring as f32 / WATER_SEARCH_RADII.len() as f32;
+/// How good a stretch from `lo` to `hi` (indices into `sections`) is for a
+/// settlement reaching `reach` metres either side, higher is better, or
+/// `None` if it cannot have one at all.
+fn score_window(
+    terrain: &Terrain,
+    sections: &[CrossSection],
+    s: &[f32],
+    lo: usize,
+    hi: usize,
+    reach: f32,
+) -> Option<f32> {
+    let offsets = [PAVEMENT + 3.0, reach * 0.5 + 8.0, reach];
+    let (mut samples, mut wet, mut steep, mut rise) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let (mut sharpest, mut turning): (f32, f32) = (0.0, 0.0);
+    let (mut habitable, mut stations) = (0.0, 0.0f32);
+    let mut i = lo;
+    while i <= hi {
+        let section = &sections[i];
+        // How fast the road turns here, from the normals either side.
+        let back = index_at(s, s[i] - STEP);
+        let ahead = index_at(s, s[i] + STEP);
+        let turn = sections[back]
+            .normal
+            .dot(sections[ahead].normal)
+            .clamp(-1.0, 1.0)
+            .acos()
+            / (s[ahead] - s[back]).max(1.0);
+        sharpest = sharpest.max(turn);
+        turning += turn;
+        habitable += habitability(terrain, section.pos);
+        stations += 1.0;
+        for side in [-1.0f32, 1.0] {
+            for offset in offsets {
+                let p = section.pos + section.normal * side * offset;
+                samples += 1.0;
+                if terrain.is_underwater(p.x, p.y) {
+                    wet += 1.0;
+                    continue;
+                }
+                steep += terrain.steepness(p.x, p.y);
+                rise += (terrain.height(p.x, p.y) - section.height).abs();
             }
         }
+        i = index_at(s, s[i] + STEP).max(i + 1);
     }
-    0.0
-}
-
-/// How habitable the biome under `pos` is, from `0.0` (fully alpine or
-/// dune) to `1.0` (neither) - a real settlement avoids bare mountain rock
-/// and true desert alike, and everything else on the archetype table is
-/// fair game.
-fn habitability(terrain: &Terrain, pos: Vec2) -> f32 {
-    let biome = terrain.field().biome();
-    let harsh = biome
-        .sample_archetype_weight(biomes::ALPINE as u8, pos.x, pos.y)
-        .unwrap_or(0.0)
-        + biome
-            .sample_archetype_weight(biomes::DUNE as u8, pos.x, pos.y)
-            .unwrap_or(0.0);
-    (1.0 - harsh).clamp(0.0, 1.0)
-}
-
-/// Scores one candidate anchor point, or `None` if it's disqualified
-/// outright (underwater, or hopelessly steep).
-fn score_site(terrain: &Terrain, pos: Vec2) -> Option<f32> {
-    if terrain.is_underwater(pos.x, pos.y) {
+    let dry = (samples - wet).max(1.0);
+    let (wet, steep, rise) = (wet / samples.max(1.0), steep / dry, rise / dry);
+    let habitable = habitable / stations.max(1.0);
+    let turning = turning / stations.max(1.0);
+    if wet > 0.15 || rise > 10.0 {
         return None;
     }
-    let steepness = terrain.steepness(pos.x, pos.y);
-    if steepness > FLAT_STEEPNESS_CAP * 2.0 {
-        return None;
-    }
-    let flatness = (1.0 - steepness / FLAT_STEEPNESS_CAP).clamp(0.0, 1.0);
-    let water = water_proximity(terrain, pos);
-    let habitable = habitability(terrain, pos);
-    Some(flatness * 2.0 + water + habitable * 1.5)
+    Some(
+        10.0 - steep * 20.0 - rise * 0.6 - turning * 200.0 - sharpest * 60.0 - wet * 30.0
+            + habitable * 2.0,
+    )
 }
 
-/// Every scoreable station along `network`'s own edges, in their fixed
-/// order.
-pub(super) fn gather_candidates(terrain: &Terrain, network: &RoadNetwork) -> Vec<Candidate> {
-    let mut candidates = Vec::new();
-    for edge in &network.edges {
-        for (pos, tangent) in march_polyline(&edge.polyline, CANDIDATE_STEP) {
-            if let Some(score) = score_site(terrain, pos) {
-                candidates.push(Candidate {
-                    pos,
-                    tangent,
-                    score,
-                });
-            }
-        }
+/// The index of the cross-section at arc length `target`, clamped to the
+/// ends - `s` is increasing.
+pub(super) fn index_at(s: &[f32], target: f32) -> usize {
+    match s.binary_search_by(|v| v.total_cmp(&target)) {
+        Ok(i) => i,
+        Err(i) => i.min(s.len().saturating_sub(1)),
     }
-    candidates
 }
 
-/// Greedily keeps the highest-scoring, well-spaced subset of `candidates` -
-/// see the module doc's "Site selection" section for why this (rather than
-/// a true Poisson-disc sampler) is the right amount of machinery here.
-pub(super) fn select_anchors(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
-    candidates.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let mut chosen: Vec<Candidate> = Vec::new();
-    for candidate in candidates {
+/// Picks the stretches of the circuit `sections` (a closed loop, before
+/// stamping) that get a settlement, in lap order.
+pub(crate) fn site(terrain: &Terrain, sections: &[CrossSection]) -> Vec<Site> {
+    let s = arc_lengths(sections);
+    let Some(&length) = s.last() else {
+        return Vec::new();
+    };
+    let mut rng = Rng::new(terrain.seed ^ 0x70E7_5EED_0000_0035);
+    let mut chosen: Vec<Site> = Vec::new();
+    let order = [Kind::City, Kind::Town, Kind::Village, Kind::Village];
+    for kind in order {
         if chosen.len() >= MAX_SETTLEMENTS {
             break;
         }
-        if chosen
+        // One city at most, one town at most.
+        if kind != Kind::Village && chosen.iter().any(|c| c.kind == kind) {
+            continue;
+        }
+        let half = kind.half_span();
+        let min_score = MIN_SCORE
             .iter()
-            .all(|kept| kept.pos.distance(candidate.pos) >= MIN_SETTLEMENT_SPACING)
-        {
-            chosen.push(candidate);
+            .find(|(k, _)| *k == kind)
+            .map_or(f32::INFINITY, |(_, m)| *m);
+        let mut best: Option<(f32, f32)> = None;
+        let mut centre = CLEAR_AFTER_START + half;
+        while centre + half <= length - CLEAR_BEFORE_START {
+            let (from, to) = (centre - half, centre + half);
+            let clear = chosen
+                .iter()
+                .all(|c| to + GAP <= c.span.0 || from >= c.span.1 + GAP);
+            if clear {
+                let (lo, hi) = (index_at(&s, from), index_at(&s, to));
+                if let Some(score) = score_window(terrain, sections, &s, lo, hi, kind.reach()) {
+                    if score >= min_score && best.is_none_or(|(b, _)| score > b) {
+                        best = Some((score, centre));
+                    }
+                }
+            }
+            centre += STEP;
+        }
+        if let Some((_, centre)) = best {
+            let mut name = town_name(&mut rng, kind);
+            while chosen.iter().any(|c| c.name == name) {
+                name = town_name(&mut rng, kind);
+            }
+            chosen.push(Site {
+                kind,
+                name,
+                span: (centre - half, centre + half),
+            });
         }
     }
+    chosen.sort_by(|a, b| a.span.0.total_cmp(&b.span.0));
     chosen
 }

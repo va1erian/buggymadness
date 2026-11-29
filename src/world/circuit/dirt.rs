@@ -65,6 +65,31 @@ impl DirtSectors {
         Self { length, sectors }
     }
 
+    /// These sectors with every stretch in `keep` (arc-length spans) cut out
+    /// of them, plus enough either side for the surface's blend - the paved
+    /// main streets of the towns the circuit runs through. A piece left
+    /// shorter than a real sector's minimum is dropped rather than kept as a
+    /// patch.
+    pub(crate) fn clear_of(mut self, keep: &[(f32, f32)]) -> Self {
+        const MARGIN: f32 = DIRT_BLEND + 20.0;
+        for &(lo, hi) in keep {
+            let (lo, hi) = (lo - MARGIN, hi + MARGIN);
+            self.sectors = self
+                .sectors
+                .into_iter()
+                .flat_map(|(start, end)| {
+                    if end <= lo || start >= hi {
+                        vec![(start, end)]
+                    } else {
+                        vec![(start, lo.min(end)), (hi.max(start), end)]
+                    }
+                })
+                .filter(|&(start, end)| end - start >= SECTOR_LENGTH.0 * 0.5)
+                .collect();
+        }
+        self
+    }
+
     /// How much dirt the drawn surface shows at arc length `s`, `0` (tarmac)
     /// to `1` (dirt), blending over [`DIRT_BLEND`] at each sector end. `s`
     /// wraps round the lap.

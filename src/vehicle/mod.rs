@@ -35,6 +35,7 @@ use crate::terrain::Terrain;
 use crate::tuning::Tuning;
 
 mod body;
+mod buildings;
 mod integrate;
 mod steering;
 mod surface;
@@ -338,6 +339,7 @@ impl Vehicle {
         self.apply_air_control(terrain, tuning, controls, &mut torque);
 
         self.integrate(tuning, force, torque, dt);
+        self.collide_buildings(terrain);
         self.update_wheel_spin(dt);
         self.remember_safe_spot(terrain);
         self.check_recovery(terrain, controls, dt);

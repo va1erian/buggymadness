@@ -1,4 +1,4 @@
-//! Buggy Madness - a seeded, off-road flag rally.
+//! Buggy Madness - a seeded road race through procedurally grown country.
 //!
 //! Drive a physically simulated buggy over procedurally generated hills and take
 //! the flags in order - or, in road race mode, take checkpoints along the
@@ -43,6 +43,7 @@ mod storage;
 mod terrain;
 mod texgen;
 mod tools;
+mod townscape;
 mod trackside;
 mod tuning;
 mod vehicle;
@@ -54,7 +55,6 @@ mod road_race_tests;
 use macroquad::prelude::*;
 use macroquad::window::gl_set_drawcall_buffer_capacity;
 
-use crate::course::Mode;
 use crate::noise::Rng;
 use crate::tuning::Tuning;
 use cli::parse_args;
@@ -127,14 +127,7 @@ async fn main() {
         .unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
 
     if options.inspect {
-        inspect(
-            seed,
-            if options.road_race {
-                Mode::Road
-            } else {
-                Mode::Flags
-            },
-        );
+        inspect(seed);
         return;
     }
 
@@ -156,14 +149,7 @@ async fn main() {
     }
 
     if options.map {
-        map::run(
-            seed,
-            if options.road_race {
-                Mode::Road
-            } else {
-                Mode::Flags
-            },
-        );
+        map::run(seed);
         return;
     }
 
@@ -242,7 +228,7 @@ async fn main() {
     let tuning = Tuning::load();
     let (near, far) = ring_caches(&tuning, seed);
     let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-    let loading = spawn_world(seed, tuning.world_scale(), None, near, far, sun);
+    let loading = spawn_world(seed, tuning.world_scale(), near, far, sun);
     hud::warm_font(&fonts);
     while !loading.handle.is_finished() {
         let (stage, fraction) = loading::current();
@@ -251,9 +237,6 @@ async fn main() {
     }
     let world = loading.handle.join().expect("world generation panicked");
     let mut game = Game::from_world(world, tuning, fonts);
-    if options.road_race {
-        game.mode = Mode::Road;
-    }
     if options.demo {
         game.demo = true;
         game.start_race(seed, false);

@@ -10,7 +10,6 @@ use macroquad::prelude::*;
 use macroquad::text::Font;
 
 use crate::camera::project;
-use crate::course::Mode;
 use crate::records::format_time;
 
 mod flare;
@@ -119,7 +118,7 @@ pub struct HudInfo<'a> {
     pub speed_kmh: f32,
     pub flags_taken: usize,
     pub flags_total: usize,
-    /// What a flag is called in the current mode, for the distance readout.
+    /// What a checkpoint is called, for the distance readout.
     pub target_noun: &'a str,
     pub seed: u64,
     pub best: Option<f32>,

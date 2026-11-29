@@ -4,7 +4,7 @@ use macroquad::prelude::*;
 
 use crate::ai::autopilot;
 use crate::config::PHYSICS_DT;
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
 use crate::vehicle::Vehicle;
@@ -14,8 +14,7 @@ use crate::vehicle::Vehicle;
 fn drive_lap(seed: u64, seconds: f32) -> (usize, usize, usize, f32) {
     let terrain = Terrain::new(seed);
     let tuning = Tuning::default();
-    let mut course = Course::generate_for(Mode::Road, seed, &terrain);
-    assert_eq!(course.mode, Mode::Road);
+    let mut course = Course::generate(&terrain);
     let mut vehicle = Vehicle::new(course.start, course.start_heading);
 
     let mut recoveries = 0;

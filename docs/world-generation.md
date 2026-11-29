@@ -319,59 +319,81 @@ crosses a lake on a causeway. It starts on its straightest stretch, and its
 cross-sections are spaced evenly all the way round with the last a copy of the
 first, so it is stamped and meshed as one ribbon with no seam. Network roads
 that would come within 70 m of it are left out, so the circuit never shares
-ground with a junction or a crossing; settlements may still grow beside it.
+ground with a junction or a crossing. The settlements grow along it - see
+below.
 
-`--map --road-race` draws a seed's world and circuit from above, the race line
-coloured by grade; `--race-sim N` drives it headless with the autopilot on N
+`--map` draws a seed's world and circuit from above, the race line coloured by
+grade and the towns' buildings drawn in; `--race-sim N` drives it headless with the autopilot on N
 seeds (`FIELD=5` for a whole field with traffic) and reports lap time, time
 off the carriageway, rescues and the steepest grade actually stamped.
 
 ## Settlements
 
-[`src/world/settlements/`](../src/world/settlements/) sites and grows
-settlements from the road network, purely as data - it never touches the
-overlay or a mesh, the same "where, not what" split the road passes settled.
+[`src/world/settlements/`](../src/world/settlements/) grows the villages,
+towns and cities the race runs through. A town grows along the road that
+reaches it, so they grow along the circuit itself: the lap is each one's main
+street, and driving through one is just more of the race - no gate, no
+loading, nothing streamed in late (every building is placed during world
+generation and meshed alongside the trackside furniture).
 
-A settlement grows from a point on an existing road edge rather than being
-sited independently and connected up afterward - candidates are gathered by
-marching every road edge's polyline, scored on flatness, closeness to open
-water and how habitable the biome underneath is (alpine and dune both
-penalised), and the highest-scoring well-spaced subset kept. From each
-anchor, a small regular grid of blocks grows aligned to the road's own
-tangent there - snapped branch angles at exactly 90 degrees, and short
-cycles closed for free since every block is already a closed rectangle by
-construction, rather than the full Parish & Müller (2001) L-system the
-issue's own reference names (overkill at the scale of a handful of blocks
-around one road anchor, per that reference's own caveat). Each block is
-tested against a slope limit and against overlapping the road it grew from
-or open water, and dropped if it fails either; kept blocks are inset for a
-verge, then recursively halved along their longer axis until each piece's
-own frontage is close to a target width - closed-form, always terminating,
-no iterative relaxation to chase unlike the curvature/grade passes above.
-Each resulting parcel is inset once more by a setback to produce a
-footprint, checked again directly against the road corridor and open water
-rather than only trusted from how the block it sits in was placed.
+**Siting** runs on the circuit's cross-sections before they are stamped, so a
+town's stretch can be kept off the dirt sectors (a high street is paved). A
+window the length of each kind of settlement - a city's main street is 360 m,
+a town's 230 m, a village's 150 m - slides along the lap, and the country
+either side of it is scored: steepness, how far the ground sits above or
+below the road (a road on a high embankment is a poor high street), how hard
+the road bends on average and at its sharpest, open water, and how habitable
+the biome is (bare rock and dune are not). The circuit is hilly and bends to
+its curvature limit somewhere in nearly every stretch, so windows are ranked
+rather than ruled out on any of these. A city takes the best stretch, then a
+town and a village wherever there is still room, at least 260 m of open road
+apart and clear of the start grid and the run to the finish.
 
-[`src/world/terrain_adapt/`](../src/world/terrain_adapt/) turns each of
-those parcel footprints into a levelled pad, the same "where does the
-ground end up" job road geometry does for a corridor: sample the
+**Layout** runs once the circuit is stamped, so it knows how far the
+embankment reaches at every cross-section. Each side of the main street is
+walked in arc length, laying a frontage of buildings facing the road just past
+the pavement (or the embankment, where that reaches further): terraced shops
+with homes or offices above in a city, with cross streets every block and up
+to two further rows of taller blocks and the odd tower behind a back lane;
+shops and houses under gabled or flat roofs in a town; detached houses with
+gardens between them, and a church with a tower and spire, in a village.
+Buildings are taller towards a settlement's centre. Every footprint is checked
+against open water, every road centreline (the circuit's other stretches
+included), the relief of the ground under it (up to 7 m - the hills are the
+norm here - taken up by the pad and a stone plinth) and every building already
+placed (a separating-axis test), and dropped if it fails any; on the inside of
+a bend, where neighbours fan in towards each other, a narrower building is
+tried before giving up. Most dropped footprints are on steep ground behind the
+frontage.
+
+[`src/world/terrain_adapt/`](../src/world/terrain_adapt/) then turns each
+footprint (grown by a 1.2 m apron) into a levelled pad, the same "where does
+the ground end up" job road geometry does for a corridor: sample the
 footprint's own four corners and average them into one pad height, stamp it
-into the overlay, then blend the surrounding ground into it - gently
-(a few metres) on the side the pad merely grazes, steeply (well under a
-metre) on any side the natural ground drops away underneath it, reading as
-a retaining wall rather than a slope. A footprint whose corners disagree by
-more than a metre or so terraces instead of forcing one pad across the
-whole thing - split in half along whichever axis carries the bigger height
-gradient, recursing (closed-form, always terminating) until the pieces
-agree or a minimum size stops it. This runs as a fourth pass inside
-`Terrain::new`, right after the road overlay above is installed and reading
-the ground the way roads have already reshaped it - see the "Road network"
-section above for why route finding and road geometry read the fully-baked
-`Terrain` the passes before them left behind rather than the bare field;
-settlement siting and pad levelling read that same already-roaded `Terrain`
-for the same reason. Buildings themselves (#35) are the next thing to
-consume a pad's real shape - nothing does yet, so a pad reads today as a
-patch of unusually flat, gently blended ground with no structure on it.
+into the overlay, then blend the surrounding ground into it - gently (a few
+metres) on the side the pad merely grazes, steeply (well under a metre) on any
+side the natural ground drops away underneath it, reading as a retaining wall
+rather than a slope. A footprint whose corners disagree by more than a metre
+or so terraces instead of forcing one pad across the whole thing - split in
+half along whichever axis carries the bigger height gradient, recursing
+(closed-form, always terminating) until the pieces agree or a minimum size
+stops it. Within the pads, and when they are merged into the road overlay,
+the stamp that overrides the ground harder wins a cell, so a pad's soft edge
+never shaves a road's shoulder or a neighbouring pad's level floor. Each
+building then reads its floor level off its finished pad, and its plinth
+reaches down to the lowest ground round it.
+
+[`src/townscape/`](../src/townscape/) builds the meshes: each building's
+plinth, walls, windows on every face, a door or a shopfront with an awning,
+and a gabled roof (with the odd chimney) or a flat one behind a parapet with
+plant on top; a village church's square tower and spire; and along each main
+street pavements and kerbs, staggered street lamps and, in a town or a city, a
+zebra crossing at its centre. A town's colours follow the country it stands
+in: plaster, brick and tile in temperate country, adobe in the desert, stone
+and dark timber in the mountains. Trees, rocks and the trackside furniture
+are kept out of the built-up area, and the vehicle collides with every
+footprint (`vehicle::buildings`) - a wall stops a car rather than letting it
+through.
 
 ## Determinism
 
@@ -410,13 +432,12 @@ touched `Terrain::new` or `WorldField` - not in the test.
   starts (that's issue #45, "lay the course out on the road network," not
   done yet), so a road can be many hundreds of metres from a normal spawn
   point and easy to never stumble across while just driving.
-- `--settlement-stats` builds every settlement the road network supports and
-  prints each one's street node/segment counts, block count and total area,
-  parcel count, and how much of a parcel's own lot the setback leaves as
-  footprint, plus how many pad overlay cells terrain adaptation wrote for
-  all of them and how long that took - plus, as with `--road-stats`, a
-  ready-to-paste `--spawn-at` command for the settlement nearest the
-  origin.
+- `--settlement-stats` builds the seed's world and prints each town along
+  its circuit: kind, where it lies along the lap, its buildings by use, how
+  tall they get and how far from the road they reach - with two
+  ready-to-paste `--spawn-at` commands for each, one from above and one from
+  a driver's eye on the way in - plus how many pad overlay cells its
+  buildings take and how long the whole world took.
 - `--spawn-at x,y,z,yaw,pitch` skips the title screen and starts already in
   noclip at that eye position and look orientation - the same five fields a
   screenshot filename or `--road-stats`' own suggestion carries, so a spot

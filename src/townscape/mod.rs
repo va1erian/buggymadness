@@ -1,0 +1,132 @@
+//! The towns along the circuit, as meshes: every building, and the
+//! pavements, kerbs, lamps and crossings of each main street.
+//!
+//! Built once per world from [`Terrain::towns`] - the buildings are already
+//! placed and standing on their pads by then (see
+//! [`crate::world::settlements`]) - on the world generation thread, alongside
+//! the trackside furniture, so driving into a town never waits on anything.
+//! Each town is cut into a few meshes small enough for one draw call apiece,
+//! and only those within sight of the camera are drawn.
+
+use macroquad::models::Mesh;
+use macroquad::prelude::*;
+
+use crate::mesh::MeshBuilder;
+use crate::terrain::Terrain;
+
+mod building;
+mod palette;
+mod street;
+
+/// Vertices one mesh is allowed before the next is started - under the
+/// draw call buffer's capacity (`MAX_BATCH_VERTICES` in `main`) and the `u16`
+/// index range.
+const MESH_BUDGET: usize = 24_000;
+/// Distance beyond which a mesh is not drawn, past its own radius, in metres.
+const DRAW_DISTANCE: f32 = 1300.0;
+
+/// One mesh and a sphere round it, for culling.
+struct Section {
+    centre: Vec3,
+    radius: f32,
+    mesh: Mesh,
+}
+
+/// Collects geometry into meshes of at most [`MESH_BUDGET`] vertices,
+/// remembering what each covers.
+struct Batcher {
+    done: Vec<Section>,
+    builder: MeshBuilder,
+    points: Vec<Vec3>,
+}
+
+impl Batcher {
+    fn new() -> Self {
+        Self {
+            done: Vec::new(),
+            builder: MeshBuilder::new(),
+            points: Vec::new(),
+        }
+    }
+
+    /// The builder to add one item around `at` to, starting a new mesh first
+    /// if the current one is full.
+    fn next(&mut self, at: Vec3) -> &mut MeshBuilder {
+        if self.builder.vertices.len() > MESH_BUDGET {
+            self.flush();
+        }
+        self.points.push(at);
+        &mut self.builder
+    }
+
+    fn flush(&mut self) {
+        if self.builder.vertices.is_empty() {
+            return;
+        }
+        let builder = std::mem::replace(&mut self.builder, MeshBuilder::new());
+        let points = std::mem::take(&mut self.points);
+        let centre = points.iter().copied().sum::<Vec3>() / points.len().max(1) as f32;
+        let radius = builder
+            .vertices
+            .iter()
+            .map(|v| v.position.distance(centre))
+            .fold(0.0f32, f32::max);
+        self.done.push(Section {
+            centre,
+            radius,
+            mesh: builder.finish(),
+        });
+    }
+
+    fn finish(mut self) -> Vec<Section> {
+        self.flush();
+        self.done
+    }
+}
+
+/// Every town's meshes.
+pub struct Townscape {
+    sections: Vec<Section>,
+}
+
+impl Townscape {
+    pub fn build(terrain: &Terrain) -> Self {
+        let mut batch = Batcher::new();
+        for town in terrain.towns() {
+            let palette = palette::Palette::for_town(terrain, town);
+            for building in &town.buildings {
+                let at = Vec3::new(building.centre.x, building.base, building.centre.y);
+                building::build(batch.next(at), building, &palette);
+            }
+            street::build(&mut batch, terrain, town);
+            // A town's last part-filled mesh is its own, so one town's
+            // meshes never stretch across the open country to the next.
+            batch.flush();
+        }
+        Self {
+            sections: batch.finish(),
+        }
+    }
+
+    /// The meshes near enough to `eye` to be worth drawing.
+    pub fn meshes_near(&self, eye: Vec3) -> impl Iterator<Item = &Mesh> {
+        self.meshes_within(eye, DRAW_DISTANCE)
+    }
+
+    /// The meshes reaching within `distance` of `eye`.
+    pub fn meshes_within(&self, eye: Vec3, distance: f32) -> impl Iterator<Item = &Mesh> {
+        self.sections
+            .iter()
+            .filter(move |s| s.centre.distance(eye) < distance + s.radius)
+            .map(|s| &s.mesh)
+    }
+
+    /// How many vertices every town's meshes hold together, for the stats.
+    #[cfg(test)]
+    pub fn vertex_count(&self) -> usize {
+        self.sections.iter().map(|s| s.mesh.vertices.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests;

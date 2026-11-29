@@ -1,231 +1,336 @@
-//! Settlement layout: siting, street graph, blocks and parcels.
+//! Towns along the race circuit: where they go, and every building in them.
 //!
-//! A settlement grows outward from a point on an existing road
-//! ([`crate::world::roads::RoadNetwork`]) the way a real town grows from the
-//! highway that reaches it, rather than being dropped somewhere independent
-//! of the network and connected up afterward. This module answers "where
-//! does a settlement go, and what does its street grid, its blocks and its
-//! building lots look like" - purely as data. It never touches
-//! [`crate::world::WorldField::overlay`] or builds a mesh: turning a
-//! [`Block`]'s footprint into levelled pads and retaining walls is #36's
-//! job, and turning a [`Parcel`]'s footprint into an actual building is
-//! #35's - the same "this pass only answers where, not what" split
-//! [`crate::world::roads`] and [`crate::world::road_geometry`] already
-//! settled between them.
+//! A town grows along the road that runs through it, the way a real high
+//! street does, so the settlements here are grown along the race circuit
+//! itself: the lap runs straight down each town's main street, between its
+//! houses, shops and towers, and on out into open country again - no gate, no
+//! loading, nothing to leave the race for. This module answers "where is each
+//! town, and where does every building stand" purely as data; the pads under
+//! the buildings are [`crate::world::terrain_adapt`]'s job, and the meshes are
+//! [`crate::townscape`]'s.
 //!
-//! # Site selection
+//! # Siting
 //!
-//! [`gather_candidates`] marches every road edge's polyline at a fixed
-//! step, scoring each point on flatness, closeness to water and how
-//! habitable the biome underneath it is (`crate::world::biomes::ALPINE`
-//! and `DUNE` penalised - bare rock and true desert, the two archetypes a
-//! real settlement avoids). [`select_anchors`] then keeps the
-//! highest-scoring, well-spaced subset - a greedy Poisson-disc pick, the
-//! same pattern [`crate::world::roads::select_sites`] already uses for its
-//! own candidates, rather than a proper Poisson-disc sampler: greedy
-//! selection from a pre-scored, pre-sorted candidate list is deterministic,
-//! simple, and good enough when "well spaced" only needs a soft minimum
-//! distance, not a provably-optimal packing.
+//! [`site`] runs on the circuit's cross-sections before they are stamped, so
+//! a town's stretch can be kept off the dirt sectors (a high street is
+//! paved). It slides a window the length of each [`Kind`] of town along the
+//! lap and scores the country either side: flat, dry, a gentle bend at most,
+//! the road running level with the ground rather than on a high embankment,
+//! and not bare rock or dune. A city is placed first, on the best stretch
+//! long enough for one, then a town and a village wherever there is still
+//! room, kept apart from each other and from the start line.
 //!
-//! # Street graph and blocks
+//! # Layout
 //!
-//! Rather than growing an organic branching graph node by node (the full
-//! Parish & Müller (2001) L-system this issue's own reference names), a
-//! settlement here is a small, regular grid of blocks aligned to the
-//! road's own tangent at the anchor - "snapped branch angles" taken
-//! literally, at exactly 90 degrees, and "short cycles closed" for free
-//! since every block is already a closed rectangle by construction rather
-//! than something a cycle-detection pass has to find in a freeform graph.
-//! The full organic algorithm is genuinely overkill at this scale (a
-//! handful of blocks around one road anchor) the way the issue's own
-//! parenthetical says - a regular grid gives the same "extend the road
-//! into a settlement, close short cycles into blocks" result with no
-//! iterative relaxation and no risk of the kind of slow-converging edge
-//! case [`crate::world::road_geometry`] hit chasing a similar problem with
-//! actual curves.
-//!
-//! [`grow_settlement`] places each block independently on that grid,
-//! testing (and dropping, on failure) each one against a slope limit and
-//! against overlapping the road it grew from or open water - "extension
-//! only onto ground under a slope limit" and the issue's own "no parcel
-//! overlaps a road corridor or a river bed" acceptance test, checked here
-//! at both the block and (again, for real rigor rather than an inferred
-//! guarantee) the parcel level.
-//!
-//! # Blocks to parcels
-//!
-//! Each kept block is inset by a verge, then [`subdivide`] recursively
-//! halves it along its longer axis until every piece's own longer side is
-//! within reach of [`TARGET_FRONTAGE`] - closed-form, terminating in
-//! `O(log(block size / target))` splits, no convergence to chase. Each
-//! resulting parcel is inset again by a setback to produce the footprint a
-//! later issue would actually place a building inside.
+//! [`build`] runs once the circuit is stamped, so it knows how far the road's
+//! embankment reaches at every cross-section. Each side of the main street
+//! is walked in arc length, laying a frontage of buildings facing the road
+//! just past the pavement: terraced and tall in a city, with cross streets
+//! every block and further rows behind a back lane; detached houses with
+//! gardens between them in a village. Buildings are taller towards a town's
+//! centre. Every footprint is checked against open water, every road
+//! centreline (the circuit's other stretches included), the ground's relief
+//! under it and every building already placed, and dropped if it fails any.
 //!
 //! # Determinism
 //!
-//! Candidates are gathered in [`crate::world::roads::RoadNetwork::edges`]'s
-//! own fixed order, marched along each polyline in a fixed direction;
-//! [`select_anchors`] sorts by score with ties broken by that same fixed
-//! candidate order (a stable sort); grid blocks and their parcels are
-//! built in a fixed row-major order. Nothing here uses a `HashMap` or any
-//! other source of incidental ordering.
+//! Everything is visited in a fixed order - the circuit's own cross-sections,
+//! the sides in a fixed order, arc length increasing - and every random
+//! choice comes from one [`Rng`] seeded from the terrain seed per town.
 
 use macroquad::math::Vec2;
 
 use super::biomes;
-use super::roads::{RoadNetwork, RoadProfile};
+use super::road_geometry::CrossSection;
+use crate::noise::Rng;
 use crate::terrain::Terrain;
 
 mod layout;
+mod query;
 mod siting;
 #[cfg(test)]
 mod tests;
 
-use layout::*;
-use siting::*;
+pub(crate) use layout::build;
+pub(crate) use query::contact;
+pub(crate) use siting::site;
 
-/// Distance along a road edge's polyline between candidate settlement
-/// sites - coarser than [`crate::world::road_geometry::RESAMPLE_STEP`]
-/// since a settlement anchor doesn't need anywhere near that precision,
-/// just enough coverage that a real flat spot along a long edge isn't
-/// missed.
-const CANDIDATE_STEP: f32 = 40.0;
-/// Minimum distance kept between two chosen settlement anchors, in metres -
-/// the same "well spaced, not just individually good" role
-/// `crate::world::roads::MIN_SITE_SPACING` plays for road sites.
-const MIN_SETTLEMENT_SPACING: f32 = 500.0;
-/// Hard cap on how many settlements one seed's network ever grows, for the
-/// same reason `crate::world::roads::MAX_SITES` caps road sites: bounds
-/// the work below regardless of how many good-looking candidates a rugged
-/// seed's road network happens to pass near.
-const MAX_SETTLEMENTS: usize = 6;
+/// The carriageway's half-width, in metres - where the pavement starts.
+pub(crate) const KERB: f32 = crate::world::roads::GRADED.half_width;
+/// How far from the centreline the pavement reaches, in metres.
+pub(crate) const PAVEMENT: f32 = KERB + 3.6;
+/// Height of one storey, in metres.
+pub(crate) const STOREY: f32 = 3.2;
 
-/// Steepness ([`Terrain::steepness`]) above which a candidate anchor's own
-/// flatness score is zero - see [`score_site`].
-const FLAT_STEEPNESS_CAP: f32 = 0.12;
-/// Steepness a block itself must stay under to be kept at all - "extension
-/// only onto ground under a slope limit," checked at the block's centre
-/// and (at a looser multiple, since a corner grazing a slightly steeper
-/// patch is a much smaller problem than the block's own middle being
-/// steep) each corner.
-const BLOCK_SLOPE_CAP: f32 = 0.10;
+/// How big a settlement is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Village,
+    Town,
+    City,
+}
 
-/// Radii searched outward (in 8 compass directions at each) for open water
-/// when scoring how close a candidate site is to it - see
-/// [`water_proximity`]. Capped at three rings rather than a true nearest-
-/// water search: a settlement wants to be *near* water, not exactly
-/// adjacent to it, so anything past the outermost ring scores the same
-/// (zero) as truly landlocked ground.
-const WATER_SEARCH_RADII: [f32; 3] = [80.0, 180.0, 320.0];
-const WATER_SEARCH_DIRECTIONS: [Vec2; 8] = {
-    const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
-    [
-        Vec2::new(1.0, 0.0),
-        Vec2::new(-1.0, 0.0),
-        Vec2::new(0.0, 1.0),
-        Vec2::new(0.0, -1.0),
-        Vec2::new(DIAG, DIAG),
-        Vec2::new(-DIAG, DIAG),
-        Vec2::new(DIAG, -DIAG),
-        Vec2::new(-DIAG, -DIAG),
-    ]
-};
+impl Kind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Kind::Village => "village",
+            Kind::Town => "town",
+            Kind::City => "city",
+        }
+    }
 
-/// Centre-to-centre spacing of the settlement's block grid, in metres -
-/// [`STREET_WIDTH`] of that is the street itself, the rest is the block.
-const BLOCK_PITCH: f32 = 48.0;
-/// Width of a settlement street, in metres - wide enough to read as a
-/// street once #35/#36 give it a surface, narrow enough that
-/// [`BLOCK_PITCH`] mostly goes to the blocks either side of it.
-const STREET_WIDTH: f32 = 8.0;
-/// How many blocks wide the grid is, along the road's own tangent -
-/// centred on the anchor, so this must stay odd.
-const BLOCKS_U: i32 = 5;
-/// How many blocks deep the grid reaches, away from the road.
-const BLOCKS_V: i32 = 3;
-/// Extra clearance beyond the road profile's own half-width kept between
-/// the road corridor and the first row of blocks - a block sitting flush
-/// against the corridor's own edge would still graze it once
-/// [`overlaps_road_or_water`]'s per-corner check runs against a curved
-/// stretch of road, so this is a margin, not just the bare minimum.
-const ROAD_CLEARANCE_MARGIN: f32 = 4.0;
+    /// Half the length of main street the settlement lines, in metres.
+    pub(crate) fn half_span(self) -> f32 {
+        match self {
+            Kind::Village => 75.0,
+            Kind::Town => 115.0,
+            Kind::City => 180.0,
+        }
+    }
 
-/// Distance a kept block's own polygon is inset by for the verge before
-/// [`subdivide`] ever runs - the "inset the block polygon for the verge"
-/// step, ahead of parcel subdivision rather than after it, so every
-/// parcel already sits inside the verge rather than needing its own
-/// separate check against it.
-const VERGE_WIDTH: f32 = 2.0;
-/// Target frontage [`subdivide`] stops splitting a parcel below - see that
-/// function's own doc comment for the exact stopping rule.
-const TARGET_FRONTAGE: f32 = 14.0;
-/// Floor on a parcel's own half-extent below which [`subdivide`] refuses to
-/// split further, regardless of [`TARGET_FRONTAGE`] - stops recursion from
-/// slicing a slightly-too-large block into slivers no real lot would ever
-/// be.
-const MIN_PARCEL_HALF: f32 = 5.0;
-/// Hard recursion depth cap on [`subdivide`], independent of the size-based
-/// stopping rules - a safety net against float weirdness leaving a rect
-/// that never quite satisfies either stopping condition, not something
-/// meant to actually bind in practice.
-const MAX_SUBDIVIDE_DEPTH: u32 = 6;
-/// Distance a parcel is inset by, beyond the verge, to produce the
-/// building footprint - "footprint = parcel inset by a setback."
-const SETBACK: f32 = 2.0;
-/// One node of a settlement's street grid, in world space.
-pub(crate) struct StreetNode {
+    /// How far either side of the road the settlement reaches, in metres -
+    /// the ground its siting score samples.
+    fn reach(self) -> f32 {
+        match self {
+            Kind::Village => 30.0,
+            Kind::Town => 45.0,
+            Kind::City => 70.0,
+        }
+    }
+}
+
+/// The shape of a building's roof.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Roof {
+    /// Two slopes meeting at a ridge along the building's length.
+    Gable,
+    /// A flat roof behind a low parapet.
+    Flat,
+}
+
+/// What a building is, which decides its details.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Use {
+    House,
+    /// A shopfront on the ground floor, homes or offices above.
+    Shop,
+    /// A block of offices or flats: banded windows, a flat roof.
+    Block,
+    /// A village church: a nave with a square tower and spire at one end.
+    Church,
+}
+
+/// One building, standing on its pad.
+#[derive(Clone, Debug)]
+pub(crate) struct Building {
+    pub centre: Vec2,
+    /// Unit vector along the street the building faces.
+    pub along: Vec2,
+    /// Unit vector from the building's middle towards that street.
+    pub front: Vec2,
+    /// Half its length along the street and half its depth, in metres.
+    pub half: Vec2,
+    pub floors: u8,
+    pub roof: Roof,
+    pub kind: Use,
+    /// Seeds the building's colours and small details.
+    pub tone: u32,
+    /// Ground-floor level: the top of its pad, in metres. Set by
+    /// [`settle`] once the pads are stamped.
+    pub base: f32,
+    /// The lowest ground anywhere round its footprint, which its plinth
+    /// reaches down to. Set by [`settle`].
+    pub foot: f32,
+}
+
+impl Building {
+    /// The footprint's four corners, in the
+    /// `(-along, -across) (+along, -across) (+along, +across) (-along, +across)`
+    /// winding [`crate::world::terrain_adapt`] splits along.
+    pub(crate) fn corners(&self) -> [Vec2; 4] {
+        let across = perp(self.along);
+        let (u, v) = (self.along * self.half.x, across * self.half.y);
+        [
+            self.centre - u - v,
+            self.centre + u - v,
+            self.centre + u + v,
+            self.centre - u + v,
+        ]
+    }
+
+    /// Height of the eaves above [`Self::base`].
+    pub(crate) fn wall_height(&self) -> f32 {
+        self.floors as f32 * STOREY + 0.4
+    }
+
+    /// Height of the very top, roof and spire included, above [`Self::base`].
+    pub(crate) fn top(&self) -> f32 {
+        let roof = match self.roof {
+            Roof::Gable => self.half.x.min(self.half.y) * 0.9,
+            Roof::Flat => 1.2,
+        };
+        let spire = if self.kind == Use::Church { 24.0 } else { 0.0 };
+        (self.wall_height() + roof).max(spire)
+    }
+}
+
+/// A point on a town's main street.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpinePoint {
     pub pos: Vec2,
+    /// Unit vector across the road.
+    pub normal: Vec2,
+    /// Road height at the centreline.
+    pub height: f32,
 }
 
-/// One street segment, by index into [`Settlement::streets`].
-pub(crate) struct StreetEdge {
-    pub a: usize,
-    pub b: usize,
+/// One settlement on the circuit.
+pub(crate) struct Town {
+    pub name: String,
+    pub kind: Kind,
+    /// Arc length along the circuit's cross-sections where its main street
+    /// starts and ends, in metres.
+    pub span: (f32, f32),
+    /// The main street's centreline, every few metres along the span.
+    pub spine: Vec<SpinePoint>,
+    /// How far from the spine the farthest building reaches, in metres.
+    pub reach: f32,
+    /// A circle round everything, for cheap rejection.
+    pub centre: Vec2,
+    pub radius: f32,
+    pub buildings: Vec<Building>,
 }
 
-/// One subdivided building lot within a [`Block`].
-pub(crate) struct Parcel {
-    /// The lot itself, inset from the block by the verge and by
-    /// [`subdivide`]'s own splits - what a street graph considers "this
-    /// parcel's boundary."
-    pub polygon: [Vec2; 4],
-    /// [`Self::polygon`] inset again by [`SETBACK`] - what a later issue
-    /// (#35) would actually place a building's mass model inside.
-    pub footprint: [Vec2; 4],
+/// A stretch of the circuit [`site`] picked for a settlement, before any
+/// building is placed.
+#[derive(Clone, Debug)]
+pub(crate) struct Site {
+    pub kind: Kind,
+    pub name: String,
+    pub span: (f32, f32),
 }
 
-/// One block of a settlement's grid: a closed cycle of streets around its
-/// own edge, inset by the verge, subdivided into parcels.
-pub(crate) struct Block {
-    pub polygon: [Vec2; 4],
-    pub parcels: Vec<Parcel>,
+/// `v` turned a quarter turn: `(x, y)` to `(-y, x)`.
+pub(crate) fn perp(v: Vec2) -> Vec2 {
+    Vec2::new(-v.y, v.x)
 }
 
-/// One settlement, grown from a single point on the road network.
-pub(crate) struct Settlement {
-    /// The point on the road this settlement grew from - always exactly
-    /// one of [`RoadNetwork::edges`]' own polyline stations, so "every
-    /// settlement connects to the network it grew from" holds by
-    /// construction rather than needing a separate check.
-    pub anchor: Vec2,
-    pub streets: Vec<StreetNode>,
-    pub street_edges: Vec<StreetEdge>,
-    pub blocks: Vec<Block>,
+/// Distance from `p` to the segment `a`-`b`.
+pub(crate) fn segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    if len_sq < 1e-9 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }
 
-/// Sites, grows and returns every settlement `network` supports under
-/// `profile` - the entry point a future rendering/terrain-adaptation pass
-/// (#35/#36) will call once it exists to consume this; a standalone tool
-/// (`--settlement-stats`) calls it today to inspect the result without
-/// either of those existing yet.
-pub(crate) fn generate(
-    terrain: &Terrain,
-    network: &RoadNetwork,
-    profile: &RoadProfile,
-) -> Vec<Settlement> {
-    let anchors = select_anchors(gather_candidates(terrain, network));
-    anchors
-        .iter()
-        .filter_map(|anchor| grow_settlement(terrain, network, profile, anchor))
-        .collect()
+/// Arc length at each of `sections`, from 0 at the first.
+pub(crate) fn arc_lengths(sections: &[CrossSection]) -> Vec<f32> {
+    let mut s = Vec::with_capacity(sections.len());
+    let mut total = 0.0;
+    for (i, section) in sections.iter().enumerate() {
+        if i > 0 {
+            total += section.pos.distance(sections[i - 1].pos);
+        }
+        s.push(total);
+    }
+    s
+}
+
+/// Every building's footprint, grown by an apron so a pad reaches a little
+/// past the walls - what [`crate::world::terrain_adapt::adapt`] levels. The
+/// apron is narrowed wherever it would reach under a neighbour, so a
+/// terraced row's pads never stamp one building's level into the next one's
+/// floor.
+pub(crate) fn footprints(towns: &[Town]) -> Vec<[Vec2; 4]> {
+    const APRONS: [f32; 4] = [1.2, 0.6, 0.1, 0.0];
+    let mut out = Vec::new();
+    for town in towns {
+        for (i, b) in town.buildings.iter().enumerate() {
+            let grown = |apron: f32| Building {
+                half: b.half + Vec2::splat(apron),
+                ..b.clone()
+            };
+            let apron = APRONS
+                .into_iter()
+                .find(|&apron| {
+                    let grown = grown(apron);
+                    town.buildings
+                        .iter()
+                        .enumerate()
+                        .all(|(j, other)| j == i || !layout::overlaps_by(&grown, other, 0.0))
+                })
+                .unwrap_or(0.0);
+            out.push(grown(apron).corners());
+        }
+    }
+    out
+}
+
+/// Reads each building's ground-floor level and plinth depth off the
+/// finished ground, once the pads are stamped into `terrain`.
+pub(crate) fn settle(terrain: &Terrain, towns: &mut [Town]) {
+    /// Samples across the footprint, each way, for the floor level: a
+    /// terraced pad's middle piece can stand higher than its corners.
+    const GRID: usize = 4;
+    for building in towns.iter_mut().flat_map(|t| t.buildings.iter_mut()) {
+        let across = perp(building.along);
+        let inner = (building.half - Vec2::splat(0.3)).max(Vec2::splat(0.2));
+        let mut base = f32::MIN;
+        for i in 0..=GRID {
+            for j in 0..=GRID {
+                let u = (i as f32 / GRID as f32 * 2.0 - 1.0) * inner.x;
+                let v = (j as f32 / GRID as f32 * 2.0 - 1.0) * inner.y;
+                let p = building.centre + building.along * u + across * v;
+                base = base.max(terrain.height(p.x, p.y));
+            }
+        }
+        let outer = Building {
+            half: building.half + Vec2::splat(0.8),
+            ..building.clone()
+        };
+        let lowest = outer
+            .corners()
+            .iter()
+            .chain(building.corners().iter())
+            .map(|p| terrain.height(p.x, p.y))
+            .fold(base, f32::min);
+        building.base = base;
+        building.foot = lowest - 0.6;
+    }
+}
+
+/// How habitable the biome under `pos` is, from `0.0` (fully alpine rock or
+/// dune) to `1.0` (neither).
+fn habitability(terrain: &Terrain, pos: Vec2) -> f32 {
+    let biome = terrain.field().biome();
+    let harsh = biome
+        .sample_archetype_weight(biomes::ALPINE as u8, pos.x, pos.y)
+        .unwrap_or(0.0)
+        + biome
+            .sample_archetype_weight(biomes::DUNE as u8, pos.x, pos.y)
+            .unwrap_or(0.0);
+    (1.0 - harsh).clamp(0.0, 1.0)
+}
+
+/// A settlement's name, made up from `rng`.
+fn town_name(rng: &mut Rng, kind: Kind) -> String {
+    const HEADS: [&str; 24] = [
+        "Ash", "Bram", "Cal", "Dun", "Elm", "Fair", "Gor", "Hal", "Ivy", "Kel", "Lin", "Mar",
+        "Nor", "Oak", "Pen", "Rook", "Sal", "Thorn", "Wen", "Yar", "Brack", "Cor", "Hart", "Mill",
+    ];
+    const TAILS: [&str; 16] = [
+        "ford", "by", "ton", "stead", "mere", "wick", "bury", "ham", "dale", "holm", "field",
+        "bridge", "worth", "gate", "combe", "ley",
+    ];
+    const CITY_TAILS: [&str; 5] = ["chester", "port", "minster", "borough", "haven"];
+    let head = HEADS[(rng.next_u64() % HEADS.len() as u64) as usize];
+    let tail = if kind == Kind::City {
+        CITY_TAILS[(rng.next_u64() % CITY_TAILS.len() as u64) as usize]
+    } else {
+        TAILS[(rng.next_u64() % TAILS.len() as u64) as usize]
+    };
+    format!("{head}{tail}")
 }

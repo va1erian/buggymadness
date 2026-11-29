@@ -1,24 +1,24 @@
-//! Terrain adaptation (#36): levelled pads, plinths and retaining walls for
-//! settlement building lots.
+//! Terrain adaptation (#36): levelled pads, plinths and retaining walls under
+//! the buildings of the towns along the circuit.
 //!
 //! The whole idea, per the issue's own framing: every slope problem a
 //! building footprint sits on disappears into masonry rather than into the
-//! ground itself. This module reads [`crate::world::settlements::Parcel`]
-//! footprints - already sited, sized and cleared of roads and water by
-//! [`crate::world::settlements`] - and, for each one, picks a single flat
+//! ground itself. This module reads building footprints - already sited,
+//! sized and cleared of roads and water by [`crate::world::settlements`] -
+//! and, for each one, picks a single flat
 //! pad height, stamps it into the fine overlay the same way
 //! [`crate::world::road_geometry`] stamps a road corridor, and blends the
 //! surrounding ground into it: gently on the side the pad merely grazes,
 //! steeply (a retaining wall) on the side a sloped site drops away
 //! underneath it. A footprint whose corners disagree too much on height to
 //! begin with is terraced - split into two smaller pads rather than forced
-//! flat across the whole thing - closed-form and always terminating, the
-//! same lesson [`crate::world::settlements::subdivide`] already applied
-//! rather than another iterative relaxation to chase.
+//! flat across the whole thing - closed-form and always terminating, rather
+//! than another iterative relaxation to chase.
 //!
 //! Like [`crate::world::road_geometry`], this is a "where does the ground
-//! end up," not a "what does a building look like" pass - #35 (buildings)
-//! reads whatever real shape lands here to place a mass model on top of,
+//! end up," not a "what does a building look like" pass - each building
+//! reads its floor level off whatever real shape lands here
+//! ([`crate::world::settlements::settle`]),
 //! the same split [`crate::world::roads`]/[`crate::world::road_geometry`]
 //! already settled between routing and geometry.
 //!
@@ -38,15 +38,13 @@
 //!
 //! # Determinism
 //!
-//! Every footprint is visited in [`crate::world::settlements::Settlement::blocks`]'s
-//! and each block's [`crate::world::settlements::Block::parcels`]'s own
+//! Every footprint is visited in the order it is given - the towns' own
 //! fixed construction order; terracing splits a rectangle exactly in half
 //! along a chosen axis, never iterating to convergence. Nothing here reads
 //! a `HashMap` or anything else with incidental ordering.
 
 use macroquad::math::Vec2;
 
-use super::settlements::Settlement;
 use super::{Overlay, OverlayCell};
 use crate::terrain::Terrain;
 
@@ -65,15 +63,12 @@ const OVERLAY_SPACING: f32 = 0.5;
 /// and "step this."
 const TERRACE_HEIGHT_RANGE: f32 = 1.2;
 /// Floor on a terrace piece's own half-extent below which [`terrace`]
-/// refuses to split further, mirroring
-/// [`crate::world::settlements::MIN_PARCEL_HALF`]'s role for parcel
-/// subdivision - stops recursion from slicing an already-small footprint
-/// into slivers no real pad would ever be.
+/// refuses to split further - stops recursion from slicing an already-small
+/// footprint into slivers no real pad would ever be.
 const MIN_TERRACE_HALF: f32 = 3.0;
 /// Hard recursion cap on [`terrace`], independent of the size-based
-/// stopping rule - the same safety-net role
-/// [`crate::world::settlements::MAX_SUBDIVIDE_DEPTH`] plays, not meant to
-/// actually bind for a footprint this small.
+/// stopping rule - a safety net, not meant to actually bind for a footprint
+/// this small.
 const MAX_TERRACE_DEPTH: u32 = 2;
 
 /// How far beyond a pad's own edge the gentle, "no visible step" blend
@@ -117,7 +112,7 @@ fn smoothstep(t: f32) -> f32 {
 
 /// Splits `corners` (a world-space rectangle, in the same
 /// bottom-left/bottom-right/top-right/top-left winding
-/// [`crate::world::settlements::Rect::corners`] produces) in half along its
+/// [`crate::world::settlements::Building::corners`] produces) in half along its
 /// own `u` edge (`corners[0]` to `corners[1]`), returning the two halves in
 /// the same winding.
 fn split_along_u(corners: [Vec2; 4]) -> ([Vec2; 4], [Vec2; 4]) {
@@ -256,9 +251,9 @@ fn stamp_pad(terrain: &Terrain, corners: [Vec2; 4], overlay: &mut Overlay) {
             let dist = (excess_u * excess_u + excess_v * excess_v).sqrt();
 
             if dist <= 1e-6 {
-                overlay.set(
-                    p.x,
-                    p.y,
+                set_stronger(
+                    overlay,
+                    p,
                     OverlayCell {
                         height: pad_height,
                         weight: 1.0,
@@ -279,9 +274,9 @@ fn stamp_pad(terrain: &Terrain, corners: [Vec2; 4], overlay: &mut Overlay) {
                 continue;
             }
             let class = if downhill { PAD_WALL } else { interior_class };
-            overlay.set(
-                p.x,
-                p.y,
+            set_stronger(
+                overlay,
+                p,
                 OverlayCell {
                     height: pad_height,
                     weight,
@@ -292,7 +287,19 @@ fn stamp_pad(terrain: &Terrain, corners: [Vec2; 4], overlay: &mut Overlay) {
     }
 }
 
-/// Builds the pad overlay for every parcel footprint across `settlements`.
+/// Writes `cell` at `p` unless a stamp already there holds on harder - so a
+/// pad's soft edge never eats into a neighbouring pad's level interior.
+fn set_stronger(overlay: &mut Overlay, p: Vec2, cell: OverlayCell) {
+    if overlay
+        .get(p.x, p.y)
+        .is_none_or(|old| old.weight < cell.weight)
+    {
+        overlay.set(p.x, p.y, cell);
+    }
+}
+
+/// Builds the pad overlay for every building footprint in `footprints`
+/// (rectangles in [`split_along_u`]'s winding).
 ///
 /// Reads `terrain` as already-baked ground - same discipline as
 /// [`crate::world::road_geometry::stamp_network`], and for the same
@@ -302,14 +309,10 @@ fn stamp_pad(terrain: &Terrain, corners: [Vec2; 4], overlay: &mut Overlay) {
 /// already reshaped it), merging the result into that same overlay via
 /// [`Overlay::merge`] rather than either pass overwriting the other's
 /// stamps outright.
-pub(crate) fn adapt(terrain: &Terrain, settlements: &[Settlement]) -> Overlay {
+pub(crate) fn adapt(terrain: &Terrain, footprints: &[[Vec2; 4]]) -> Overlay {
     let mut overlay = Overlay::new();
-    for settlement in settlements {
-        for block in &settlement.blocks {
-            for parcel in &block.parcels {
-                terrace(terrain, parcel.footprint, MAX_TERRACE_DEPTH, &mut overlay);
-            }
-        }
+    for &footprint in footprints {
+        terrace(terrain, footprint, MAX_TERRACE_DEPTH, &mut overlay);
     }
     overlay
 }

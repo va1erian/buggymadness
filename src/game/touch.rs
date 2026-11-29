@@ -8,7 +8,7 @@ use super::*;
 use crate::hud;
 use crate::input::{button_row, race_layout, ui_scale, Device, MenuAction, Tap, TouchButton};
 
-/// The title screen: a seed keypad, then mode, random, options and preview.
+/// The title screen: a seed keypad, then random, options and preview.
 fn title_buttons(width: f32, height: f32) -> Vec<TouchButton> {
     let u = ui_scale(height);
     let digits: Vec<(String, Tap)> = "1234567890"
@@ -26,7 +26,6 @@ fn title_buttons(width: f32, height: f32) -> Vec<TouchButton> {
         Vec2::new(210.0 * u, 80.0 * u),
         20.0 * u,
         vec![
-            ("MODE".into(), Tap::Menu(MenuAction::Right)),
             ("RANDOM".into(), Tap::Menu(MenuAction::Alternate)),
             ("OPTIONS".into(), Tap::Menu(MenuAction::Back)),
             ("PREVIEW".into(), Tap::Menu(MenuAction::Confirm)),

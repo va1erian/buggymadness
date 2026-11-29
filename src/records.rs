@@ -1,34 +1,35 @@
-//! Fastest time per seed and mode, persisted between sessions.
+//! Fastest time per seed and world, persisted between sessions.
 //!
-//! The file is a plain `seed<tab>seconds` table next to the executable's working
-//! directory. Human-readable and trivially editable on purpose - it is a lap
-//! time table, not a save game worth protecting. Road race times are the same
-//! line with the seed written `road:<seed>`, so a file from before that mode
-//! existed still reads as flag rally times. The seed carries an `@<world>`
-//! suffix too - [`WorldScale::fingerprint`] - since the same seed at another
-//! world scale is another course; a line without one dates from before the
-//! world grew, was set on terrain that no longer exists, and is kept in the
-//! file but never matched.
+//! The file is a plain `road:<seed>@<world><tab>seconds` table next to the
+//! executable's working directory. Human-readable and trivially editable on
+//! purpose - it is a lap time table, not a save game worth protecting. The
+//! `@<world>` suffix is [`WorldScale::fingerprint`], since the same seed at
+//! another world scale is another course; a `road:` line without one dates
+//! from before the world grew, was set on terrain that no longer exists, and is
+//! kept in the file but never matched. Lines without the `road:` prefix are
+//! times from the flag rally the game used to have; they are no longer read,
+//! but are written back untouched so an old file loses nothing.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::course::Mode;
 use crate::world::WorldScale;
 
 const FILE_NAME: &str = "records.txt";
-/// Written before the seed of a road race time.
+/// Written before the seed of a race time.
 const ROAD_PREFIX: &str = "road:";
 /// Separates a seed from its world fingerprint.
 const WORLD_SEPARATOR: char = '@';
 
-/// One table row's identity: mode, seed, and the world scale's fingerprint
-/// (`None` for a legacy line from before world scales existed).
-type Key = (Mode, u64, Option<u32>);
+/// One table row's identity: seed, and the world scale's fingerprint (`None`
+/// for a legacy line from before world scales existed).
+type Key = (u64, Option<u32>);
 
 pub struct Records {
     best: BTreeMap<Key, f32>,
+    /// Flag rally lines from an older file, kept verbatim.
+    legacy: Vec<String>,
     path: PathBuf,
 }
 
@@ -37,6 +38,7 @@ impl Records {
     pub fn load() -> Self {
         let path = crate::storage::data_path(FILE_NAME);
         let mut best = BTreeMap::new();
+        let mut legacy = Vec::new();
 
         if let Ok(text) = fs::read_to_string(&path) {
             for line in text.lines() {
@@ -44,9 +46,11 @@ impl Records {
                 let (Some(seed), Some(time)) = (fields.next(), fields.next()) else {
                     continue;
                 };
-                let (mode, seed) = match seed.strip_prefix(ROAD_PREFIX) {
-                    Some(seed) => (Mode::Road, seed),
-                    None => (Mode::Flags, seed),
+                let Some(seed) = seed.strip_prefix(ROAD_PREFIX) else {
+                    if !line.starts_with('#') {
+                        legacy.push(line.to_owned());
+                    }
+                    continue;
                 };
                 let (seed, world) = match seed.split_once(WORLD_SEPARATOR) {
                     Some((seed, world)) => match u32::from_str_radix(world, 16) {
@@ -56,24 +60,22 @@ impl Records {
                     None => (seed, None),
                 };
                 if let (Ok(seed), Ok(time)) = (seed.parse::<u64>(), time.parse::<f32>()) {
-                    best.insert((mode, seed, world), time);
+                    best.insert((seed, world), time);
                 }
             }
         }
 
-        Self { best, path }
+        Self { best, legacy, path }
     }
 
-    pub fn best(&self, mode: Mode, seed: u64, scale: &WorldScale) -> Option<f32> {
-        self.best
-            .get(&(mode, seed, Some(scale.fingerprint())))
-            .copied()
+    pub fn best(&self, seed: u64, scale: &WorldScale) -> Option<f32> {
+        self.best.get(&(seed, Some(scale.fingerprint()))).copied()
     }
 
-    /// Records `time` for `seed` in `mode`, on a world of `scale`, if it beats
-    /// the stored one. Returns true when a new record was set.
-    pub fn submit(&mut self, mode: Mode, seed: u64, scale: &WorldScale, time: f32) -> bool {
-        let key = (mode, seed, Some(scale.fingerprint()));
+    /// Records `time` for `seed`, on a world of `scale`, if it beats the stored
+    /// one. Returns true when a new record was set.
+    pub fn submit(&mut self, seed: u64, scale: &WorldScale, time: f32) -> bool {
+        let key = (seed, Some(scale.fingerprint()));
         let improved = self.best.get(&key).is_none_or(|&best| time < best);
         if improved {
             self.best.insert(key, time);
@@ -83,13 +85,14 @@ impl Records {
     }
 
     fn save(&self) {
-        let mut text = String::from(
-            "# buggymadness fastest times: seed@world<tab>seconds (road:seed for road races)\n",
-        );
-        for (&(mode, seed, world), time) in &self.best {
-            let prefix = if mode == Mode::Road { ROAD_PREFIX } else { "" };
+        let mut text = String::from("# buggymadness fastest times: road:seed@world<tab>seconds\n");
+        for (&(seed, world), time) in &self.best {
             let world = world.map_or(String::new(), |w| format!("{WORLD_SEPARATOR}{w:08x}"));
-            text.push_str(&format!("{prefix}{seed}{world}\t{time:.3}\n"));
+            text.push_str(&format!("{ROAD_PREFIX}{seed}{world}\t{time:.3}\n"));
+        }
+        for line in &self.legacy {
+            text.push_str(line);
+            text.push('\n');
         }
         // A failed write costs a record, not the run in progress - so it is
         // reported and otherwise ignored.

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::chunks::{ChunkCache, ChunkSpec};
-use crate::course::{Course, Mode};
+use crate::course::Course;
 use crate::debugview::FieldView;
 use crate::effects::Dust;
 use crate::hud::Fonts;
@@ -16,7 +16,7 @@ use crate::tuning::Tuning;
 use crate::vehicle::{Controls, Vehicle};
 use crate::world::WorldScale;
 use crate::COUNTDOWN;
-use crate::{config, gfx, loading, trackside};
+use crate::{config, gfx, loading, townscape, trackside};
 
 /// Everything that has to exist before a race can start on a seed: the
 /// terrain, the course on it, its furniture, and the ground round the start.
@@ -25,6 +25,7 @@ pub(crate) struct World {
     terrain: Arc<Terrain>,
     course: Course,
     trackside: trackside::Trackside,
+    townscape: townscape::Townscape,
     near: ChunkCache,
     far: ChunkCache,
 }
@@ -55,12 +56,11 @@ pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache
 }
 
 /// Generates the world for `seed`, reporting its progress to [`loading`]:
-/// the terrain, a course on it (`mode`'s, or the default kind), and the
-/// chunks round the start line, built across every core.
+/// the terrain, the race on its circuit, the furniture and towns along it,
+/// and the chunks round the start line, built across every core.
 pub(crate) fn build_world(
     seed: u64,
     scale: WorldScale,
-    mode: Option<Mode>,
     mut near: ChunkCache,
     mut far: ChunkCache,
     sun: Vec3,
@@ -68,11 +68,9 @@ pub(crate) fn build_world(
     loading::reset();
     let terrain = Arc::new(Terrain::with_scale(seed, scale));
     loading::stage(loading::COURSE);
-    let course = match mode {
-        Some(mode) => Course::generate_for(mode, seed, &terrain),
-        None => Course::generate(seed, &terrain),
-    };
+    let course = Course::generate(&terrain);
     let trackside = trackside::Trackside::build(&course, &terrain);
+    let townscape = townscape::Townscape::build(&terrain);
     loading::stage(loading::MESHING);
     near.prime_with(&terrain, course.start, sun, &|f| loading::within(f * 0.8));
     far.prime_with(&terrain, course.start, sun, &|f| {
@@ -83,6 +81,7 @@ pub(crate) fn build_world(
         terrain,
         course,
         trackside,
+        townscape,
         near,
         far,
     }
@@ -93,14 +92,13 @@ pub(crate) fn build_world(
 pub(crate) fn spawn_world(
     seed: u64,
     scale: WorldScale,
-    mode: Option<Mode>,
     near: ChunkCache,
     far: ChunkCache,
     sun: Vec3,
 ) -> Loading {
     let handle = std::thread::Builder::new()
         .name("world-generation".to_owned())
-        .spawn(move || build_world(seed, scale, mode, near, far, sun))
+        .spawn(move || build_world(seed, scale, near, far, sun))
         .expect("could not start the world generation thread");
     Loading { seed, handle }
 }
@@ -114,11 +112,7 @@ impl Game {
         let (near, far) = ring_caches(&tuning, seed);
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
         let scale = tuning.world_scale();
-        Self::from_world(
-            build_world(seed, scale, None, near, far, sun),
-            tuning,
-            fonts,
-        )
+        Self::from_world(build_world(seed, scale, near, far, sun), tuning, fonts)
     }
 
     pub(crate) fn from_world(world: World, tuning: Tuning, fonts: Fonts) -> Self {
@@ -127,6 +121,7 @@ impl Game {
             terrain,
             course,
             trackside,
+            townscape,
             near: mut chunks,
             far: mut chunks_far,
         } = world;
@@ -139,7 +134,6 @@ impl Game {
 
         Self {
             screen: Screen::Title,
-            mode: Mode::Road,
             seed,
             terrain,
             course,
@@ -147,6 +141,8 @@ impl Game {
             camera,
             chunks,
             trackside,
+            townscape,
+            in_town: None,
             chunks_far,
             dust: Dust::new(),
             records: Records::load(),
@@ -196,7 +192,7 @@ impl Game {
     pub(crate) fn start_race(&mut self, seed: u64, preview: bool) {
         let scale = self.tuning.world_scale();
         if seed == self.seed && *self.terrain.scale() == scale {
-            self.course = Course::generate_for(self.mode, seed, &self.terrain);
+            self.course = Course::generate(&self.terrain);
             self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
             self.prime_start();
             self.begin_race(preview);
@@ -204,14 +200,7 @@ impl Game {
         }
         self.preview_after_load = preview;
         let (near, far) = ring_caches(&self.tuning, seed);
-        self.loading = Some(spawn_world(
-            seed,
-            scale,
-            Some(self.mode),
-            near,
-            far,
-            self.sun(),
-        ));
+        self.loading = Some(spawn_world(seed, scale, near, far, self.sun()));
         self.screen = Screen::Loading;
     }
 
@@ -249,6 +238,7 @@ impl Game {
         self.terrain = world.terrain;
         self.course = world.course;
         self.trackside = world.trackside;
+        self.townscape = world.townscape;
         self.chunks = world.near;
         self.chunks.enable_gpu();
         self.chunks_far = world.far;
@@ -267,14 +257,12 @@ impl Game {
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
         self.paint_track();
-        self.minimap_line = match &self.course.route {
-            Some(route) => (0..)
-                .map(|i| i as f32 * 12.0)
-                .take_while(|&s| s <= route.length())
-                .map(|s| route.at(s).0)
-                .collect(),
-            None => Vec::new(),
-        };
+        let route = &self.course.route;
+        self.minimap_line = (0..)
+            .map(|i| i as f32 * 12.0)
+            .take_while(|&s| s <= route.length())
+            .map(|s| route.at(s).0)
+            .collect();
 
         self.preview = preview.then(|| preview::Preview::new(&self.course, &self.terrain));
         self.screen = if preview {
@@ -289,9 +277,6 @@ impl Game {
         self.paused = false;
         self.message = None;
         self.new_record = false;
-
-        if self.mode != self.course.mode && !preview {
-            self.banner("NO RACEABLE ROAD ON THIS SEED - FLAG RALLY", 4.0);
-        }
+        self.in_town = None;
     }
 }

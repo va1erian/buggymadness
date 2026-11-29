@@ -12,6 +12,7 @@ const STAGES: &[(&str, f32)] = &[
     ("Surveying the road network", 0.15),
     ("Laying out the race circuit", 0.20),
     ("Grading the roads", 0.12),
+    ("Building the towns", 0.03),
     ("Planning the race", 0.03),
     ("Building the landscape", 0.12),
 ];
@@ -55,5 +56,6 @@ pub const BIOMES: &str = "Painting the biomes";
 pub const NETWORK: &str = "Surveying the road network";
 pub const CIRCUIT: &str = "Laying out the race circuit";
 pub const GRADING: &str = "Grading the roads";
+pub const TOWNS: &str = "Building the towns";
 pub const COURSE: &str = "Planning the race";
 pub const MESHING: &str = "Building the landscape";
