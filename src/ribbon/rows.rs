@@ -122,8 +122,9 @@ impl Ribbon {
     pub fn with_covered(mut self, spans: &[(usize, usize)]) -> Self {
         let strips = self.covered.len().saturating_sub(1);
         for &(first, last) in spans {
-            for strip in first..last.min(strips) {
-                self.covered[strip] = true;
+            let last = last.min(strips);
+            if first < last {
+                self.covered[first..last].fill(true);
             }
         }
         self
