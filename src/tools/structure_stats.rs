@@ -1,0 +1,149 @@
+//! `--structure-stats`: the tunnels, bridges and forks along a seed's circuit.
+
+use super::*;
+use crate::world::structures::Kind;
+
+/// A `--spawn-at` argument from a driver's eye on the circuit `back` metres
+/// before the station nearest `from` (after it, if `back` is negative),
+/// looking at `at`.
+fn approach(terrain: &Terrain, from: Vec2, at: Vec3, back: f32) -> String {
+    let stations = terrain.race_circuit().unwrap_or(&[]);
+    let nearest = (0..stations.len())
+        .min_by(|&a, &b| {
+            stations[a]
+                .distance(from)
+                .total_cmp(&stations[b].distance(from))
+        })
+        .unwrap_or(0);
+    let mut i = nearest;
+    let mut run = 0.0;
+    while run < back.abs() && !stations.is_empty() {
+        let step = if back > 0.0 { stations.len() - 1 } else { 1 };
+        let j = (i + step) % stations.len();
+        run += stations[i].distance(stations[j]);
+        i = j;
+    }
+    let eye_xz = stations.get(i).copied().unwrap_or(from);
+    let eye = Vec3::new(eye_xz.x, terrain.height(eye_xz.x, eye_xz.y) + 3.0, eye_xz.y);
+    let look = at - eye;
+    format!(
+        "--spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+        eye.x,
+        eye.y,
+        eye.z,
+        look.z.atan2(look.x).to_degrees(),
+        (look.y / look.length()).asin().to_degrees()
+    )
+}
+
+/// Prints the structures of `count` seeds from `seed` - each with commands to
+/// see it - and a tally across them all.
+pub(crate) fn structure_stats(seed: u64, count: u64) {
+    let (mut tunnels, mut bridges, mut forks, mut joined) = (0, 0, 0, 0);
+    let mut seeds_with = [0; 3];
+    for seed in seed..seed + count.max(1) {
+        let terrain = Terrain::new(seed);
+        let structures = terrain.structures();
+        println!(
+            "seed {seed}: {} tunnels, {} bridges, {} forks",
+            structures.tunnels().count(),
+            structures.bridges().count(),
+            structures.forks.len()
+        );
+        for structure in &structures.list {
+            let label = match structure.kind {
+                Kind::Tunnel => "tunnel",
+                Kind::Bridge { over_water: true } => "bridge over water",
+                Kind::Bridge { over_water: false } => "bridge",
+            };
+            let first = &structure.sections[0];
+            let mid = &structure.sections[structure.sections.len() / 2];
+            let target = Vec3::new(first.pos.x, first.height + 3.0, first.pos.y);
+            println!(
+                "  {label}: {:.0}-{:.0} m along the lap, {:.0} m long",
+                structure.start,
+                structure.end,
+                structure.length()
+            );
+            println!(
+                "    from above: --seed {seed} {}",
+                spawn_at_command(&terrain, mid.pos)
+            );
+            println!(
+                "    drive in: --seed {seed} {}",
+                approach(&terrain, first.pos, target, 60.0)
+            );
+            if structure.is_tunnel() {
+                let n = structure.sections.len();
+                let (from, to) = (&structure.sections[n / 3], &structure.sections[n - 1]);
+                let eye = Vec3::new(from.pos.x, from.height + 2.2, from.pos.y);
+                let look = Vec3::new(to.pos.x, to.height + 2.0, to.pos.y) - eye;
+                println!(
+                    "    inside: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+                    eye.x,
+                    eye.y,
+                    eye.z,
+                    look.z.atan2(look.x).to_degrees(),
+                    (look.y / look.length()).asin().to_degrees()
+                );
+            }
+            let last = &structure.sections[structure.sections.len() - 1];
+            let target = Vec3::new(last.pos.x, last.height + 3.0, last.pos.y);
+            println!(
+                "    far end: --seed {seed} {}",
+                approach(&terrain, last.pos, target, -60.0)
+            );
+        }
+        for fork in &structures.forks {
+            let closure = fork.closure();
+            let start = &fork.sections[0];
+            println!(
+                "  fork at {:.0} m along the lap, {}",
+                fork.s,
+                if fork.joins {
+                    "joining a network road"
+                } else {
+                    "a dead end"
+                }
+            );
+            let target = Vec3::new(closure.pos.x, closure.height + 1.0, closure.pos.y);
+            println!(
+                "    from above: --seed {seed} {}",
+                spawn_at_command(&terrain, closure.pos)
+            );
+            println!(
+                "    see the closure: --seed {seed} {}",
+                approach(&terrain, start.pos, target, 25.0)
+            );
+            // Close up, from the circuit side of the barrier.
+            let back = &fork.sections[fork.closure.saturating_sub(6)];
+            let eye = Vec3::new(
+                back.pos.x,
+                terrain.height(back.pos.x, back.pos.y) + 1.8,
+                back.pos.y,
+            );
+            let look = target - eye;
+            println!(
+                "    close up: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+                eye.x,
+                eye.y,
+                eye.z,
+                look.z.atan2(look.x).to_degrees(),
+                (look.y / look.length()).asin().to_degrees()
+            );
+            joined += usize::from(fork.joins);
+        }
+        tunnels += structures.tunnels().count();
+        bridges += structures.bridges().count();
+        forks += structures.forks.len();
+        seeds_with[0] += usize::from(structures.tunnels().count() > 0);
+        seeds_with[1] += usize::from(structures.bridges().count() > 0);
+        seeds_with[2] += usize::from(!structures.forks.is_empty());
+    }
+    if count > 1 {
+        println!(
+            "{count} seeds: {tunnels} tunnels (on {} seeds), {bridges} bridges (on {}), {forks} forks (on {}, {joined} joining a road)",
+            seeds_with[0], seeds_with[1], seeds_with[2]
+        );
+    }
+}

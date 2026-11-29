@@ -1,4 +1,6 @@
-//! Walls: the buggy against the buildings of the towns it drives through.
+//! Walls: the buggy against the buildings of the towns it drives through,
+//! and against the walls of the circuit's structures - tunnel linings,
+//! bridge parapets, the barriers closing its side roads.
 
 use super::*;
 use crate::world::settlements;
@@ -14,20 +16,23 @@ const RESTITUTION: f32 = 0.2;
 const SCRAPE: f32 = 0.35;
 
 impl Vehicle {
-    /// Pushes the buggy out of any building wall it has driven into, and
-    /// trades its speed into the wall for a bounce and a scrape - a wall
-    /// stops a car, it does not let it through. Reports the speed into the
-    /// wall as an impact.
+    /// Pushes the buggy out of any building or structure wall it has driven
+    /// into, and trades its speed into the wall for a bounce and a scrape - a
+    /// wall stops a car, it does not let it through. Reports the speed into
+    /// the wall as an impact.
     pub(super) fn collide_buildings(&mut self, terrain: &Terrain) {
         let towns = terrain.towns();
-        if towns.is_empty() {
+        let walls = &terrain.structures().walls;
+        if towns.is_empty() && walls.len() == 0 {
             return;
         }
         let forward = self.forward();
         let ahead = Vec2::new(forward.x, forward.z).normalize_or_zero() * HULL_OFFSET;
         for offset in [ahead, -ahead] {
             let centre = Vec2::new(self.pos.x, self.pos.z) + offset;
-            let Some(hit) = settlements::contact(towns, centre, self.pos.y, HULL_RADIUS) else {
+            let Some(hit) = settlements::contact(towns, centre, self.pos.y, HULL_RADIUS)
+                .or_else(|| walls.contact(centre, self.pos.y, HULL_RADIUS))
+            else {
                 continue;
             };
             self.pos.x += hit.normal.x * hit.depth;
@@ -88,5 +93,41 @@ mod tests {
             "the buggy drove {into:.1} m into the building"
         );
         assert!(hit > 1.0, "the buggy never hit the wall");
+    }
+
+    /// Driven flat out down a closed side road at its barrier, the buggy
+    /// stops at the barrier rather than driving on past it.
+    #[test]
+    fn a_buggy_driven_at_a_fork_barrier_stops_at_it() {
+        let terrain = Terrain::new(3);
+        let fork = &terrain.structures().forks[0];
+        let barrier = fork.closure();
+        let start = &fork.sections[fork.closure.saturating_sub(12)];
+        let towards = (barrier.pos - start.pos).normalize();
+        let mut vehicle = Vehicle::new(
+            Vec3::new(
+                start.pos.x,
+                terrain.height(start.pos.x, start.pos.y) + 1.1,
+                start.pos.y,
+            ),
+            heading_towards(towards.x, towards.y),
+        );
+        let throttle = Controls {
+            throttle: 1.0,
+            ..Controls::default()
+        };
+        let mut hit = 0.0f32;
+        for _ in 0..(5.0 / PHYSICS_DT) as usize {
+            vehicle.step(&terrain, &tuning(), throttle, PHYSICS_DT);
+            hit = hit.max(vehicle.last_impact);
+        }
+        let at = Vec2::new(vehicle.pos.x, vehicle.pos.z);
+        let past = (at - barrier.pos).dot(towards);
+        assert!(past < 0.0, "the buggy got {past:.1} m past the barrier");
+        assert!(hit > 1.0, "the buggy never hit the barrier");
+    }
+
+    fn tuning() -> Tuning {
+        Tuning::default()
     }
 }

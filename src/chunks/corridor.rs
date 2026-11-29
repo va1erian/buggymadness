@@ -11,11 +11,16 @@ use super::*;
 /// where the ground beneath was water - never the cut/fill classes the
 /// stamp records: those describe the *embankment*, and drawn along the road
 /// itself they read as bands of rock and earth striping the carriageway.
+///
+/// A [`Kind::Cover`] vertex - the ground over a tunnel or under a bridge -
+/// comes from `natural_at` instead: the natural ground, as if no road had
+/// been stamped there.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_corridor(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u16>,
     vertex_at: &mut impl FnMut(f32, f32, Option<(u8, f32)>) -> Vertex,
+    natural_at: &mut impl FnMut(f32, f32) -> Vertex,
     terrain: &Terrain,
     corridor: &ribbon::Corridor,
     race: Option<&ribbon::Ribbon>,
@@ -44,6 +49,10 @@ pub(super) fn emit_corridor(
                     return (nearest_row as usize * stride + nearest_column as usize) as u16;
                 }
             }
+            if v.kind == Kind::Cover {
+                vertices.push(natural_at(column, row));
+                return (vertices.len() - 1) as u16;
+            }
             let forced = (v.kind == Kind::Road).then(|| {
                 let under = terrain
                     .field()
@@ -64,6 +73,10 @@ pub(super) fn emit_corridor(
                 if let Some(at) = race.locate(world, &race_rows) {
                     let dirt = terrain.race_dirt().dirtiness(at.s);
                     vertex = track_vertex(vertex, at, race.length(), second_half, dirt);
+                    let shade = terrain.structures().tunnel_shade(at.s);
+                    if shade > 0.0 {
+                        vertex = tunnel_vertex(vertex, shade);
+                    }
                 }
                 vertices.push(vertex);
                 return (vertices.len() - 1) as u16;
@@ -82,6 +95,21 @@ pub(super) fn emit_corridor(
             index_of[*b as usize],
         ]);
     }
+}
+
+/// Steps [`tunnel_vertex`] quantises a tunnel's shade to.
+const SHADE_STEPS: f32 = 8.0;
+
+/// Darkens a race-track vertex under a tunnel: `shade` (`0..1`, see
+/// [`crate::world::structures::Structures::tunnel_shade`]) takes the sun off
+/// it and rides in `normal.w` alongside the sun visibility - as
+/// `-1 - sun - 2 * step`, `step` the shade in [`SHADE_STEPS`] whole steps, so
+/// the shader can take both back out (see `shaders::world`).
+pub(super) fn tunnel_vertex(mut vertex: Vertex, shade: f32) -> Vertex {
+    let sun = (-1.0 - vertex.normal.w).clamp(0.0, 1.0) * (1.0 - shade);
+    let step = (shade.clamp(0.0, 1.0) * SHADE_STEPS).round();
+    vertex.normal.w = -1.0 - sun.min(0.99) - 2.0 * step;
+    vertex
 }
 
 pub(super) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {

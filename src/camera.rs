@@ -8,7 +8,7 @@
 
 use macroquad::camera::{Camera, Camera3D};
 use macroquad::input::{is_key_down, mouse_delta_position, KeyCode};
-use macroquad::math::{Vec3, Vec4Swizzles};
+use macroquad::math::{Vec2, Vec3, Vec4Swizzles};
 
 use crate::terrain::Terrain;
 use crate::vehicle::Vehicle;
@@ -115,9 +115,24 @@ impl ChaseCamera {
         self.look_at = damp(self.look_at, target_look, 12.0, dt);
 
         // Never let the ground clip through the lens.
-        let floor = terrain.height(self.position.x, self.position.z) + 1.2;
+        let (x, z) = (self.position.x, self.position.z);
+        let floor = terrain.ground(x, z, self.position.y) + 1.2;
         if self.position.y < floor {
             self.position.y = floor;
+        }
+        // Nor, in a tunnel, the lining: keep under its crown and inside its
+        // walls, so the lens never ends up in the hill. Over the hill (a
+        // buggy driven across it) the lens is left be.
+        let at = Vec2::new(x, z);
+        let under_hill = self.position.y < terrain.natural_height(x, z);
+        if let Some((crown, inside)) = terrain
+            .structures()
+            .inside_tunnel(at, 1.2)
+            .filter(|_| under_hill)
+        {
+            self.position.x = inside.x;
+            self.position.z = inside.y;
+            self.position.y = self.position.y.min(crown - 1.0).max(floor);
         }
 
         let speed_factor = (vehicle.speed() / 45.0).clamp(0.0, 1.0);

@@ -111,7 +111,7 @@ pub(super) fn water_grid(
             let key = (base_x + column as i32, base_z + row as i32);
             let height = *seabed_cache
                 .entry(key)
-                .or_insert_with(|| terrain.height(key.0 as f32 * span, key.1 as f32 * span));
+                .or_insert_with(|| terrain.seabed(key.0 as f32 * span, key.1 as f32 * span));
             seabed.push(height);
         }
     }
@@ -190,7 +190,7 @@ pub(super) fn far_water_sheet(
             let (x, z) = (key.0 as f32 * cell, key.1 as f32 * cell);
             let seabed = *seabed_cache
                 .entry(key)
-                .or_insert_with(|| terrain.height(x, z));
+                .or_insert_with(|| terrain.seabed(x, z));
             let mut vertex = Vertex::new(x, WATER_LEVEL + WATER_BIAS, z, 0.0, 0.0, WHITE);
             vertex.normal = Vec4::new(0.0, 1.0, 0.0, seabed);
             vertices.push(vertex);

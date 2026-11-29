@@ -24,6 +24,7 @@ cargo run --release
 | `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
 | `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
 | `--settlement-stats` | Print the towns along the seed's circuit (kind, buildings, height) with `--spawn-at` commands to see each, and exit |
+| `--structure-stats [n]` | Print the tunnels, bridges and closed side roads along the circuit of `n` seeds from `--seed` (default 1), with `--spawn-at` commands to see each, and a tally, then exit |
 | `--spawn-at x,y,z,yaw,pitch` | Skip the title screen and start already in noclip at that eye position and orientation |
 | `--shot` | With `--spawn-at`: save one screenshot from there and exit |
 | `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
@@ -82,12 +83,22 @@ and in a city cross streets and further rows of taller blocks behind. A
 village has a church. The buildings are solid: hit one and you stop. The
 towns' names come up as you drive in, and the track preview lists them.
 
+Where the lap holds its line through a hill it goes through it in a tunnel -
+lined, lit, with a stone portal at each end - and where it crosses a deep
+valley or open water it is carried on a bridge, a concrete deck on piers with
+parapets either side. Here and there a side road forks off it, as if the
+circuit had been laid over the country's own roads: the side road runs off to
+join a road beyond, and is closed a little way in with barrier boards, a
+"road closed" sign, no-entry signs and a line of cones across its mouth. The
+tunnel walls, the parapets and the barriers are solid.
+
 The CPU drivers each have their own pace and preferred line, see each other
 and pass where there is room, and the cars knock into each other rather than
 through. The HUD shows your place and a minimap of the circuit with every car
 on it; a crash (or `R`) puts you back on the track facing the right way. See
 [World generation](docs/world-generation.md)'s "Race circuit" for how the
-circuit is laid out, and its "Settlements" for the towns.
+circuit is laid out, its "Tunnels, bridges and forks" for its civil works,
+and its "Settlements" for the towns.
 
 ## Android
 

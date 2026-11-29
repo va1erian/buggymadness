@@ -52,7 +52,7 @@ mod siting;
 mod tests;
 
 pub(crate) use layout::build;
-pub(crate) use query::contact;
+pub(crate) use query::{contact, Contact};
 pub(crate) use siting::site;
 
 /// The carriageway's half-width, in metres - where the pavement starts.

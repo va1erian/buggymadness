@@ -260,10 +260,59 @@ pub(super) fn build_chunk_counted(
         vertex
     };
 
+    // The natural ground under a stamp - a tunnel's hill, the valley floor
+    // under a bridge (`ribbon::Kind::Cover`): `vertex_at` for open ground,
+    // reading the ground's own height and normal rather than the overlay's.
+    let mut natural_at = |column: f32, row: f32| -> Vertex {
+        let x = origin_x + column * cell;
+        let z = origin_z + row * cell;
+        let height = terrain.natural_height(x, z);
+        let normal = terrain.natural_normal(x, z);
+        let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
+        let tint = if grid == 0 { 1.0 } else { 0.96 };
+        let patch = terrain.patchiness(x, z);
+        let albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
+        let sand = terrain
+            .field()
+            .biome()
+            .sample_archetype_weight(biomes::DUNE as u8, x, z)
+            .unwrap_or(0.0);
+        let steepness = 1.0 - normal.y.clamp(0.0, 1.0);
+        let bias = spec.height_bias + spec.height_bias_steepness_scale * steepness;
+        let mut vertex = Vertex::new(
+            x,
+            height - bias,
+            z,
+            sky.sample(column * lattice, row * lattice),
+            sun_lattice.sample(column * lattice, row * lattice),
+            Color::new(
+                albedo.x,
+                albedo.y,
+                albedo.z,
+                road_geometry::ground_material(sand),
+            ),
+        );
+        vertex.normal = normal.extend(0.0);
+        vertex
+    };
+
+    // The far ring draws no ribbon, so no cover either: its own grid takes
+    // the natural ground over a tunnel and under a bridge, rather than the
+    // stamped road (an open cutting, a solid dam) from afar.
+    let far = !spec.corridor_tessellation;
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
         for column in 0..stride {
-            vertices.push(vertex_at(column as f32, row as f32, None));
+            let (x, z) = (
+                origin_x + column as f32 * cell,
+                origin_z + row as f32 * cell,
+            );
+            let natural = far && terrain.structures().footprint(Vec2::new(x, z)).is_some();
+            vertices.push(if natural {
+                natural_at(column as f32, row as f32)
+            } else {
+                vertex_at(column as f32, row as f32, None)
+            });
         }
     }
 
@@ -358,6 +407,7 @@ pub(super) fn build_chunk_counted(
             &mut vertices,
             &mut indices,
             &mut vertex_at,
+            &mut natural_at,
             terrain,
             corridor,
             terrain

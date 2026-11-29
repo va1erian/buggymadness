@@ -60,7 +60,8 @@ impl Vehicle {
             wheel.contact_point = contact_point;
             wheel.contact_normal = normal;
             wheel.in_water = contact_point.y < WATER_LEVEL;
-            wheel.surface = terrain.surface_class(contact_point.x, contact_point.z);
+            wheel.surface =
+                terrain.ground_surface(contact_point.x, contact_point.z, contact_point.y);
 
             // Spring, with a progressive bump stop over the last stretch of
             // travel so bottoming out is firm instead of a hard stop.
@@ -298,13 +299,13 @@ fn raycast_terrain(
         } else {
             0.0
         };
-        p.y - terrain.height(p.x, p.z) - bump
+        p.y - terrain.ground(p.x, p.z, p.y) - bump
     };
 
     if clearance(0.0) < 0.0 {
         // The strut mount itself is buried. Report a contact right at the origin
         // so the spring pushes hard while the body collision lifts things clear.
-        return Some((0.0, terrain.normal(origin.x, origin.z)));
+        return Some((0.0, terrain.ground_normal(origin.x, origin.z, origin.y)));
     }
 
     let mut previous_t = 0.0;
@@ -323,7 +324,7 @@ fn raycast_terrain(
             }
             let hit = (lo + hi) * 0.5;
             let p = origin + direction * hit;
-            let normal = bumped_normal(terrain.normal(p.x, p.z), bumps, p.x, p.z);
+            let normal = bumped_normal(terrain.ground_normal(p.x, p.z, p.y), bumps, p.x, p.z);
             return Some((hit, normal));
         }
         previous_t = t;

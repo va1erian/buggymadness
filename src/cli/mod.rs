@@ -43,6 +43,9 @@ pub(crate) struct Options {
     /// Print every town grown along the race circuit - kind, span, building
     /// counts - and exit, instead of opening a window.
     pub(crate) settlement_stats: bool,
+    /// Print the tunnels, bridges and forks along the circuit of this many
+    /// seeds from `seed`, with `--spawn-at` commands for each, and exit.
+    pub(crate) structure_stats: Option<u64>,
     /// Skip the title screen and start straight in noclip at this eye
     /// position and look orientation - `x,y,z,yaw,pitch`, the exact fields
     /// a screenshot filename already carries (see `save_screenshot`), so
@@ -82,6 +85,7 @@ pub(crate) fn parse_args() -> Options {
         no_ribbon: false,
         road_stats: false,
         settlement_stats: false,
+        structure_stats: None,
         spawn_at: None,
         shot: false,
         map: false,
@@ -90,7 +94,7 @@ pub(crate) fn parse_args() -> Options {
         textures: false,
         world_scale: None,
     };
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let mut world_preset: Option<WorldScale> = None;
     let mut world_overrides: Vec<String> = Vec::new();
     // Holds an argument consumed while probing for an optional value.
@@ -121,6 +125,13 @@ pub(crate) fn parse_args() -> Options {
             }
             "--road-stats" => options.road_stats = true,
             "--settlement-stats" => options.settlement_stats = true,
+            "--structure-stats" => {
+                let count = args.peek().and_then(|v| v.parse().ok());
+                if count.is_some() {
+                    args.next();
+                }
+                options.structure_stats = Some(count.unwrap_or(1));
+            }
             "--spawn-at" => {
                 options.spawn_at = args.next().and_then(|value| parse_spawn_at(&value));
             }

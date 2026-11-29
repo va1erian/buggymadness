@@ -18,6 +18,9 @@ pub struct MeshBuilder {
     emissive: bool,
     /// How glossy lit surfaces are, `0..=1` - see [`Self::with_gloss`].
     gloss: f32,
+    /// The baked sky openness and sun visibility every vertex declares - see
+    /// [`Self::with_light`].
+    light: (f32, f32),
 }
 
 impl MeshBuilder {
@@ -27,7 +30,19 @@ impl MeshBuilder {
             indices: Vec::new(),
             emissive: false,
             gloss: 1.0,
+            light: (1.0, 1.0),
         }
+    }
+
+    /// Runs `body` with every vertex declaring `sky` openness and `sun`
+    /// visibility (`0..=1` each) in place of the open sky models normally
+    /// stand under - for a surface that is enclosed, like the inside of a
+    /// tunnel, which the terrain's own lightmap knows nothing about.
+    pub fn with_light(&mut self, sky: f32, sun: f32, body: impl FnOnce(&mut Self)) {
+        let previous = self.light;
+        self.light = (sky, sun);
+        body(self);
+        self.light = previous;
     }
 
     /// Runs `body` with lit surfaces scaled to `gloss` (`0` matte, `1` the
@@ -44,7 +59,8 @@ impl MeshBuilder {
     /// where neighbouring faces share it - and returns its index.
     pub fn vertex(&mut self, pos: Vec3, normal: Vec3, base: Vec3) -> u16 {
         let colour = Color::new(base.x.min(1.0), base.y.min(1.0), base.z.min(1.0), 1.0);
-        let mut vertex = Vertex::new(pos.x, pos.y, pos.z, 1.0, 1.0, colour);
+        let (sky, sun) = self.light;
+        let mut vertex = Vertex::new(pos.x, pos.y, pos.z, sky, sun, colour);
         vertex.normal = normal.extend(self.flag());
         self.vertices.push(vertex);
         (self.vertices.len() - 1) as u16
@@ -103,8 +119,9 @@ impl MeshBuilder {
         for corner in corners {
             // The texture coordinate carries baked lighting; models are not part
             // of the terrain lightmap, so they declare themselves fully open to
-            // the sky and unshadowed by any ridge.
-            let mut vertex = Vertex::new(corner.x, corner.y, corner.z, 1.0, 1.0, colour);
+            // the sky and unshadowed by any ridge, unless told otherwise.
+            let (sky, sun) = self.light;
+            let mut vertex = Vertex::new(corner.x, corner.y, corner.z, sky, sun, colour);
             vertex.normal = normal.extend(flag);
             self.vertices.push(vertex);
         }

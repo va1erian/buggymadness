@@ -70,8 +70,10 @@ impl Trackside {
         let section_of = |s: f32| ((s.rem_euclid(length) / SECTION) as usize).min(count - 1);
 
         // Through a town the street has kerbs, lamps and buildings of its
-        // own (see `townscape`), and none of this.
-        let in_town = |p: Vec2| terrain.in_town(p, 8.0);
+        // own (see `townscape`), and none of this; nor do a bridge's deck, a
+        // tunnel's bore (or the hill over it), or a junction where a closed
+        // side road leaves - see `civil`.
+        let in_town = |p: Vec2| terrain.in_town(p, 8.0) || terrain.structures().spans(p, 12.0);
 
         // Marker posts, both sides, white with a red (right) or white (left)
         // reflector band, like a road's delineators.

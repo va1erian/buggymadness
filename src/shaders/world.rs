@@ -28,11 +28,17 @@ void main() {
     highp vec4 world = Model * vec4(position, 1.0);
     // A race-track vertex flags itself with `normal.w <= -1` and carries
     // its lateral offset and arc length in the texture coordinate instead
-    // of baked lighting; its sun visibility rides in `-1 - normal.w`.
+    // of baked lighting; its sun visibility rides in `-1 - normal.w`, less
+    // two per step (of eight) of shade under a tunnel - see
+    // `chunks::corridor::tunnel_vertex` - which takes the sky away too.
     float track = step(normal.w, -0.5);
     v_is_track = track;
     v_track = texcoord;
-    v_baked = mix(texcoord, vec2(1.0, -normal.w - 1.0), track);
+    float packed = max(-normal.w - 1.0, 0.0);
+    float shade_steps = floor(packed * 0.5 + 0.001);
+    float tunnel = shade_steps / 8.0;
+    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, packed - 2.0 * shade_steps);
+    v_baked = mix(texcoord, track_baked, track);
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
     v_emissive = max(normal.w, 0.0);

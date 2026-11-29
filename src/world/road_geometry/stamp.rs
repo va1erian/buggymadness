@@ -65,7 +65,7 @@ pub(super) fn stamp_edge(
     let sections = cross_sections(&stations);
     EdgeSurface {
         stations: station_positions,
-        sections: stamp_sections(terrain, sections, profile, overlay, false, &|_| {
+        sections: stamp_sections(terrain, sections, profile, overlay, false, &[], &|_| {
             Pavement::Dirt
         }),
     }
@@ -76,15 +76,21 @@ pub(super) fn stamp_edge(
 /// repeats the first (a loop): the embankment margin is then smoothed round
 /// the join and no rounded apron is added past the ends, since there are none.
 /// `pavement` says what the carriageway is made of at each arc length along
-/// the sections, measured from the first.
-pub(super) fn stamp_sections(
+/// the sections, measured from the first. `held` (empty, or one entry per
+/// section) names the sections a structure carries - a tunnel's bore, a
+/// bridge's deck - with the earthwork class each is recorded as: those are
+/// stamped across the carriageway alone, with only
+/// [`crate::world::structures::NARROW_MARGIN`] of embankment.
+pub(crate) fn stamp_sections(
     terrain: &Terrain,
     mut sections: Vec<CrossSection>,
     profile: &RoadProfile,
     overlay: &mut Overlay,
     closed: bool,
+    held: &[Option<u8>],
     pavement: &dyn Fn(f32) -> Pavement,
 ) -> Vec<CrossSection> {
+    let held_at = |i: usize| held.get(i).copied().flatten();
     if sections.len() < 2 {
         return sections;
     }
@@ -106,7 +112,9 @@ pub(super) fn stamp_sections(
         let original = terrain.height(section.pos.x, section.pos.y);
         let cutfill = section.height - original;
         margins.push(embankment_margin_for(cutfill));
-        let earthwork = if terrain.is_underwater(section.pos.x, section.pos.y) {
+        let earthwork = if let Some(earthwork) = held_at(i) {
+            earthwork
+        } else if terrain.is_underwater(section.pos.x, section.pos.y) {
             ROAD_BRIDGE
         } else if cutfill > CUT_FILL_THRESHOLD {
             ROAD_FILL
@@ -134,8 +142,26 @@ pub(super) fn stamp_sections(
     } else {
         smooth_along(&margins, MARGIN_BLUR_RADIUS, 3)
     };
-    for (section, margin) in sections.iter_mut().zip(&margins) {
+    let margins: Vec<f32> = margins
+        .into_iter()
+        .enumerate()
+        .map(|(i, margin)| {
+            if held_at(i).is_some() {
+                crate::world::structures::NARROW_MARGIN
+            } else {
+                margin
+            }
+        })
+        .collect();
+    for (i, (section, margin)) in sections.iter_mut().zip(&margins).enumerate() {
         section.extent = profile.half_width + SHOULDER + margin;
+        // A structure's ground is drawn at its natural height out to the
+        // extent (see `crate::ribbon::Kind::Cover`): reach past the last
+        // overlay cell the fade touches, so the terrain beyond meets it on
+        // ground the stamp has left exactly as it was.
+        if held_at(i).is_some() {
+            section.extent += 2.0 * OVERLAY_SPACING;
+        }
     }
     // The stamp's full-weight plateau reaches a little past the drivable
     // half-width - the ribbon mesh draws the carriageway to exactly

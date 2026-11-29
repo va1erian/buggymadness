@@ -30,6 +30,7 @@ pub(crate) mod road_geometry;
 pub(crate) mod roads;
 mod scale;
 pub(crate) mod settlements;
+pub(crate) mod structures;
 pub(crate) mod terrain_adapt;
 
 use std::collections::hash_map::DefaultHasher;

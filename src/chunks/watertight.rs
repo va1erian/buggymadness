@@ -36,10 +36,16 @@ type EdgeKey = ((i64, i64), (i64, i64));
 
 /// Edges used by only one triangle that are not on the chunk's border,
 /// and edges used by more than two: holes and folds.
-fn defects(mesh: &Mesh, min: Vec2, max: Vec2) -> (Vec<(Vec2, Vec2)>, usize) {
+///
+/// Over a tunnel or under a bridge the mesh has two layers at once: the
+/// road, and the natural ground drawn over or under it
+/// (`ribbon::Kind::Cover`). So folds are counted within a layer - a triangle
+/// with a corner more than a metre off the ground physics reads is the
+/// cover. Holes are still looked for across both, by position alone.
+fn defects(terrain: &Terrain, mesh: &Mesh, min: Vec2, max: Vec2) -> (Vec<(Vec2, Vec2)>, usize) {
     let key = |p: Vec3| ((p.x * 1000.0).round() as i64, (p.z * 1000.0).round() as i64);
     let mut edges: HashMap<EdgeKey, usize> = HashMap::new();
-    let mut big: HashMap<EdgeKey, usize> = HashMap::new();
+    let mut big: HashMap<(bool, EdgeKey), usize> = HashMap::new();
     for tri in mesh.indices.chunks(3) {
         let vs: Vec<&Vertex> = tri.iter().map(|&i| &mesh.vertices[i as usize]).collect();
         // Skirt walls hang straight down; they are not surface.
@@ -54,9 +60,13 @@ fn defects(mesh: &Mesh, min: Vec2, max: Vec2) -> (Vec<(Vec2, Vec2)>, usize) {
         // of a hair-thin triangle over identical vertices cannot even
         // z-fight visibly.
         if area > 1e-4 && 2.0 * area / longest.max(1e-6) > 0.012 {
+            let cover = vs.iter().any(|v| {
+                let p = v.position;
+                (p.y - terrain.height(p.x, p.z)).abs() > 1.0
+            });
             for i in 0..3 {
                 let (a, b) = (key(vs[i].position), key(vs[(i + 1) % 3].position));
-                *big.entry((a.min(b), a.max(b))).or_default() += 1;
+                *big.entry((cover, (a.min(b), a.max(b)))).or_default() += 1;
             }
         }
         for i in 0..3 {
@@ -80,7 +90,8 @@ fn defects(mesh: &Mesh, min: Vec2, max: Vec2) -> (Vec<(Vec2, Vec2)>, usize) {
     let mut folds = 0;
     for (&(a, b), &count) in &edges {
         let length = Vec2::new((a.0 - b.0) as f32, (a.1 - b.1) as f32).length() / 1000.0;
-        if big.get(&(a, b)).copied().unwrap_or(0) > 2 && length > 0.01 {
+        let layers = [false, true].map(|cover| big.get(&(cover, (a, b))).copied().unwrap_or(0));
+        if layers.iter().any(|&count| count > 2) && length > 0.01 {
             folds += 1;
         }
         if count == 1 {
@@ -116,7 +127,7 @@ fn check(seed: u64) {
     for &id in &chunks {
         let mesh = build_chunk(&terrain, spec, id, sun, Vec3::ZERO);
         let min = Vec2::new(id.0 as f32 * size, id.1 as f32 * size);
-        let (open, folds) = defects(&mesh, min, min + Vec2::splat(size));
+        let (open, folds) = defects(&terrain, &mesh, min, min + Vec2::splat(size));
         // Millimetre slivers at the weld tolerance are sub-pixel at any
         // distance; a crack a centimetre long is not.
         // A hairline crack opens between two vertices a hair apart that

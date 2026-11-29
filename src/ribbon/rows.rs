@@ -104,6 +104,7 @@ impl Ribbon {
             }
             along.push(total);
         }
+        let covered = vec![false; rows.len()];
         Some(Self {
             rows,
             half_width,
@@ -112,7 +113,26 @@ impl Ribbon {
             max,
             race: false,
             along,
+            covered,
         })
+    }
+
+    /// Marks the strips `first..last` of each span as covered by a
+    /// structure - see [`Ribbon`]'s `covered`.
+    pub fn with_covered(mut self, spans: &[(usize, usize)]) -> Self {
+        let strips = self.covered.len().saturating_sub(1);
+        for &(first, last) in spans {
+            let last = last.min(strips);
+            if first < last {
+                self.covered[first..last].fill(true);
+            }
+        }
+        self
+    }
+
+    /// Whether the strip from row `row` to the next is covered.
+    pub fn is_covered(&self, row: usize) -> bool {
+        self.covered.get(row).copied().unwrap_or(false)
     }
 
     /// Marks this ribbon as the race circuit.

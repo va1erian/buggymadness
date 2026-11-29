@@ -315,17 +315,76 @@ a height profile that is the terrain's own height **blurred along the loop
 first** (about 30 m either way) and only then held to a 10% grade - so the
 road rides over the country's long swells but not its bumps, with cut and
 fill taking up the difference - kept 1.2 m above the water plane where it
-crosses a lake on a causeway. It starts on its straightest stretch, and its
+crosses a lake on a bridge (see below). It starts on its straightest stretch, and its
 cross-sections are spaced evenly all the way round with the last a copy of the
 first, so it is stamped and meshed as one ribbon with no seam. Network roads
 that would come within 70 m of it are left out, so the circuit never shares
-ground with a junction or a crossing. The settlements grow along it - see
-below.
+ground with a junction or a crossing - though some of those roads come back
+as the forks below. The settlements grow along it - see below.
 
 `--map` draws a seed's world and circuit from above, the race line coloured by
 grade and the towns' buildings drawn in; `--race-sim N` drives it headless with the autopilot on N
 seeds (`FIELD=5` for a whole field with traffic) and reports lap time, time
 off the carriageway, rescues and the steepest grade actually stamped.
+
+## Tunnels, bridges and forks
+
+[`src/world/structures/`](../src/world/structures/) decides where the circuit
+is built as more than an earthwork, and [`src/civil/`](../src/civil/) draws
+it. `--structure-stats N` lists them for N seeds with `--spawn-at` commands for
+each (from above, driving in, from the far end, inside a tunnel, close up on a
+fork's barrier); on seeds 1-24 about a quarter of laps have a tunnel, most
+have a bridge, and nearly all have forks.
+
+**Finding them.** The circuit's height profile is a blurred, grade-limited
+copy of the ground, so it runs well under a hill it holds its line through and
+well over a valley it crosses. Before the circuit is stamped, each
+cross-section is measured against the natural ground at its centre and just
+past either edge of the carriageway: a run where the hill stands at least
+7.5 m over the road right across it, at least 30 m long, becomes a tunnel; a
+run where the road stands at least 5 m over the ground right across it, or
+over open water, at least 16 m long, becomes a bridge (short gaps that nearly
+qualify are joined over). None is built within 160 m of the start or 70 m of
+a town's main street, a lap gets at most three tunnels and four bridges, and
+structures are kept paved (the dirt sectors give way). Over open water the
+circuit's floor is raised to 3.2 m above it, so a bridge clears the water.
+
+**Stamping and drawing them.** A structure's cross-sections are stamped
+across the carriageway alone, with a 1 m fade instead of an embankment: the
+overlay - what physics drives on - holds the bore's floor or the deck, and
+leaves the hill or the valley either side as it was. The ribbon then marks
+those strips as *covered*, and draws their whole width a second time as
+`ribbon::Kind::Cover`, which the mesher samples from the natural ground
+(`Terrain::natural_height`) rather than the stamped one: the hill closes over
+the road, and the valley floor runs on under the deck. Where a covered strip
+meets an open one the stamped and natural grounds part, and the gap is
+exactly what a portal or an abutment closes. The track under a tunnel carries
+how deep in it is (packed into its sun-visibility channel), and the shader
+takes daylight and sky away from it, ramping in over the first metres.
+
+`civil` builds the rest: a tunnel's lining, its lamps, and a stone headwall at
+each portal with wing walls stepping down into the cutting; a bridge's slab,
+parapets, railings, piers down to the natural ground (or the bed, over water)
+and abutments. Trackside furniture and scenery keep off both.
+
+**Forks.** Once the towns are built, side roads are laid off straight
+stretches of the circuit, clear of the start, the structures and the towns, at
+a shallow Y or square. One that can rejoin the network is preferred: either
+running out along the line of one of the network roads left out for coming
+too near the circuit, back to where it led, or straight to the nearest
+network road. A dead end, bending away out of sight, is added only while the
+lap has fewer than two forks; it gets at most three. A side road leaves level
+with the circuit, eases into the ground's swells and is stamped as a graded
+dirt road under the circuit's stronger cells, with its ribbon listed after
+every other so the circuit wins where they meet. It is closed where its near
+edge has just cleared the circuit's: barrier boards across the carriageway
+with amber lamps, a "road closed" sign, no-entry signs either side, a taped
+fence across the verges and cones along the circuit's edge across the mouth.
+
+**Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
+along each approach) and fork barriers are wall segments the buggy collides
+with as it does with buildings (`vehicle::buildings`), and the chase camera is
+kept inside a tunnel's bore.
 
 ## Settlements
 
