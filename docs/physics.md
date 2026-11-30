@@ -88,7 +88,7 @@ world and reverses every steering input.
 Every value that governs how the buggy feels is live-editable from the `F2`
 panel, with **Save** / **Reload** / **Defaults** buttons; saved sets go to
 `tuning.txt` beside the executable and are loaded on start. One line in the
-`tuning!` macro in [`src/tuning.rs`](../src/tuning.rs) declares a field, its
+`tuning!` macro in [`src/tuning/mod.rs`](../src/tuning/mod.rs) declares a field, its
 default, its slider range and its label, and generates the struct, the `Default`
 impl and the accessor that drives both the panel and the save file - so adding a
 knob is one line with no second list to update.

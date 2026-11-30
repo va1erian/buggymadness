@@ -97,14 +97,14 @@ pub(super) fn submit(width: u32, height: u32, rgba: &[u8]) {
             reserved: [0; 6],
         };
         if ANativeWindow_lock(handle, &mut buffer, std::ptr::null_mut()) == 0 {
-            if buffer.format == RGBA_8888 && !buffer.bits.is_null() {
-                let rows = h.min(buffer.height) as usize;
-                let row = (w.min(buffer.width) * 4) as usize;
-                for y in 0..rows {
-                    let from = &rgba[y * width as usize * 4..][..row];
-                    let to = buffer.bits.add(y * buffer.stride as usize * 4);
-                    std::ptr::copy_nonoverlapping(from.as_ptr(), to, row);
-                }
+            let rows = h.min(buffer.height).max(0) as usize;
+            let row = (w.min(buffer.width).max(0) * 4) as usize;
+            let stride = buffer.stride.max(0) as usize * 4;
+            if buffer.format == RGBA_8888 && !buffer.bits.is_null() && rows > 0 && row <= stride {
+                // The last row needs no padding after it.
+                let len = (rows - 1) * stride + row;
+                let dst = std::slice::from_raw_parts_mut(buffer.bits, len);
+                super::rows::copy_rows(rgba, width as usize * 4, dst, stride, rows, row);
             }
             ANativeWindow_unlockAndPost(handle);
         }

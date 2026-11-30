@@ -141,3 +141,45 @@ mod tests {
         assert_eq!(c.get(3, 7), [9, 9, 9]);
     }
 }
+
+#[cfg(test)]
+mod fit_edges {
+    use super::*;
+
+    #[test]
+    fn one_point_still_gives_a_usable_frame() {
+        let frame = Frame::fit(&[Vec2::new(5.0, 5.0)], 100, 80, 4.0).unwrap();
+        assert!(frame.scale.is_finite() && frame.scale > 0.0);
+        let at = frame.to_pixel(Vec2::new(5.0, 5.0));
+        assert!((at - Vec2::new(50.0, 40.0)).length() < 0.01, "{at:?}");
+    }
+
+    #[test]
+    fn padding_larger_than_the_image_does_not_collapse_the_scale() {
+        let line = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 50.0)];
+        let frame = Frame::fit(&line, 10, 10, 30.0).unwrap();
+        assert!(frame.scale.is_finite() && frame.scale > 0.0);
+    }
+
+    #[test]
+    fn a_huge_span_fits() {
+        let line = [Vec2::new(-1.0e6, -1.0e6), Vec2::new(1.0e6, 1.0e6)];
+        let frame = Frame::fit(&line, 320, 240, 8.0).unwrap();
+        for p in line {
+            let q = frame.to_pixel(p);
+            assert!(
+                q.x >= -0.5 && q.x <= 320.5 && q.y >= -0.5 && q.y <= 240.5,
+                "{q:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn world_and_pixel_round_trip() {
+        let line = [Vec2::new(-30.0, 10.0), Vec2::new(70.0, 90.0)];
+        let frame = Frame::fit(&line, 200, 120, 6.0).unwrap();
+        let p = frame.to_world(40, 25);
+        let back = frame.to_pixel(p);
+        assert!((back - Vec2::new(40.5, 25.5)).length() < 0.001, "{back:?}");
+    }
+}

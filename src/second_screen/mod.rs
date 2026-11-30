@@ -16,6 +16,8 @@ mod android;
 mod basemap;
 mod coursemap;
 mod frame;
+#[cfg(any(target_os = "android", test))]
+mod rows;
 mod sink;
 
 use coursemap::CourseMap;
@@ -153,5 +155,12 @@ mod tests {
         assert_eq!(target_size(1280.0, 960.0), (320, 240));
         assert_eq!(target_size(160.0, 120.0), (160, 120));
         assert_eq!(target_size(960.0, 1280.0), (240, 320));
+    }
+
+    #[test]
+    fn a_degenerate_display_still_gets_a_pixel() {
+        assert_eq!(target_size(1.0, 1.0), (1, 1));
+        assert_eq!(target_size(0.0, 0.0), (1, 1));
+        assert_eq!(target_size(5000.0, 1.0), (320, 1));
     }
 }
