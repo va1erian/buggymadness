@@ -14,11 +14,14 @@ import android.util.Log;
 import android.view.Display;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.WindowManager;
 
 import quad_native.QuadNative;
 
 class SkyScreen extends Presentation implements SurfaceHolder.Callback {
     private static SkyScreen current;
+    /** False while the activity is paused: no presentation is shown then. */
+    private static boolean active;
 
     private SkyScreen(Context context, Display display) {
         super(context, display);
@@ -27,6 +30,11 @@ class SkyScreen extends Presentation implements SurfaceHolder.Callback {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Never take the focus or the touches: the game's gamepad and keys must
+        // keep arriving at the main display's activity.
+        getWindow().addFlags(
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
         SurfaceView surface = new SurfaceView(getContext());
         surface.getHolder().addCallback(this);
         setContentView(surface);
@@ -42,7 +50,7 @@ class SkyScreen extends Presentation implements SurfaceHolder.Callback {
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        QuadNative.secondarySurfaceGone();
+        QuadNative.secondarySurfaceGone(holder.getSurface());
     }
 
     /**
@@ -69,6 +77,9 @@ class SkyScreen extends Presentation implements SurfaceHolder.Callback {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (!active) {
+                    return;
+                }
                 DisplayManager manager =
                     (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
                 Display display = otherDisplay(activity, manager);
@@ -89,6 +100,18 @@ class SkyScreen extends Presentation implements SurfaceHolder.Callback {
                 }
             }
         });
+    }
+
+    /** The activity is in front: show the presentation. */
+    static void resume(Activity activity) {
+        active = true;
+        sync(activity);
+    }
+
+    /** The activity left the front: take the presentation down. */
+    static void pause() {
+        active = false;
+        dismissCurrent();
     }
 
     static void dismissCurrent() {

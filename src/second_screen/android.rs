@@ -10,6 +10,7 @@
 #![allow(non_snake_case)]
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// `WINDOW_FORMAT_RGBA_8888`.
@@ -28,6 +29,7 @@ struct Buffer {
 #[link(name = "android")]
 extern "C" {
     fn ANativeWindow_fromSurface(env: *mut c_void, surface: *mut c_void) -> *mut c_void;
+    fn ANativeWindow_acquire(window: *mut c_void);
     fn ANativeWindow_release(window: *mut c_void);
     fn ANativeWindow_setBuffersGeometry(window: *mut c_void, w: i32, h: i32, format: i32) -> i32;
     fn ANativeWindow_lock(window: *mut c_void, out: *mut Buffer, bounds: *mut c_void) -> i32;
@@ -42,10 +44,18 @@ struct Window {
     buffers: (i32, i32),
 }
 
-// The handle is only used while the mutex is held.
+// The handle is only touched under the mutex, or through a reference of its own.
 unsafe impl Send for Window {}
 
 static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
+/// Bumped every time a window arrives, so the game can tell that the screen
+/// it last drew on is not the one there now, and draw again.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// Which window the game last saw - see [`GENERATION`].
+pub(super) fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
+}
 
 fn window() -> MutexGuard<'static, Option<Window>> {
     WINDOW.lock().unwrap_or_else(|e| e.into_inner())
@@ -56,18 +66,27 @@ pub(super) fn size() -> Option<(i32, i32)> {
     window().as_ref().map(|w| w.size)
 }
 
-/// Copies `rgba` (bottom row first) onto the window, top row first.
+/// Copies `rgba` (top row first) onto the window.
+///
+/// Locking a window can wait for the display to take a buffer back, so it is
+/// done on a reference of its own with the mutex let go: the UI thread must
+/// always be able to swap or drop the window without waiting on a frame.
 pub(super) fn submit(width: u32, height: u32, rgba: &[u8]) {
-    let mut guard = window();
-    let Some(win) = guard.as_mut() else { return };
     let (w, h) = (width as i32, height as i32);
     if rgba.len() < (width * height * 4) as usize {
         return;
     }
+    let (handle, resize) = {
+        let mut guard = window();
+        let Some(win) = guard.as_mut() else { return };
+        unsafe { ANativeWindow_acquire(win.handle) };
+        let resize = win.buffers != (w, h);
+        win.buffers = (w, h);
+        (win.handle, resize)
+    };
     unsafe {
-        if win.buffers != (w, h) {
-            ANativeWindow_setBuffersGeometry(win.handle, w, h, RGBA_8888);
-            win.buffers = (w, h);
+        if resize {
+            ANativeWindow_setBuffersGeometry(handle, w, h, RGBA_8888);
         }
         let mut buffer = Buffer {
             width: 0,
@@ -77,38 +96,51 @@ pub(super) fn submit(width: u32, height: u32, rgba: &[u8]) {
             bits: std::ptr::null_mut(),
             reserved: [0; 6],
         };
-        if ANativeWindow_lock(win.handle, &mut buffer, std::ptr::null_mut()) != 0 {
-            return;
-        }
-        if buffer.format == RGBA_8888 && !buffer.bits.is_null() {
-            let rows = h.min(buffer.height) as usize;
-            let row = (w.min(buffer.width) * 4) as usize;
-            for y in 0..rows {
-                let from = &rgba[y * width as usize * 4..][..row];
-                let to = buffer.bits.add(y * buffer.stride as usize * 4);
-                std::ptr::copy_nonoverlapping(from.as_ptr(), to, row);
+        if ANativeWindow_lock(handle, &mut buffer, std::ptr::null_mut()) == 0 {
+            if buffer.format == RGBA_8888 && !buffer.bits.is_null() {
+                let rows = h.min(buffer.height) as usize;
+                let row = (w.min(buffer.width) * 4) as usize;
+                for y in 0..rows {
+                    let from = &rgba[y * width as usize * 4..][..row];
+                    let to = buffer.bits.add(y * buffer.stride as usize * 4);
+                    std::ptr::copy_nonoverlapping(from.as_ptr(), to, row);
+                }
             }
+            ANativeWindow_unlockAndPost(handle);
         }
-        ANativeWindow_unlockAndPost(win.handle);
+        ANativeWindow_release(handle);
     }
 }
 
 fn set_surface(env: *mut c_void, surface: *mut c_void, width: i32, height: i32) {
-    release_surface();
     let handle = unsafe { ANativeWindow_fromSurface(env, surface) };
     if handle.is_null() {
+        release_surface(std::ptr::null_mut());
         return;
     }
-    *window() = Some(Window {
+    let old = window().replace(Window {
         handle,
         size: (width.max(1), height.max(1)),
         buffers: (0, 0),
     });
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    if let Some(old) = old {
+        unsafe { ANativeWindow_release(old.handle) };
+    }
 }
 
-fn release_surface() {
-    if let Some(win) = window().take() {
-        unsafe { ANativeWindow_release(win.handle) };
+/// Lets go of the window, if it is `handle` - or whatever window there is, for
+/// a null `handle`. A late "destroyed" for a surface already replaced must not
+/// take the new one down with it.
+fn release_surface(handle: *mut c_void) {
+    let mut guard = window();
+    if guard
+        .as_ref()
+        .is_some_and(|w| handle.is_null() || w.handle == handle)
+    {
+        if let Some(win) = guard.take() {
+            unsafe { ANativeWindow_release(win.handle) };
+        }
     }
 }
 
@@ -125,11 +157,18 @@ pub extern "C" fn Java_quad_1native_QuadNative_secondarySurface(
     set_surface(env, surface, width, height);
 }
 
-/// `QuadNative.secondarySurfaceGone()`: the surface is about to be destroyed.
+/// `QuadNative.secondarySurfaceGone(Surface surface)`: that surface is about to
+/// be destroyed.
 #[no_mangle]
 pub extern "C" fn Java_quad_1native_QuadNative_secondarySurfaceGone(
-    _env: *mut c_void,
+    env: *mut c_void,
     _class: *mut c_void,
+    surface: *mut c_void,
 ) {
-    release_surface();
+    // The same surface gives the same native window, so it names which one.
+    let handle = unsafe { ANativeWindow_fromSurface(env, surface) };
+    if !handle.is_null() {
+        release_surface(handle);
+        unsafe { ANativeWindow_release(handle) };
+    }
 }

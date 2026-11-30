@@ -34,6 +34,10 @@ impl Game {
                 self.renderer
                     .draw_retained_static(eye, 0.35, 0.12, sun, sky, fog_range, meshes, true);
             });
+            // What follows (the start lights) is drawn through macroquad with
+            // whatever material is bound: the town one, as it always was.
+            self.renderer
+                .bind_facades(eye, 0.35, 0.12, sun, sky, fog_range);
             return;
         }
         self.renderer

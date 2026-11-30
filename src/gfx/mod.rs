@@ -41,7 +41,8 @@ use targets::{blit, build_scene_targets, screen_size};
 ///
 /// A handheld's GPU is bound by fill and memory bandwidth, and 4096 squared is
 /// sixteen million texels cleared and written every frame: it gets a quarter of
-/// that, which still leaves the 85 m volume about 8 cm a texel.
+/// that, which still leaves the volume (55 m there, 85 m on a desktop) 5-8 cm a
+/// texel.
 const SHADOW_RESOLUTION: u32 = if cfg!(target_os = "android") {
     2048
 } else {

@@ -33,5 +33,5 @@ public class QuadNative {
     // the second screen (src/second_screen/android.rs): the surface of the
     // presentation on the other display, which the game draws its course map to
     public native static void secondarySurface(Surface surface, int width, int height);
-    public native static void secondarySurfaceGone();
+    public native static void secondarySurfaceGone(Surface surface);
 }

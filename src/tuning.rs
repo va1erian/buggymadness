@@ -357,23 +357,24 @@ impl Tuning {
         )
     }
 
-    /// Draw distances for a handheld's GPU, which every pass pays for: far
-    /// fewer tiles are drawn, scenery stops sooner and the shadow volume is
-    /// tighter. Saved settings still override them.
-    fn handheld(&mut self) {
-        self.near_view_radius = 4.0;
-        self.scenery_view_radius = 230.0;
-        self.far_view_radius = 8.0;
-        self.shadow_distance = 55.0;
+    /// The defaults on this platform. A handheld's GPU pays for every pass, so
+    /// there far fewer tiles are drawn, scenery stops sooner and the shadow
+    /// volume is tighter. Saved settings and the panel's reset both use these.
+    fn platform_default() -> Self {
+        let mut tuning = Self::default();
+        if cfg!(target_os = "android") {
+            tuning.near_view_radius = 4.0;
+            tuning.scenery_view_radius = 230.0;
+            tuning.far_view_radius = 8.0;
+            tuning.shadow_distance = 55.0;
+        }
+        tuning
     }
 
     /// Loads a saved set, falling back to the defaults for anything missing so
     /// a file written by an older build still works.
     pub fn load() -> Self {
-        let mut tuning = Self::default();
-        if cfg!(target_os = "android") {
-            tuning.handheld();
-        }
+        let mut tuning = Self::platform_default();
         let Ok(text) = fs::read_to_string(path()) else {
             return tuning;
         };
@@ -492,6 +493,6 @@ pub fn draw_panel(tuning: &mut Tuning) {
         *tuning = Tuning::load();
     }
     if reset {
-        *tuning = Tuning::default();
+        *tuning = Tuning::platform_default();
     }
 }

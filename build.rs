@@ -12,8 +12,8 @@ fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let root = [Path::new(&manifest), &Path::new(&manifest).join("..")]
         .into_iter()
-        .find(|dir| dir.join("assets").is_dir())
-        .expect("assets/ next to the manifest or above it")
+        .find(|dir| dir.join("assets/models").is_dir())
+        .expect("assets/models next to the manifest or above it")
         .to_path_buf();
     // Embedded files are named by their bare file name, so two folders
     // must never hold the same one.

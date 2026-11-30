@@ -32,7 +32,10 @@ const PREVIEW_DISPLAY: (f32, f32) = (640.0, 480.0);
 
 /// Whether the desktop preview inset was asked for.
 fn preview() -> bool {
-    !cfg!(target_os = "android") && std::env::var("SKY_PREVIEW").is_ok_and(|v| v != "0")
+    static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PREVIEW.get_or_init(|| {
+        !cfg!(target_os = "android") && std::env::var("SKY_PREVIEW").is_ok_and(|v| v != "0")
+    })
 }
 
 /// What the second screen needs from the game.
@@ -45,6 +48,8 @@ pub struct SecondScreen {
     texture: Option<Texture2D>,
     /// A change not yet posted, held back by [`MIN_GAP`].
     dirty: bool,
+    /// The sink's window the map was last posted to: a new one starts blank.
+    window: u32,
 }
 
 impl SecondScreen {
@@ -89,6 +94,11 @@ impl SecondScreen {
             return;
         };
         self.dirty |= map.compose(markers);
+        let window = sink::generation();
+        if window != self.window {
+            self.window = window;
+            self.dirty = true;
+        }
         let (w, h) = map.size();
         if preview() {
             let texture = self.texture.get_or_insert_with(|| {

@@ -285,7 +285,7 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int displayId) { SkyScreen.sync(MainActivity.this); }
         @Override public void onDisplayRemoved(int displayId) { SkyScreen.sync(MainActivity.this); }
-        @Override public void onDisplayChanged(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) { SkyScreen.sync(MainActivity.this); }
     };
 
     static {
@@ -363,7 +363,7 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
         super.onResume();
         QuadNative.activityOnResume();
         reportPads();
-        SkyScreen.sync(this);
+        SkyScreen.resume(this);
     }
 
     @Override
@@ -386,7 +386,7 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
     @Override
     protected void onPause() {
         super.onPause();
-        SkyScreen.dismissCurrent();
+        SkyScreen.pause();
         QuadNative.activityOnPause();
     }
 
