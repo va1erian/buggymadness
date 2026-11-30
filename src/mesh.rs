@@ -245,11 +245,44 @@ impl MeshBuilder {
         let upper = ring(0.22, 0.85, 2);
         let bottom = centre - Vec3::Y * height * 0.5;
         let top = centre + Vec3::Y * height * 0.5 * wobble(0, 11);
+        // Wound so every face's normal points out of the lump: the shader
+        // lights a face by its normal from whichever side it is seen, so one
+        // turned inwards reads dark on its sunny side.
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            self.triangle(bottom, lower[j], lower[i], base * 0.85, 1.0);
-            self.quad(lower[i], lower[j], upper[j], upper[i], base, 1.0);
-            self.triangle(upper[i], upper[j], top, base * 1.08, 1.0);
+            self.triangle(bottom, lower[i], lower[j], base * 0.85, 1.0);
+            self.quad(lower[i], upper[i], upper[j], lower[j], base, 1.0);
+            self.triangle(upper[j], upper[i], top, base * 1.08, 1.0);
+        }
+    }
+
+    /// A lump of leaves: [`Self::blob`]'s shape, lit as a canopy rather than a
+    /// stone. Each vertex's normal leans from its face's own towards one
+    /// pointing out of the whole lump and up a little, so the facets still
+    /// read but none faces straight down at the ground - a canopy lets light
+    /// through and catches the sky from below its rim, where a flat face
+    /// turned downwards would get no sun and only the ground's dark ambient.
+    pub fn foliage(
+        &mut self,
+        centre: Vec3,
+        radius: f32,
+        height: f32,
+        jitter: f32,
+        seed: u32,
+        base: Vec3,
+    ) {
+        /// How much of each face's own normal is kept.
+        const FACET: f32 = 0.35;
+        let first = self.vertices.len();
+        self.blob(centre, radius, height, jitter, seed, base);
+        let span = Vec3::new(radius, height * 0.5, radius);
+        for v in &mut self.vertices[first..] {
+            let out = ((v.position - centre) / span).normalize_or(Vec3::Y);
+            // Out from the lump, its downward half folded up to the side.
+            let soft = Vec3::new(out.x, out.y * 0.5 + 0.5, out.z).normalize_or(Vec3::Y);
+            let face = v.normal.truncate();
+            let normal = (face * FACET + soft * (1.0 - FACET)).normalize_or(soft);
+            v.normal = normal.extend(v.normal.w);
         }
     }
 
@@ -332,6 +365,74 @@ mod tests {
                 (1.0, 1.0),
                 "a mover-style vertex was not left fully open to the sky"
             );
+        }
+    }
+
+    /// Every flat face `builder` holds, as its centre and its normal: the
+    /// mean of a triangle's corners, and the normal its vertices carry.
+    fn faces(builder: &MeshBuilder) -> Vec<(Vec3, Vec3)> {
+        builder
+            .indices
+            .chunks(3)
+            .map(|t| {
+                let v = |i: u16| builder.vertices[i as usize];
+                let centre = (v(t[0]).position + v(t[1]).position + v(t[2]).position) / 3.0;
+                (centre, v(t[0]).normal.truncate())
+            })
+            .collect()
+    }
+
+    /// A foliage lobe or a stone faces out all round: the shader lights a
+    /// face by the normal it carries, from whichever side it is seen, so a
+    /// face turned inwards reads dark on its sunny side.
+    #[test]
+    fn every_face_of_a_blob_faces_outwards() {
+        let centre = Vec3::new(2.0, 5.0, -1.0);
+        for seed in 0..32 {
+            let mut builder = MeshBuilder::new();
+            builder.blob(centre, 1.5, 2.0, 0.25, seed, Vec3::splat(0.5));
+            for (at, normal) in faces(&builder) {
+                assert!(
+                    normal.dot(at - centre) > 0.0,
+                    "seed {seed}: a face at {at} turns inwards ({normal})"
+                );
+            }
+        }
+    }
+
+    /// A limb's sides face out from its axis, whichever way it points.
+    #[test]
+    fn every_face_of_a_limb_faces_outwards() {
+        for to in [Vec3::Y, Vec3::X, Vec3::new(0.3, 0.8, -0.5), -Vec3::Y] {
+            let mut builder = MeshBuilder::new();
+            builder.limb(Vec3::ZERO, to * 3.0, 0.4, 0.2, Vec3::splat(0.5));
+            let axis = to.normalize();
+            for (at, normal) in faces(&builder) {
+                let out = at - axis * at.dot(axis);
+                assert!(normal.dot(out) > 0.0, "toward {to}: a face turns inwards");
+            }
+        }
+    }
+
+    /// A canopy is lit from outside and never as if it faced the ground:
+    /// every normal points out of the lump sideways, and none turns more than
+    /// a little downwards - the faces that read black when they did. (Its
+    /// downward half is folded up on purpose, so below the middle a normal
+    /// may lean back over the centre.)
+    #[test]
+    fn foliage_faces_out_and_never_down_at_the_ground() {
+        let centre = Vec3::new(-3.0, 8.0, 4.0);
+        for seed in 0..32 {
+            let mut builder = MeshBuilder::new();
+            builder.foliage(centre, 1.2, 1.6, 0.25, seed, Vec3::splat(0.5));
+            for v in &builder.vertices {
+                let n = v.normal.truncate();
+                let side = (v.position - centre) * Vec3::new(1.0, 0.0, 1.0);
+                if side.length() > 0.1 {
+                    assert!(n.dot(side) > 0.0, "seed {seed}: a normal turns inwards");
+                }
+                assert!(n.y > -0.4, "seed {seed}: a normal faces the ground ({n})");
+            }
         }
     }
 }

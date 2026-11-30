@@ -331,7 +331,7 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
                         own.range(-0.5, 0.5) * size,
                     );
                     let lobe_size = size * (0.8 - lobe as f32 * 0.16);
-                    builder.blob(
+                    builder.foliage(
                         base + offset,
                         lobe_size * 0.6,
                         lobe_size * 0.8,
