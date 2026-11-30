@@ -41,12 +41,29 @@ Always fix the seed: the water, towns and scenery in view change what the
 frame costs far more than any tweak does. Tap PREVIEW then RACE and read the
 lines after the car has settled.
 
-First numbers (seed 1000, 1920x1080, the race start): about 19 fps. Per frame,
-CPU side: world 12 ms, present (bloom and tone map) 9, shadow 6, reflection
-5-6, update 3, and the sky view 9 on average - 40 ms on the one frame in four
-it runs, because reading its pixels back waits for the GPU. Without the sky
-view: 20 fps and a steady 50 ms. Those section times are submit times, so the
-frame being GPU-bound shows up as the ~10 ms the sections do not account for.
+`PERF_SYNC=1` (also compile time) waits for the GPU at the end of every timed
+section. Without it a section's time is only what the CPU spent submitting, and
+the driver blocks wherever its queue happens to fill - `present` and the cars
+looked like the cost when the terrain, reflection and 4x MSAA were. Use it to
+compare sections, not for the fps.
+
+Seed 1000, 1920x1080, the race start, real fps and the worst frame:
+
+| Change | fps | worst |
+| --- | --- | --- |
+| Starting point (sky view off) | 20 | 51 ms |
+| Shadow map 2048, half-size reflection | 23 | 46 ms |
+| Shorter draw, scenery and shadow distances (`Tuning::handheld`) | 27 | 40 ms |
+| Trackside and towns drawn retained (no per-pass `draw_mesh`) | 30 | 34 ms |
+| Terrain shader skips unused detail taps | 35 | 29 ms |
+| No MSAA on the scene target | 44 | 24 ms |
+| No far ring in the reflection pass | 45 | 23 ms |
+
+What did not help: a 0.75 render scale (45 to 46 fps, and a softer image), and
+the live sky view, which hitched every fourth frame and is replaced by a
+prerendered map. With a trivial fragment shader the terrain still cost about
+8 ms of its 17, so the other half is geometry - the reason the draw distances
+matter as much as the shader.
 
 ## Comparing against an older commit
 

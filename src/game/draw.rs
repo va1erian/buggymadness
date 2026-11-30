@@ -217,7 +217,14 @@ impl Game {
         if self.renderer.retained_available() {
             // The far ring too, so a distant lake mirrors the hills behind
             // it rather than empty haze.
-            let far = self.chunks_far.gpu_visible(eye, forward);
+            // A handheld skips the far ring here: a mirrored distant range is
+            // the least noticed part of the reflection and a real share of its
+            // cost.
+            let far = if cfg!(target_os = "android") {
+                Vec::new()
+            } else {
+                self.chunks_far.gpu_visible(eye, forward)
+            };
             let near = self.chunks.gpu_visible(eye, forward);
             self.renderer
                 .draw_retained_ground(eye, 0.15, 0.0, sun, sky, fog_range, far, near);
