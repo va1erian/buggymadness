@@ -268,4 +268,7 @@ helper once named a parameter that, the world and shadow-depth materials
 failed to compile on those drivers, and the game silently fell back to
 macroquad's flat, unlit default - which looks like a smeared, untextured world
 rather than an error. If the world ever looks unlit, check the console for
-`shader '...' failed to compile` first.
+`shader '...' failed to compile` first - on Android that is `adb logcat -s SAPP`
+(compile errors go through miniquad's logger, since `eprintln!` never reaches
+logcat). The track vertex code had it again in the world vertex shader, which
+failed only on the Retroid Duo's driver.

@@ -15,14 +15,14 @@ uniform float shadow_normal_offset;
 
 varying highp vec3 v_world;
 varying highp vec3 v_normal;
-varying lowp vec4 v_color;
-varying lowp vec2 v_baked;
-varying lowp float v_emissive;
+varying highp vec4 v_color;
+varying highp vec2 v_baked;
+varying highp float v_emissive;
 varying highp float v_depth;
 varying highp vec4 v_light_space;
 varying highp vec2 v_track;
-varying lowp float v_is_track;
-varying lowp float v_gloss;
+varying highp float v_is_track;
+varying highp float v_gloss;
 
 void main() {
     highp vec4 world = Model * vec4(position, 1.0);
@@ -34,10 +34,10 @@ void main() {
     float track = step(normal.w, -0.5);
     v_is_track = track;
     v_track = texcoord;
-    float packed = max(-normal.w - 1.0, 0.0);
-    float shade_steps = floor(packed * 0.5 + 0.001);
+    float track_code = max(-normal.w - 1.0, 0.0);
+    float shade_steps = floor(track_code * 0.5 + 0.001);
     float tunnel = shade_steps / 8.0;
-    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, packed - 2.0 * shade_steps);
+    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, track_code - 2.0 * shade_steps);
     v_baked = mix(texcoord, track_baked, track);
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
@@ -95,14 +95,14 @@ precision highp float;
 
 varying highp vec3 v_world;
 varying highp vec3 v_normal;
-varying lowp vec4 v_color;
-varying lowp vec2 v_baked;
-varying lowp float v_emissive;
+varying highp vec4 v_color;
+varying highp vec2 v_baked;
+varying highp float v_emissive;
 varying highp float v_depth;
 varying highp vec4 v_light_space;
 varying highp vec2 v_track;
-varying lowp float v_is_track;
-varying lowp float v_gloss;
+varying highp float v_is_track;
+varying highp float v_gloss;
 
 uniform sampler2D Texture;
 uniform sampler2D shadow_map;

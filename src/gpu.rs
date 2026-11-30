@@ -124,7 +124,7 @@ fn build(
     let shader = match ctx.new_shader(ShaderSource::Glsl { vertex, fragment }, meta) {
         Ok(shader) => shader,
         Err(error) => {
-            eprintln!("retained shader '{name}' failed to compile: {error}");
+            macroquad::miniquad::error!("retained shader '{}' failed to compile: {}", name, error);
             return None;
         }
     };
