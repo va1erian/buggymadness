@@ -1,0 +1,126 @@
+building-model 1
+# A town's own building - a house, a shop with homes or offices over it, or
+# a block of flats or offices - and the outskirts' houses and garages: a
+# stone plinth, walls, a window every few metres on every face of every
+# floor, a door or a shopfront on the street, and a pitched roof (with the
+# odd chimney) or a flat one behind a parapet. Built once for every
+# building, at its own size: see src/carmodel/buildings.rs for the
+# language and src/townscape/building.rs for the names it is given.
+title Town building
+
+# How far the roof overhangs the walls, and windows and doors stand proud
+# of them - enough that the depth buffer still tells them apart far off.
+let overhang 0.45
+let proud 0.12
+let front hz+proud
+let side hx+proud
+
+# The plinth, from the lowest ground round the building up to its floor,
+# then the walls.
+material stone
+colour stone
+box half=hx+0.12,0.175-foot*0.5,hz+0.12 at=0,0.175+foot*0.5,0
+material wall
+colour wall
+box half=hx,eaves*0.5-0.175,hz at=0,eaves*0.5+0.175,0
+
+# Windows: taller in a block. The street side's ground floor is a
+# shopfront in a shop.
+if block
+  let tall 1.7
+else
+  let tall 1.4
+end
+let sill 0.9+tall*0.5
+material glass
+colour glass
+if shop
+  stack count=floors-1 step=0,storey,0
+    row from=-hx,0,0 to=hx,0,0 pitch=3 margin=1.2
+      pane at=0,storey+sill,front size=1.25,tall
+    end
+  end
+else
+  stack count=floors step=0,storey,0
+    row from=-hx,0,0 to=hx,0,0 pitch=3 margin=1.2
+      pane at=0,sill,front size=1.25,tall
+    end
+  end
+end
+stack count=floors step=0,storey,0
+  row from=-hx,0,0 to=hx,0,0 pitch=3 margin=1.2
+    pane at=0,sill,-front size=1.25,tall rot=0,180,0
+  end
+  row from=0,0,-hz to=0,0,hz pitch=3 margin=1.2
+    pane at=side,sill,0 size=1.25,tall rot=0,90,0
+    pane at=-side,sill,0 size=1.25,tall rot=0,-90,0
+  end
+end
+
+# The shopfront under its fascia and striped awning, or the street door.
+if shop
+  pane at=0,1.75,front size=hx*2-1.6,2.4
+  material timber
+  colour wood
+  pane at=0,3.2,front+0.04 size=hx*2-1.2,0.5
+  material canvas
+  colour awning
+  box half=hx-0.6,0.075,0.7 at=0,3.025,hz+0.7
+else
+  material timber
+  colour wood
+  pane at=0,1.45,front+0.02 size=1.1,2.2
+end
+
+if gable
+  let low eaves-overhang*rise/hz
+  let ridge eaves+rise
+  let rx hx+overhang
+  let rz hz+overhang
+  material tiles
+  colour roof
+  poly -rx,low,rz rx,low,rz rx,ridge,0 -rx,ridge,0
+  poly rx,low,-rz -rx,low,-rz -rx,ridge,0 rx,ridge,0
+  # The undersides of the overhang, so it is not see-through from below -
+  # a hair under the tiles, so the two never fight over the same depth.
+  material timber
+  colour roof*0.5
+  poly -rx,ridge-0.06,0 rx,ridge-0.06,0 rx,low-0.06,rz -rx,low-0.06,rz
+  poly rx,ridge-0.06,0 -rx,ridge-0.06,0 -rx,low-0.06,-rz rx,low-0.06,-rz
+  # The gable ends' triangles of wall.
+  material wall
+  colour wall
+  poly hx,eaves,hz hx,eaves,-hz hx,ridge,0
+  poly -hx,eaves,-hz -hx,eaves,hz -hx,ridge,0
+  # A chimney on one house in three.
+  if dice2 < 0.34
+    if shop+block < 0.5
+      material brick
+      colour stone*0.9
+      box half=0.35,rise*0.5+0.3,0.35 at=hx*0.55,eaves+rise*0.5+0.3,-hz*0.25
+    end
+  end
+end
+
+if flat
+  # Tar and gravel inside a parapet, with plant on a taller block's roof.
+  material roofing
+  colour roofing
+  box half=hx-0.2,0.075,hz-0.2 at=0,eaves-0.025,0
+  material stone
+  colour trim
+  box half=hx,0.55,0.15 at=0,eaves+0.35,hz-0.15
+  box half=hx,0.55,0.15 at=0,eaves+0.35,-hz+0.15
+  box half=0.15,0.55,hz-0.3 at=hx-0.15,eaves+0.35,0
+  box half=0.15,0.55,hz-0.3 at=-hx+0.15,eaves+0.35,0
+  if floors > 3.5
+    if dice > 0.5
+      let plant_x hx*0.3
+    else
+      let plant_x -hx*0.3
+    end
+    material metal
+    colour roofing*1.25
+    box half=1.6,1.1,1.6 at=plant_x,eaves+1.1,0
+  end
+end

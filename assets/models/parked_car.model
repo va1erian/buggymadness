@@ -1,0 +1,43 @@
+prop-model 1
+# A parked family hatchback, nose at +X: its body the paint part, so every
+# car in a car park is its own colour.
+title Parked car
+
+palette glass 0.08,0.10,0.13
+palette tyre 0.06,0.06,0.06
+palette lens 0.95,0.93,0.85
+palette tail_lens 0.70,0.06,0.04
+palette trim 0.10,0.10,0.11
+
+gloss 0.7
+material enamel
+part paint
+# The lower body, and the cabin on it.
+box half=2.15,0.36,0.86 at=0,0.64,0 bevel=0.1
+box half=1.2,0.3,0.78 at=-0.25,1.2,0 bevel=0.14
+part body
+gloss 0.9
+colour glass
+box half=0.02,0.24,0.66 at=0.97,1.2,0 rot=0,0,-30
+box half=0.02,0.22,0.68 at=-1.46,1.2,0 rot=0,0,20
+box half=1.0,0.2,0.02 at=-0.25,1.22,0.79
+box half=1.0,0.2,0.02 at=-0.25,1.22,-0.79
+gloss 0.3
+material rubber
+colour trim
+box half=0.06,0.1,0.82 at=2.14,0.42,0
+box half=0.06,0.1,0.82 at=-2.14,0.42,0
+material enamel
+colour lens
+box half=0.02,0.06,0.72 at=2.16,0.78,0
+colour tail_lens
+box half=0.02,0.07,0.74 at=-2.16,0.82,0
+define wheel
+  material rubber
+  colour tyre
+  lathe sides=8 axis=0,0,1  -0.1,0 -0.1,0.31 0.1,0.31 0.1,0
+end
+use wheel at=1.35,0.31,0.78
+use wheel at=1.35,0.31,-0.78 rot=0,180,0
+use wheel at=-1.35,0.31,0.78
+use wheel at=-1.35,0.31,-0.78 rot=0,180,0

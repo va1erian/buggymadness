@@ -32,6 +32,14 @@
 //! ground's relief under it and every building already placed, and dropped
 //! if it fails any - which is what leaves the corners of each block open.
 //!
+//! # Outskirts
+//!
+//! Once every town is grown, [`outskirts`] lays the country round it along
+//! the lap's ways in and out: suburbs of houses on big lawns nearest the
+//! town, then strip malls behind their car parks and industrial estates of
+//! hangars and yards of junk, then farmland - fields of crops and the odd
+//! farmstead - out to where the next town's country begins.
+//!
 //! # Determinism
 //!
 //! Everything is visited in a fixed order - the streets in grid order, the
@@ -46,6 +54,7 @@ use crate::noise::Rng;
 use crate::terrain::Terrain;
 
 mod layout;
+mod outskirts;
 mod query;
 mod siting;
 mod streets;
@@ -53,6 +62,7 @@ mod streets;
 mod tests;
 
 pub(crate) use layout::build;
+pub(crate) use outskirts::{parking_rows, Cover, Lot, Painter, Prop, PropKind, BAY};
 pub(crate) use query::{contact, Contact};
 pub(crate) use siting::site;
 pub(crate) use streets::{lay as lay_streets, plan_town, TownPlan};
@@ -63,6 +73,8 @@ pub(crate) const KERB: f32 = crate::world::roads::GRADED.half_width;
 pub(crate) const PAVEMENT: f32 = KERB + 3.6;
 /// Height of one storey, in metres.
 pub(crate) const STOREY: f32 = 3.2;
+/// How high a barrel roof rises over its eaves, per metre of half-depth.
+pub(crate) const BARREL_RISE: f32 = 0.3;
 
 /// How big a settlement is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -89,6 +101,8 @@ pub(crate) enum Roof {
     Gable,
     /// A flat roof behind a low parapet.
     Flat,
+    /// A shallow arch along the building's length: a hangar's.
+    Barrel,
 }
 
 /// What a building is, which decides its details.
@@ -101,6 +115,13 @@ pub(crate) enum Use {
     Block,
     /// A village church: a nave with a square tower and spire at one end.
     Church,
+    /// A strip mall: one long single-storey row of shop units behind its
+    /// car park.
+    Mall,
+    /// A clad industrial shed with a big sliding door.
+    Hangar,
+    /// A farm's timber barn.
+    Barn,
 }
 
 /// One building, standing on its pad.
@@ -151,6 +172,7 @@ impl Building {
         let roof = match self.roof {
             Roof::Gable => self.half.x.min(self.half.y) * 0.9,
             Roof::Flat => 1.2,
+            Roof::Barrel => self.half.y * BARREL_RISE,
         };
         let spire = if self.kind == Use::Church { 24.0 } else { 0.0 };
         (self.wall_height() + roof).max(spire)
@@ -183,7 +205,14 @@ pub(crate) struct Town {
     /// A circle round everything, for cheap rejection.
     pub centre: Vec2,
     pub radius: f32,
+    /// Every building, the town's own first and then its outskirts'.
     pub buildings: Vec<Building>,
+    /// How many of [`Self::buildings`] are the town's own.
+    pub core: usize,
+    /// The junk, parked cars, signs and bales of its outskirts.
+    pub props: Vec<Prop>,
+    /// The ground its outskirts cover: fields, lawns, yards and car parks.
+    pub lots: Vec<Lot>,
 }
 
 /// A town's stretch of the circuit, found by [`site`] from its plan, before
@@ -253,6 +282,15 @@ pub(crate) fn footprints(towns: &[Town]) -> Vec<[Vec2; 4]> {
             out.push(grown(apron).corners());
         }
     }
+    // A car park or a yard is levelled as one more pad.
+    for town in towns {
+        out.extend(
+            town.lots
+                .iter()
+                .filter(|l| l.cover.levelled())
+                .map(Lot::corners),
+        );
+    }
     out
 }
 
@@ -286,6 +324,9 @@ pub(crate) fn settle(terrain: &Terrain, towns: &mut [Town]) {
             .fold(base, f32::min);
         building.base = base;
         building.foot = lowest - 0.6;
+    }
+    for prop in towns.iter_mut().flat_map(|t| t.props.iter_mut()) {
+        prop.settle(terrain);
     }
 }
 

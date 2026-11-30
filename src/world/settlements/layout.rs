@@ -19,17 +19,17 @@ const MAX_RELIEF: f32 = 7.0;
 /// Gap kept between two buildings' walls, at least, in metres.
 const WALL_GAP: f32 = 0.25;
 /// How far in from the arena's edge every building stays, in metres.
-const ARENA_MARGIN: f32 = 60.0;
+pub(super) const ARENA_MARGIN: f32 = 60.0;
 
 /// A road centreline and its bounding box, for quick rejection.
-struct Road<'a> {
+pub(super) struct Road<'a> {
     lo: Vec2,
     hi: Vec2,
     points: &'a [Vec2],
 }
 
 /// True if every one of `points` stays [`ROAD_CLEARANCE`] from every road.
-fn clear_of_roads(points: &[Vec2], roads: &[Road]) -> bool {
+pub(super) fn clear_of_roads(points: &[Vec2], roads: &[Road]) -> bool {
     let margin = Vec2::splat(ROAD_CLEARANCE);
     roads.iter().all(|road| {
         points.iter().all(|&p| {
@@ -51,16 +51,25 @@ pub(super) fn overlaps(a: &Building, b: &Building) -> bool {
 
 /// Whether two footprints come within `gap` of each other.
 pub(super) fn overlaps_by(a: &Building, b: &Building, gap: f32) -> bool {
-    let delta = b.centre - a.centre;
-    let reach = a.half.length() + b.half.length() + gap;
+    rects_overlap(
+        (a.centre, a.along, a.half),
+        (b.centre, b.along, b.half),
+        gap,
+    )
+}
+
+/// Whether two rectangles, each `(centre, along, half)`, come within `gap`
+/// of each other: a separating-axis test over both rectangles' own axes.
+pub(super) fn rects_overlap(a: (Vec2, Vec2, Vec2), b: (Vec2, Vec2, Vec2), gap: f32) -> bool {
+    let delta = b.0 - a.0;
+    let reach = a.2.length() + b.2.length() + gap;
     if delta.length_squared() > reach * reach {
         return false;
     }
-    let radius = |building: &Building, axis: Vec2| {
-        building.half.x * axis.dot(building.along).abs()
-            + building.half.y * axis.dot(perp(building.along)).abs()
+    let radius = |(_, along, half): (Vec2, Vec2, Vec2), axis: Vec2| {
+        half.x * axis.dot(along).abs() + half.y * axis.dot(perp(along)).abs()
     };
-    [a.along, perp(a.along), b.along, perp(b.along)]
+    [a.1, perp(a.1), b.1, perp(b.1)]
         .iter()
         .all(|&axis| delta.dot(axis).abs() < radius(a, axis) + radius(b, axis) + gap)
 }
@@ -200,14 +209,16 @@ pub(crate) fn build(
             points: line,
         })
         .collect();
-    sites
+    let mut towns: Vec<Town> = sites
         .iter()
         .enumerate()
         .filter_map(|(k, site)| {
             let side = streets.get(k).map_or(&[][..], Vec::as_slice);
             grow(terrain, sections, &roads, site, side, k as u64)
         })
-        .collect()
+        .collect();
+    super::outskirts::grow(terrain, sections, sites, &mut towns, &roads);
+    towns
 }
 
 /// One settlement's buildings as they are laid.
@@ -382,6 +393,9 @@ fn grow(
         reach,
         centre,
         radius,
+        core: buildings.len(),
         buildings,
+        props: Vec::new(),
+        lots: Vec::new(),
     })
 }

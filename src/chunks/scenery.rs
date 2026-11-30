@@ -221,9 +221,13 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
         if on_road {
             continue;
         }
-        // Nor in a town's streets and yards, nor right beside a bridge's
-        // deck, a tunnel's portal or a side road's barrier.
-        if terrain.in_town(Vec2::new(x, z), 3.0) || terrain.structures().near(Vec2::new(x, z), 7.0)
+        // Nor in a town's streets and yards, its outskirts' fields, yards
+        // and car parks, nor right beside a bridge's deck, a tunnel's portal
+        // or a side road's barrier.
+        let at = Vec2::new(x, z);
+        if terrain.in_built_up(at, 3.0)
+            || terrain.on_farmland(at)
+            || terrain.structures().near(at, 7.0)
         {
             continue;
         }

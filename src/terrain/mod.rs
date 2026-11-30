@@ -354,6 +354,32 @@ impl Terrain {
         self.towns.iter().any(|town| town.contains(p, margin))
     }
 
+    /// Whether `p` is within `margin` metres of anything built: a town's
+    /// built-up area or anything in its outskirts - a building, a prop, a
+    /// car park, a yard or a drive. Not its lawns or fields.
+    pub(crate) fn in_built_up(&self, p: Vec2, margin: f32) -> bool {
+        self.towns
+            .iter()
+            .any(|town| town.contains(p, margin) || town.occupies(p, margin))
+    }
+
+    /// Whether `p` is in a field in a town's outskirts.
+    pub(crate) fn on_farmland(&self, p: Vec2) -> bool {
+        self.towns.iter().any(|town| town.on_farmland(p))
+    }
+
+    /// What paints the ground in the rectangle `min..max` - the outskirts'
+    /// fields, lawns and car parks - for a mesh with vertices `cell` metres
+    /// apart.
+    pub(crate) fn painter(
+        &self,
+        min: Vec2,
+        max: Vec2,
+        cell: f32,
+    ) -> crate::world::settlements::Painter<'_> {
+        crate::world::settlements::Painter::new(&self.towns, min, max, cell)
+    }
+
     /// The set pieces spliced into the race circuit: its hairpins, corkscrew
     /// and switchbacks.
     pub(crate) fn circuit_features(&self) -> &[crate::world::circuit::features::Feature] {

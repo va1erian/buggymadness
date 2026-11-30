@@ -224,10 +224,10 @@ void main() {{
     vec3 facade_glow = vec3(0.0);
     // A building surface with a facade code; anything else drawn with the
     // towns (pavements, lamps) keeps the ordinary detail below.
-    float code = floor(v_color.a * 10.0 + 0.5);
-    if (facade > 0.5 && code < 9.5 && v_emissive < 0.5) {{
+    float code = floor(v_color.a * 20.0 + 0.5);
+    if (facade > 0.5 && code < 19.5 && v_emissive < 0.5) {{
         facade_shade(code, v_track, view, albedo, normal, facade_glow);
-        if (abs(code - 4.0) < 0.5) {{
+        if (abs(code - 8.0) < 0.5) {{
             // Glass carries its UV in `texcoord`, not baked lighting - the
             // whole window, frame and all, is open to the sky.
             sky_visibility = 1.0;

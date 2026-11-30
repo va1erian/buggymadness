@@ -1,0 +1,15 @@
+prop-model 1
+# A round bale of straw lying along its length, wrapped in twine.
+title Hay bale
+
+palette straw 0.78,0.66,0.38
+palette twine 0.55,0.45,0.25
+
+gloss 0.05
+material straw
+colour straw
+lathe sides=12 at=0,0.75,0  -0.6,0 -0.6,0.62 -0.56,0.72 -0.48,0.75 0.48,0.75 0.56,0.72 0.6,0.62 0.6,0
+colour twine
+hoop at=-0.3,0.75,0 normal=1,0,0 radius=0.755 r=0.015 sides=3 segments=12
+hoop at=0,0.75,0 normal=1,0,0 radius=0.755 r=0.015 sides=3 segments=12
+hoop at=0.3,0.75,0 normal=1,0,0 radius=0.755 r=0.015 sides=3 segments=12

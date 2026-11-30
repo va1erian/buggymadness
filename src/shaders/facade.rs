@@ -1,13 +1,16 @@
-//! Building facades for the world shader: plaster, brick, stone, roof tiles,
-//! timber and window glass, painted procedurally from world position.
+//! Building and prop surfaces for the world shader: plaster, brick, stone,
+//! concrete, roof tiles and roofing, timber, corrugated sheet metal, enamel
+//! paint, canvas, straw, rust, rubber and window glass, painted
+//! procedurally from world position.
 
 /// `facade_shade` and its helpers, spliced into `world_fragment` after the
 /// uniforms and the noise snippet it uses.
 ///
 /// A building vertex's alpha is a material code (`townscape::palette`'s
-/// `Code`), read as tenths: `0.2` flat roofing, `0.3` timber, `0.4` glass,
-/// `0.5` roof tiles, `0.6` dressed stone, `0.7` brick, `0.8` plaster, and
-/// `1.0` anything left as its own flat paint. Nothing is UV-mapped: each
+/// `Code`), read as twentieths: `1` corrugated metal, `3` enamel, `4` flat
+/// roofing, `5` concrete, `6` timber, `7` canvas, `8` glass, `9` straw, `10`
+/// roof tiles, `11` rust, `12` dressed stone, `13` rubber, `14` brick, `16`
+/// plaster, and `20` anything left as its own flat paint. Nothing is UV-mapped: each
 /// pattern is laid out in the face's own plane - along the wall
 /// horizontally, up it vertically, and up the slope on a roof - so a pattern
 /// follows a building however it is turned. Glass alone carries a UV, the
@@ -61,13 +64,43 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
     vec4 stain = texture2D(rock_tex, vec2(face.x / 7.0, face.y / 26.0) + vec2(0.37, 0.12));
     float weather = mix(0.88, 1.05, stain.a);
 
-    if (code < 2.5) {
+    if (code < 1.5) {
+        // Sheet metal: corrugations running up the face, each crest lit and
+        // each trough in shade, streaked by the weather.
+        float phase = face.x * (6.2832 / 0.2);
+        albedo *= mix(1.0, 0.92 + 0.1 * sin(phase), fade) * mix(0.92, 1.05, grain.r) * weather;
+        vec3 tangent = sideways > 0.2 ? vec3(-normal.z, 0.0, normal.x) / sideways : vec3(1.0, 0.0, 0.0);
+        normal = normalize(normal + tangent * cos(phase) * 0.3 * fade);
+        return 0.0;
+    }
+    if (code < 3.5) {
+        // Enamel: painted metal, a little mottled, chipped down to dark
+        // primer here and there and dulled by grime.
+        float chip = smoothstep(0.74, 0.84, texture2D(rock_tex, face * (1.0 / 0.8) + vec2(0.31, 0.57)).g);
+        albedo *= mix(0.95, 1.04, grain.g) * mix(1.0, weather, 0.6);
+        albedo = mix(albedo, vec3(0.28, 0.27, 0.26), chip * 0.7 * fade);
+        return 0.0;
+    }
+    if (code < 4.5) {
         // Flat roofing: tar and gravel.
         vec4 g = texture2D(ground_tex, face * (1.0 / 1.4));
         albedo *= mix(0.82, 1.12, g.b) * weather;
         return 0.0;
     }
-    if (code < 3.5) {
+    if (code < 5.5) {
+        // Concrete cast in panels: a fine seam where each shutter met the
+        // next, a grid of tie holes, and each pour a slightly other grey.
+        vec2 cell = face / vec2(2.4, 1.2);
+        vec2 f = fract(cell);
+        float d = min(min(f.x, 1.0 - f.x) * 2.4, min(f.y, 1.0 - f.y) * 1.2);
+        float seam = 1.0 - smoothstep(0.01, 0.03, d);
+        float hole = 1.0 - smoothstep(0.025, 0.04, length(fract(face / 0.6) - 0.5));
+        float pour = mix(0.9, 1.06, hash21(floor(cell)));
+        albedo *= pour * mix(0.9, 1.06, grain.r) * weather;
+        albedo *= 1.0 - (seam * 0.25 + hole * 0.3) * fade;
+        return 0.0;
+    }
+    if (code < 6.5) {
         // Timber: vertical boards with dark joints and a stretched grain.
         float board = face.x / 0.16;
         float joint = 1.0 - smoothstep(0.03, 0.09, min(fract(board), 1.0 - fract(board)));
@@ -77,7 +110,15 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         albedo *= 1.0 - joint * 0.45 * fade;
         return 0.0;
     }
-    if (code < 4.5) {
+    if (code < 7.5) {
+        // Canvas: stripes along the face, every other one bleached pale,
+        // and the weave over all of it.
+        float stripe = step(0.5, fract(face.x / 0.6));
+        albedo = mix(albedo, mix(albedo, vec3(0.92, 0.90, 0.85), 0.75), stripe * mix(0.5, 1.0, fade));
+        albedo *= mix(0.93, 1.05, texture2D(ground_tex, face * (1.0 / 0.35)).g) * weather;
+        return 0.0;
+    }
+    if (code < 8.5) {
         // Glass. `tex.x` is the window's own u plus twice its seed.
         float seed = floor(tex.x * 0.5);
         vec2 uv = vec2(tex.x - seed * 2.0, tex.y);
@@ -112,7 +153,15 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         albedo *= 1.0 - reflectance * 0.7;
         return 1.0 - wood;
     }
-    if (code < 5.5) {
+    if (code < 9.5) {
+        // Straw: stalks laid along the face, in streaks of lighter and
+        // darker.
+        vec4 streak = texture2D(rock_tex, vec2(face.x / 0.25, face.y / 2.5));
+        float stalk = hash21(vec2(floor(face.x / 0.035), floor(face.y / 0.45)));
+        albedo *= mix(0.8, 1.15, streak.r) * mix(1.0, mix(0.84, 1.1, stalk), fade);
+        return 0.0;
+    }
+    if (code < 10.5) {
         // Roof tiles: staggered courses up the slope, each tile's lower lip
         // lit and the strip below it in its shadow.
         float course = face.y / 0.32;
@@ -129,10 +178,25 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         normal = normalize(normal + vec3(0.0, -0.25, 0.0) * (r - 0.5) * fade);
         return 0.0;
     }
-    if (code < 7.5) {
+    if (code < 11.5) {
+        // Rust: blooms of orange-brown eating through whatever colour was
+        // there, pitted.
+        vec4 r = texture2D(rock_tex, face * (1.0 / 1.7) + vec2(0.21, 0.4));
+        float bloom = smoothstep(0.3, 0.7, r.a);
+        vec3 rusted = vec3(0.45, 0.23, 0.12) * mix(0.7, 1.2, r.r);
+        albedo = mix(albedo, rusted, bloom) * mix(0.85, 1.08, grain.b) * weather;
+        return 0.0;
+    }
+    if (code > 12.5 && code < 13.5) {
+        // Rubber: dull, scuffed, with fine grooves round it.
+        float groove = 1.0 - smoothstep(0.2, 0.5, abs(fract(face.y / 0.06) - 0.5) * 2.0);
+        albedo *= mix(0.85, 1.12, grain.g) * (1.0 - groove * 0.3 * fade);
+        return 0.0;
+    }
+    if (code < 14.5) {
         // Stone in dressed blocks, or brick in smaller ones, laid in
         // staggered courses with pale mortar between.
-        bool brick = code > 6.5;
+        bool brick = code > 13.5;
         vec2 unit = brick ? vec2(0.42, 0.16) : vec2(0.95, 0.46);
         float row = floor(face.y / unit.y);
         float column = face.x / unit.x + 0.5 * mod(row, 2.0);
@@ -146,7 +210,7 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         albedo = mix(albedo * mix(0.95, 1.03, grain.r), laid, fade) * weather;
         return 0.0;
     }
-    if (code < 8.5) {
+    if (code < 16.5) {
         // Plaster: a rough render, with rain streaks down from the eaves.
         float streak = texture2D(rock_tex, vec2(face.x / 2.6, face.y / 30.0)).a;
         albedo *= mix(0.92, 1.05, grain.r) * mix(0.9, 1.04, streak) * weather;

@@ -111,3 +111,21 @@ from 1.9 ms to 2.3 ms, and at the two stops inside the city (`race_01_low`,
 `race_02_low`) from 1.9-2.0 ms to 2.6 ms. Worst frames stayed in the same
 3-8 ms band on both. Building the towns adds about 40-130 ms of pad stamping to
 world generation (see `--settlement-stats`).
+
+The outskirts round them (suburbs, strip malls, industrial yards and
+farmland; see [World generation](world-generation.md)), measured the same way
+against the commit before them, twice each build, alternated: the mean frame
+time over the sixteen stops went from 2.56 ms to 2.90 ms, worst frames in the
+same 7-9 ms band (one 18 ms spike on a base run). A first cut that batched a
+town's whole outskirts into meshes up to a kilometre across, with props of up
+to 1 500 vertices, cost 0.8 ms everywhere; batching them by 250 m square and
+slimming the prop models brought it down to this. Seed 2's townscape, its
+outskirts included, now holds about 121 000 vertices.
+
+Building every building from its text model, and texturing every building
+and prop surface: the same tour, on a busier day for this machine (the base
+measured 2.87 ms both runs), went to 3.36-3.37 ms, worst frames still in
+the 8-9 ms band (one 16 ms spike on a base run) - about 0.15 ms more than the
+outskirts alone, for the extra texture shading and a little more geometry
+(128 000 vertices). Interpreting a model per building costs 22-29 ms of
+world generation for every town's meshes together (seeds 2 and 5).

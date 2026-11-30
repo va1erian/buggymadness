@@ -5,6 +5,9 @@ use macroquad::math::Vec3;
 
 use super::*;
 
+mod blocks;
+mod props;
+
 /// The least a model can be: everything required, one shape apiece. What
 /// tests add goes into the `carrier` part, which a strut model leaves empty.
 const MINIMAL: &str = "vehicle-model 1

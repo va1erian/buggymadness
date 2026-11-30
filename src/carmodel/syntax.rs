@@ -14,7 +14,7 @@ pub(super) struct Statement {
 }
 
 /// Every word that starts a statement. None of them can be a name.
-pub(super) const KEYWORDS: [&str; 22] = [
+pub(super) const KEYWORDS: [&str; 28] = [
     "title",
     "palette",
     "let",
@@ -37,6 +37,12 @@ pub(super) const KEYWORDS: [&str; 22] = [
     "bar",
     "poly",
     "loft",
+    "pane",
+    "material",
+    "row",
+    "stack",
+    "if",
+    "else",
 ];
 
 /// Splits a model into statements. A `#` starts a comment; an indented line
@@ -129,6 +135,8 @@ pub(super) struct Env {
     pub scalars: HashMap<String, f32>,
     pub points: HashMap<String, Vec3>,
     pub colours: HashMap<String, Vec3>,
+    /// Surface materials by name, as the vertex alpha the town shader reads.
+    pub materials: HashMap<String, f32>,
 }
 
 /// Whether `name` is usable as a name: a letter or `_`, then letters,
@@ -145,32 +153,63 @@ pub(super) fn is_name(name: &str) -> bool {
 }
 
 impl Env {
-    /// A number: factors joined by `*`, each a literal or a `let` name,
-    /// either optionally negated - `0.4`, `-hoop_z`, `brace*1.2`.
+    /// A number: terms joined by `+` and `-`, each factors joined by `*`,
+    /// `/` and `%` (remainder), each factor a literal or a `let` name,
+    /// optionally negated - `0.4`, `-hoop_z`, `brace*1.2`, `hx+0.45`,
+    /// `eaves-overhang*rise/hz`, `index%3`. No brackets: products bind
+    /// tighter than sums, and each runs left to right.
     pub fn number(&self, text: &str) -> Result<f32, String> {
-        let mut product = 1.0;
-        for factor in text.split('*') {
-            let (sign, body) = match factor.strip_prefix('-') {
-                Some(rest) => (-1.0, rest),
-                None => (1.0, factor),
-            };
-            let value = if is_name(body) {
-                *self
-                    .scalars
-                    .get(body)
-                    .ok_or_else(|| format!("no number called `{body}`"))?
-            } else {
-                body.parse::<f32>()
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(|| format!("`{text}` is not a number"))?
-            };
-            product *= sign * value;
+        let mut total = 0.0;
+        for (sign, term) in terms(text) {
+            total += sign * self.term(term, text)?;
         }
-        if !product.is_finite() {
+        if !total.is_finite() {
             return Err(format!("`{text}` is too large"));
         }
-        Ok(product)
+        Ok(total)
+    }
+
+    /// One term of [`Self::number`]: factors joined by `*`, `/` and `%`.
+    fn term(&self, term: &str, text: &str) -> Result<f32, String> {
+        let mut value = 1.0;
+        let mut op = '*';
+        let mut rest = term;
+        loop {
+            let cut = rest.find(['*', '/', '%']).unwrap_or(rest.len());
+            let factor = self.factor(&rest[..cut], text)?;
+            value = match op {
+                '*' => value * factor,
+                '/' if factor == 0.0 => return Err(format!("`{text}` divides by zero")),
+                '/' => value / factor,
+                _ if factor == 0.0 => return Err(format!("`{text}` divides by zero")),
+                _ => value.rem_euclid(factor),
+            };
+            if cut == rest.len() {
+                return Ok(value);
+            }
+            op = rest[cut..].chars().next().unwrap_or('*');
+            rest = &rest[cut + 1..];
+        }
+    }
+
+    /// A literal or a `let` name, optionally negated.
+    fn factor(&self, factor: &str, text: &str) -> Result<f32, String> {
+        let (sign, body) = match factor.strip_prefix('-') {
+            Some(rest) => (-1.0, rest),
+            None => (1.0, factor),
+        };
+        let value = if is_name(body) {
+            *self
+                .scalars
+                .get(body)
+                .ok_or_else(|| format!("no number called `{body}`"))?
+        } else {
+            body.parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("`{text}` is not a number"))?
+        };
+        Ok(sign * value)
     }
 
     fn components<const N: usize>(&self, text: &str) -> Result<[f32; N], String> {
@@ -192,8 +231,9 @@ impl Env {
             Some(rest) => (true, rest),
             None => (false, text),
         };
+        // `name+offset` only for a point's name: `hx+0.45,...` is a sum.
         let (head, offset) = match body.split_once('+') {
-            Some((head, offset)) if is_name(head) => (head, Some(offset)),
+            Some((head, offset)) if self.points.contains_key(head) => (head, Some(offset)),
             _ => (body, None),
         };
         let mut p = if is_name(head) {
@@ -233,4 +273,38 @@ impl Env {
             .ok_or_else(|| format!("no colour called `{name}`"))?;
         Ok(*colour * scale)
     }
+}
+
+/// Splits a number into its signed terms at each `+` or `-` that is not a
+/// sign: not at the start, nor straight after `*`, `/`, `%` or an exponent's
+/// `e`.
+fn terms(text: &str) -> Vec<(f32, &str)> {
+    let mut out = Vec::new();
+    let mut sign = 1.0;
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    for (i, &c) in bytes.iter().enumerate() {
+        if (c == b'+' || c == b'-') && i > start {
+            let before = bytes[i - 1];
+            // An exponent's sign: `e` straight after a literal's digits -
+            // the factor since the last operator is all digits and dots.
+            let factor = text[start..i - 1]
+                .rsplit(['*', '/', '%'])
+                .next()
+                .unwrap_or("");
+            let exponent = matches!(before, b'e' | b'E')
+                && !factor.is_empty()
+                && factor
+                    .trim_start_matches('-')
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || c == b'.');
+            if !matches!(before, b'*' | b'/' | b'%') && !exponent {
+                out.push((sign, &text[start..i]));
+                sign = if c == b'-' { -1.0 } else { 1.0 };
+                start = i + 1;
+            }
+        }
+    }
+    out.push((sign, &text[start..]));
+    out
 }

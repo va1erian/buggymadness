@@ -15,44 +15,17 @@ pub(super) const WOOD: Vec3 = Vec3::new(0.30, 0.20, 0.13);
 /// Flat roofs and rooftop plant.
 pub(super) const ROOFING: Vec3 = Vec3::new(0.30, 0.30, 0.31);
 
-/// What a building surface is made of, carried in its vertices' alpha for
-/// the world shader to paint it by - see `shaders::facade`. Read there as
-/// tenths, so each must stay a whole tenth apart from the others.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Code {
-    Roofing,
-    Timber,
-    Glass,
-    Tiles,
-    Stone,
-    Brick,
-    Plaster,
-    /// Left in its own flat paint: awnings, plant, belfry openings.
-    Paint,
-}
-
-impl Code {
-    pub(super) fn alpha(self) -> f32 {
-        match self {
-            Code::Roofing => 0.2,
-            Code::Timber => 0.3,
-            Code::Glass => 0.4,
-            Code::Tiles => 0.5,
-            Code::Stone => 0.6,
-            Code::Brick => 0.7,
-            Code::Plaster => 0.8,
-            Code::Paint => 1.0,
-        }
-    }
-
-    /// What a wall of colour `wall` is built of: brick where it is
-    /// brick-red, rendered plaster otherwise.
-    pub(super) fn for_wall(wall: Vec3) -> Code {
-        if wall.x > wall.y * 1.5 && wall.x > wall.z * 1.8 {
-            Code::Brick
-        } else {
-            Code::Plaster
-        }
+/// What a wall of colour `wall` on a building of use `kind` is built of,
+/// as a model's material name: stone for a church, sheet metal for a shed,
+/// boards for a barn, and brick where the colour is brick-red, rendered
+/// plaster otherwise.
+pub(super) fn wall_material(kind: Use, wall: Vec3) -> &'static str {
+    match kind {
+        Use::Church => "stone",
+        Use::Hangar => "metal",
+        Use::Barn => "timber",
+        _ if wall.x > wall.y * 1.5 && wall.x > wall.z * 1.8 => "brick",
+        _ => "plaster",
     }
 }
 
@@ -101,6 +74,20 @@ const BLOCKS: [Vec3; 6] = [
     Vec3::new(0.86, 0.86, 0.84),
     Vec3::new(0.50, 0.52, 0.50),
 ];
+/// Industrial sheds' sheet cladding.
+pub(super) const CLADDING: [Vec3; 5] = [
+    Vec3::new(0.70, 0.72, 0.73),
+    Vec3::new(0.42, 0.50, 0.58),
+    Vec3::new(0.40, 0.50, 0.40),
+    Vec3::new(0.78, 0.74, 0.64),
+    Vec3::new(0.55, 0.56, 0.58),
+];
+/// Barns' boarding: red, tarred and weathered.
+const BARNS: [Vec3; 3] = [
+    Vec3::new(0.52, 0.17, 0.12),
+    Vec3::new(0.20, 0.17, 0.15),
+    Vec3::new(0.48, 0.40, 0.31),
+];
 const AWNINGS: [Vec3; 5] = [
     Vec3::new(0.70, 0.12, 0.10),
     Vec3::new(0.10, 0.40, 0.25),
@@ -132,11 +119,29 @@ impl Palette {
             Use::Church => STONE * 1.25,
             Use::Block => pick(self.blocks, tone),
             Use::House | Use::Shop => pick(self.walls, tone),
+            Use::Mall => pick(self.blocks, tone),
+            Use::Hangar => pick(&CLADDING, tone),
+            Use::Barn => pick(&BARNS, tone),
         }
     }
 
     pub(super) fn roof(&self, tone: u32) -> Vec3 {
         pick(self.roofs, tone >> 8)
+    }
+
+    /// A flat roof's parapet and copings.
+    pub(super) fn trim(&self, tone: u32) -> Vec3 {
+        pick(&[STONE * 1.2, ROOFING * 1.4], tone >> 3)
+    }
+
+    /// The temperate palette, for trying a model out.
+    pub(super) fn sample() -> Self {
+        Self {
+            walls: &TEMPERATE_WALLS,
+            roofs: &TEMPERATE_ROOFS,
+            blocks: &BLOCKS,
+            awnings: &AWNINGS,
+        }
     }
 }
 
