@@ -7,7 +7,9 @@ package com.buggymadness.game;
 //   (src/input/android.rs) rather than being typed as keys, since miniquad
 //   only forwards keyboards and touches;
 // - pads coming and going are reported, so the game knows one is there;
-// - the screen stays on while racing, and fullscreen hides the system bars.
+// - the screen stays on while racing, and fullscreen hides the system bars;
+// - on a handheld with a second display (Retroid Pocket Duo), a Presentation
+//   there shows the game's sky view - see SkyScreen below.
 
 import android.app.Activity;
 import android.content.ClipData;
@@ -16,6 +18,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -277,6 +280,13 @@ class ResizingLayout
 public class MainActivity extends Activity implements InputManager.InputDeviceListener {
     private QuadSurface view;
     private InputManager inputManager;
+    private DisplayManager displayManager;
+
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) { SkyScreen.sync(MainActivity.this); }
+        @Override public void onDisplayRemoved(int displayId) { SkyScreen.sync(MainActivity.this); }
+        @Override public void onDisplayChanged(int displayId) {}
+    };
 
     static {
         System.loadLibrary("buggymadness");
@@ -300,6 +310,9 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, null);
         reportPads();
+
+        displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        displayManager.registerDisplayListener(displayListener, null);
 
         // From Android 13 the system handles Back itself and, for an app
         // targeting it, just finishes the activity - the key never reaches the
@@ -350,6 +363,7 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
         super.onResume();
         QuadNative.activityOnResume();
         reportPads();
+        SkyScreen.sync(this);
     }
 
     @Override
@@ -365,12 +379,14 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
     protected void onDestroy() {
         super.onDestroy();
         inputManager.unregisterInputDeviceListener(this);
+        displayManager.unregisterDisplayListener(displayListener);
         QuadNative.activityOnDestroy();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        SkyScreen.dismissCurrent();
         QuadNative.activityOnPause();
     }
 

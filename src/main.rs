@@ -41,6 +41,7 @@ mod records;
 mod render;
 mod ribbon;
 mod route;
+mod second_screen;
 mod shaders;
 mod storage;
 mod terrain;

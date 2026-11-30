@@ -29,4 +29,9 @@ public class QuadNative {
                                       float leftTrigger, float rightTrigger,
                                       float hatX, float hatY);
     public native static void padConnected(boolean connected);
+
+    // the second screen (src/second_screen/android.rs): the surface of the
+    // presentation on the other display, which the game draws its sky view to
+    public native static void secondarySurface(Surface surface, int width, int height);
+    public native static void secondarySurfaceGone();
 }

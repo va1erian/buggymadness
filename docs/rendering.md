@@ -250,6 +250,17 @@ residual, ridge term (see [World generation](world-generation.md)) - never a
 stored heightmap. The physics samples exactly what the renderer tessellates, so
 what you drive on is exactly what you see.
 
+## The sky view
+
+On a handheld with a second display the world is drawn a fourth time: from
+150 m straight above the car, heading up, into a small plain target (no
+multisampling, bloom, shadow or reflection pass of its own - the water shades
+from the sky). `Renderer::begin_overhead` aims it, `game/skyview.rs` draws the
+near ring, scenery and cars within 220 m of the car (no far ring or water),
+and `second_screen` reads the pixels back at 320 px and posts them to the other
+display every fourth frame. It costs nothing when there is no second display.
+`SKY_PREVIEW=1` insets it on a desktop window to look at it.
+
 ## Shader compatibility
 
 GLSL ES treats `packed` as a reserved word, and some drivers enforce it. A

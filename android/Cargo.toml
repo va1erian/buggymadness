@@ -8,6 +8,7 @@ name = "buggymadness-android"
 version = "0.1.0"
 edition = "2021"
 publish = false
+build = "../build.rs"
 
 [lib]
 name = "buggymadness"
@@ -17,6 +18,10 @@ path = "../src/main.rs"
 [dependencies]
 # Keep in step with the root `Cargo.toml`.
 macroquad = "0.4.16"
+miniz_oxide = "0.8"
+
+[build-dependencies]
+miniz_oxide = "0.8"
 
 [profile.release]
 opt-level = 3

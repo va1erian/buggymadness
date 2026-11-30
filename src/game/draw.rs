@@ -5,13 +5,13 @@ use crate::hud::HudInfo;
 use crate::{camera, config, debugview, gfx, hud, loading, perf, render, tuning};
 
 /// This frame's cars - see [`Game::buggies`].
-struct Buggies {
+pub(super) struct Buggies {
     player: render::Buggy,
     fleet: Vec<render::Buggy>,
 }
 
 impl Buggies {
-    fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
+    pub(super) fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
         with_player
             .then_some(&self.player)
             .into_iter()
@@ -19,7 +19,7 @@ impl Buggies {
     }
 
     /// Every car's rigid parts on the GPU, at their model matrices.
-    fn placed<'a>(
+    pub(super) fn placed<'a>(
         &'a self,
         models: Option<&'a render::BuggyModels>,
         with_player: bool,
@@ -89,6 +89,7 @@ impl Game {
         });
         hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
         perf::time("hud", || self.draw_interface(&camera3d));
+        perf::time("sky view", || self.draw_sky_view(time, sun, &sky, &buggies));
 
         // Declared last, but macroquad renders root_ui at the very end of the
         // frame, so the panel lands on top of the world and the HUD alike.
@@ -99,7 +100,7 @@ impl Game {
 
     /// The player's car and the CPU fleet in their current poses, detailed
     /// for being seen from `eye`.
-    fn buggies(&self, eye: Vec3) -> Buggies {
+    pub(super) fn buggies(&self, eye: Vec3) -> Buggies {
         let retained = self.buggy_models.is_some();
         let car = self.car();
         Buggies {

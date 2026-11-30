@@ -7,12 +7,21 @@ use std::{env, fs};
 
 fn main() {
     let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    // The Android package lives in `android/` and shares this script, so the
+    // assets are found from wherever the manifest is, here or one level up.
+    let manifest = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let root = [Path::new(&manifest), &Path::new(&manifest).join("..")]
+        .into_iter()
+        .find(|dir| dir.join("assets").is_dir())
+        .expect("assets/ next to the manifest or above it")
+        .to_path_buf();
     // Embedded files are named by their bare file name, so two folders
     // must never hold the same one.
     let mut seen = HashSet::new();
-    for dir in ["assets/models", "assets/textures"] {
-        println!("cargo:rerun-if-changed={dir}");
-        for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{dir}: {e}")) {
+    for name in ["models", "textures"] {
+        let dir = &root.join("assets").join(name);
+        println!("cargo:rerun-if-changed={}", dir.display());
+        for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
             let path = entry.expect("readable directory entry").path();
             if !path.is_file() {
                 continue;
