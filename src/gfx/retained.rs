@@ -55,6 +55,31 @@ impl Renderer {
             .draw_world_groups(self.pass, groups, self.world_textures());
     }
 
+    /// Draws retained world-space meshes lit - the trackside furniture and the
+    /// towns - with `facade` set for the towns' material codes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_retained_static(
+        &self,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+        meshes: Vec<&crate::gpu::GpuMesh>,
+        facade: bool,
+    ) {
+        if meshes.is_empty() {
+            return;
+        }
+        let block = self
+            .world_block(camera_position, specular, detail, sun, palette, fog_range)
+            .f3(Vec3::ZERO)
+            .f1(if facade { 1.0 } else { 0.0 });
+        self.retained
+            .draw_world_groups(self.pass, vec![(block, meshes)], self.world_textures());
+    }
+
     /// Draws retained rigid templates lit, each at its own model matrix -
     /// the buggies' bodies and wheels.
     #[allow(clippy::too_many_arguments)]

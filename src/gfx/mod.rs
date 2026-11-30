@@ -38,7 +38,16 @@ use targets::{blit, build_scene_targets, screen_size};
 /// `Tuning::shadow_distance`; widening the extent at a fixed resolution
 /// simply spends the same texel budget over more ground, coarsening shadows
 /// rather than growing the texture.
-const SHADOW_RESOLUTION: u32 = 4096;
+///
+/// A handheld's GPU is bound by fill and memory bandwidth, and 4096 squared is
+/// sixteen million texels cleared and written every frame: it gets a quarter of
+/// that, which still leaves the volume (55 m there, 85 m on a desktop) 5-8 cm a
+/// texel.
+const SHADOW_RESOLUTION: u32 = if cfg!(target_os = "android") {
+    2048
+} else {
+    4096
+};
 /// Default half-width of the area the shadow map covers, in metres - live at
 /// `Tuning::shadow_distance` from here, not read directly; see
 /// [`Renderer::shadow_pass`]. Small enough to keep the texels dense around
@@ -96,7 +105,9 @@ const SEABED_STRIDE: usize = 2;
 /// lake view it measured 2.5 ms either way, while against a scene target that
 /// is itself 1.5x oversampled a half-size buffer lands three times magnified on
 /// screen. Paying the same for visible blocks is not a trade.
-const REFLECTION_DIVISOR: u32 = 1;
+///
+/// On a handheld the pass is bound by fill instead, so there it is half size.
+const REFLECTION_DIVISOR: u32 = if cfg!(target_os = "android") { 2 } else { 1 };
 
 /// How far a bent reflection ray is followed before being projected back onto
 /// the reflection buffer, in metres.

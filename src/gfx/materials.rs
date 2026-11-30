@@ -41,7 +41,7 @@ fn compile(name: &str, vertex: &str, fragment: &str, params: MaterialParams) -> 
     match load_material(ShaderSource::Glsl { vertex, fragment }, params) {
         Ok(material) => Some(material),
         Err(error) => {
-            eprintln!("shader '{name}' failed to compile: {error}");
+            macroquad::miniquad::error!("shader '{}' failed to compile: {}", name, error);
             None
         }
     }

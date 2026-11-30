@@ -25,6 +25,8 @@ mod help;
 mod options;
 mod pause;
 mod preview;
+mod secondscreen;
+mod static_geometry;
 mod title;
 mod touch;
 mod update;
@@ -149,6 +151,8 @@ pub(crate) struct Game {
     minimap_line: Vec<Vec2>,
     /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
     water_near: Option<((i32, i32), u64, bool)>,
+    /// The course map for a handheld's second screen - see [`crate::second_screen`].
+    second_screen: crate::second_screen::SecondScreen,
     /// The buggy's rigid parts, uploaded on the first frame drawn - see
     /// [`crate::render::BuggyModels`].
     buggy_models: Option<crate::render::BuggyModels>,

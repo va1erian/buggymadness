@@ -24,7 +24,7 @@ pub(super) fn build_scene_targets(
         (height as f32 * SUPERSAMPLE) as u32,
         RenderTargetParams {
             depth: true,
-            sample_count: 4,
+            sample_count: if cfg!(target_os = "android") { 1 } else { 4 },
         },
     );
     scene.texture.set_filter(FilterMode::Linear);

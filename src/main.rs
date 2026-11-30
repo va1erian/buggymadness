@@ -41,6 +41,7 @@ mod records;
 mod render;
 mod ribbon;
 mod route;
+mod second_screen;
 mod shaders;
 mod storage;
 mod terrain;
@@ -132,8 +133,12 @@ async fn main() {
     if let Some(scale) = options.world_scale {
         world::WorldScale::set_override(scale);
     }
+    // Android has no command line, so a profiling build fixes the seed at
+    // compile time: `BM_SEED=1000 android/build.sh`.
+    let built_in_seed = option_env!("BM_SEED").and_then(|v| v.parse().ok());
     let seed = options
         .seed
+        .or(built_in_seed)
         .unwrap_or_else(|| Rng::from_clock().next_u64() % 1_000_000_000);
 
     if options.inspect {

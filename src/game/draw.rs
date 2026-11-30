@@ -5,13 +5,13 @@ use crate::hud::HudInfo;
 use crate::{camera, config, debugview, gfx, hud, loading, perf, render, tuning};
 
 /// This frame's cars - see [`Game::buggies`].
-struct Buggies {
+pub(super) struct Buggies {
     player: render::Buggy,
     fleet: Vec<render::Buggy>,
 }
 
 impl Buggies {
-    fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
+    pub(super) fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
         with_player
             .then_some(&self.player)
             .into_iter()
@@ -19,7 +19,7 @@ impl Buggies {
     }
 
     /// Every car's rigid parts on the GPU, at their model matrices.
-    fn placed<'a>(
+    pub(super) fn placed<'a>(
         &'a self,
         models: Option<&'a render::BuggyModels>,
         with_player: bool,
@@ -52,6 +52,7 @@ impl Game {
         perf::time("upload", || {
             self.chunks.upload();
             self.chunks_far.upload();
+            self.upload_static();
         });
 
         let camera3d = self.camera3d();
@@ -89,6 +90,7 @@ impl Game {
         });
         hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
         perf::time("hud", || self.draw_interface(&camera3d));
+        perf::time("second screen", || self.draw_second_screen());
 
         // Declared last, but macroquad renders root_ui at the very end of the
         // frame, so the panel lands on top of the world and the HUD alike.
@@ -99,7 +101,7 @@ impl Game {
 
     /// The player's car and the CPU fleet in their current poses, detailed
     /// for being seen from `eye`.
-    fn buggies(&self, eye: Vec3) -> Buggies {
+    pub(super) fn buggies(&self, eye: Vec3) -> Buggies {
         let retained = self.buggy_models.is_some();
         let car = self.car();
         Buggies {
@@ -135,13 +137,20 @@ impl Game {
         let extent = self.tuning.shadow_distance;
         let retained = self.renderer.retained_available();
         let ground = (!retained).then(|| self.chunks.meshes_near(focus, extent));
+        // The static meshes are drawn from the GPU when they can be.
+        let statics = (!retained).then(|| {
+            self.trackside
+                .meshes_near(focus)
+                .chain(self.townscape.meshes_within(focus, extent))
+        });
         let casters = ground
             .into_iter()
             .flatten()
-            .chain(self.trackside.meshes_near(focus))
-            .chain(self.townscape.meshes_within(focus, extent))
+            .chain(statics.into_iter().flatten())
             .chain(buggies.cars(true).map(|car| &car.mesh));
-        let retained_ground = self.chunks.gpu_near(focus, extent);
+        let mut retained_ground = self.chunks.gpu_near(focus, extent);
+        retained_ground.extend(self.trackside.gpu_within(focus, extent * 2.0));
+        retained_ground.extend(self.townscape.gpu_within(focus, extent));
         let placed = buggies.placed(self.buggy_models.as_ref(), true);
         self.renderer
             .shadow_pass(focus, casters, &retained_ground, &placed, sun, extent);
@@ -208,7 +217,14 @@ impl Game {
         if self.renderer.retained_available() {
             // The far ring too, so a distant lake mirrors the hills behind
             // it rather than empty haze.
-            let far = self.chunks_far.gpu_visible(eye, forward);
+            // A handheld skips the far ring here: a mirrored distant range is
+            // the least noticed part of the reflection and a real share of its
+            // cost.
+            let far = if cfg!(target_os = "android") {
+                Vec::new()
+            } else {
+                self.chunks_far.gpu_visible(eye, forward)
+            };
             let near = self.chunks.gpu_visible(eye, forward);
             self.renderer
                 .draw_retained_ground(eye, 0.15, 0.0, sun, sky, fog_range, far, near);
@@ -218,11 +234,7 @@ impl Game {
             }
         }
         draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
-        self.renderer
-            .bind_facades(eye, 0.3, 0.0, sun, sky, fog_range);
-        for mesh in self.townscape.meshes_within(eye, 700.0) {
-            draw_mesh(mesh);
-        }
+        self.draw_towns_reflected(eye, sun, sky, fog_range);
 
         self.renderer
             .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
@@ -265,8 +277,10 @@ impl Game {
         if self.renderer.retained_available() {
             let far = self.chunks_far.gpu_visible(eye, forward);
             let near = self.chunks.gpu_visible(eye, forward);
-            self.renderer
-                .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near);
+            perf::time("w.ground", || {
+                self.renderer
+                    .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near)
+            });
         } else {
             for mesh in self.chunks_far.meshes_visible(eye, forward) {
                 draw_mesh(mesh);
@@ -275,20 +289,12 @@ impl Game {
                 draw_mesh(mesh);
             }
         }
-        draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
+        perf::time("w.gates", || {
+            draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time))
+        });
 
-        // Trackside furniture: painted, so only a hint of surface detail.
-        self.renderer
-            .bind_world(eye, 0.3, 0.05, sun, sky, fog_range);
-        for mesh in self.trackside.meshes_near(eye) {
-            draw_mesh(mesh);
-        }
-        // The towns: plaster, brick, tiles and glass - see `shaders::facade`.
-        self.renderer
-            .bind_facades(eye, 0.35, 0.12, sun, sky, fog_range);
-        for mesh in self.townscape.meshes_near(eye) {
-            draw_mesh(mesh);
-        }
+        // Trackside furniture and the towns.
+        self.draw_static(eye, sun, sky, fog_range);
         if let Some(mesh) =
             render::start_lights_mesh(&self.course, &self.terrain, self.countdown, self.clock)
         {
@@ -301,16 +307,20 @@ impl Game {
             .bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
         let with_player =
             self.camera.mode != camera::CameraMode::Cockpit || self.screen == Screen::Preview;
-        for car in buggies.cars(with_player) {
-            draw_mesh(&car.mesh);
-        }
-        let placed = buggies.placed(self.buggy_models.as_ref(), with_player);
-        self.renderer
-            .draw_retained_placed(eye, 0.85, 0.10, sun, sky, fog_range, &placed);
+        perf::time("w.cars", || {
+            for car in buggies.cars(with_player) {
+                draw_mesh(&car.mesh);
+            }
+            let placed = buggies.placed(self.buggy_models.as_ref(), with_player);
+            self.renderer
+                .draw_retained_placed(eye, 0.85, 0.10, sun, sky, fog_range, &placed);
+        });
 
         // Then everything see-through, drawn last so it blends over the world.
-        self.renderer
-            .draw_water(&self.terrain, camera3d, time, sun, sky, fog_range);
+        perf::time("w.water", || {
+            self.renderer
+                .draw_water(&self.terrain, camera3d, time, sun, sky, fog_range)
+        });
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
@@ -319,9 +329,11 @@ impl Game {
         // Dust billboards face the camera, so they need its basis vectors.
         let forward = (camera3d.target - eye).normalize_or(Vec3::Z);
         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-        if let Some(mesh) = self.dust.mesh(right, right.cross(forward)) {
-            draw_mesh(&mesh);
-        }
+        perf::time("w.dust", || {
+            if let Some(mesh) = self.dust.mesh(right, right.cross(forward)) {
+                draw_mesh(&mesh);
+            }
+        });
 
         self.renderer.unbind();
     }

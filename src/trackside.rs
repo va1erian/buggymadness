@@ -12,6 +12,7 @@ use macroquad::models::Mesh;
 use macroquad::prelude::*;
 
 use crate::course::{Course, GRID_LANE, GRID_ROW};
+use crate::gpu::GpuMesh;
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::route::Route;
@@ -35,10 +36,13 @@ const TYRE_WALL_RADIUS: f32 = 95.0;
 pub struct Section {
     centre: Vec3,
     mesh: Mesh,
+    /// The mesh on the GPU, once [`Trackside::upload`] has put it there.
+    gpu: Option<GpuMesh>,
 }
 
 pub struct Trackside {
     sections: Vec<Section>,
+    uploaded: bool,
 }
 
 /// Signed turn per metre at `s`: positive when the road bends towards
@@ -340,13 +344,44 @@ impl Trackside {
                 Section {
                     centre: ground(terrain, c),
                     mesh: b.finish(),
+                    gpu: None,
                 }
             })
             .collect();
-        Self { sections }
+        Self {
+            sections,
+            uploaded: false,
+        }
     }
 
-    /// The sections near enough to `eye` to be worth drawing.
+    /// Puts every section on the GPU, once: they never change, so drawing
+    /// them from there beats re-sending their vertices every pass.
+    pub fn upload(&mut self) {
+        if self.uploaded {
+            return;
+        }
+        self.uploaded = true;
+        for section in &mut self.sections {
+            section.gpu = GpuMesh::upload(&section.mesh, None);
+        }
+    }
+
+    /// The GPU copies of the sections near enough to `eye` to be worth drawing.
+    pub fn gpu_near(&self, eye: Vec3) -> Vec<&GpuMesh> {
+        self.gpu_within(eye, DRAW_DISTANCE)
+    }
+
+    /// The GPU copies of the sections within `distance` of `eye`.
+    pub fn gpu_within(&self, eye: Vec3, distance: f32) -> Vec<&GpuMesh> {
+        self.sections
+            .iter()
+            .filter(move |s| s.centre.distance(eye) < distance + SECTION)
+            .filter_map(|s| s.gpu.as_ref())
+            .collect()
+    }
+
+    /// The sections near enough to `eye` to be worth drawing, as plain meshes
+    /// for a machine without the retained pipeline.
     pub fn meshes_near(&self, eye: Vec3) -> impl Iterator<Item = &Mesh> {
         self.sections
             .iter()

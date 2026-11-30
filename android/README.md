@@ -10,7 +10,8 @@ No Gradle: `build.sh` compiles the Rust with `cargo-ndk`, the Java glue with
 | --- | --- |
 | `Cargo.toml` | A `cdylib` package over `../src/main.rs`, so desktop builds and CI never see it |
 | `java/MainActivity.java` | miniquad's stock activity, plus the gamepad bridge, keep-screen-on and immersive fullscreen |
-| `java/QuadNative.java` | The native methods - miniquad's, and the game's `padButton` / `padAxes` / `padConnected` |
+| `java/QuadNative.java` | The native methods - miniquad's, and the game's `padButton` / `padAxes` / `padConnected` / `secondarySurface` |
+| `java/SkyScreen.java` | A `Presentation` on a second display, for the course map |
 | `AndroidManifest.xml` | Landscape, GLES 2, touchscreen and gamepad both optional |
 | `res/drawable/icon.xml` | The launcher icon, as a vector |
 | `build.sh` | Builds, signs, and optionally installs and runs the APK |
@@ -20,6 +21,19 @@ the same `PadInput` values gilrs does on desktop - gilrs has no Android
 backend - so rebinding, the options screen and the prompts work unchanged.
 Touch input is `src/input/touch.rs` (the driving pad and tap detection) and
 `src/game/touch.rs` (each screen's buttons, which stand in for its keys).
+
+## Second screen
+
+On a handheld with two displays (Retroid Pocket Duo) the game stays on the
+display the app launched on, and `SkyScreen` puts a `Presentation` on the other
+one. The game paints a flat course map of the whole circuit once per race on
+the CPU (`src/second_screen/`), lays the car markers over it, and copies it
+onto that presentation's surface through an `ANativeWindow` when a marker has
+moved (at most 20 times a second). No GL work or readback. Without a second display none of this runs. If the two screens come out the
+wrong way round, launch the app on the other one:
+`adb shell am start --display <id> -n com.buggymadness.game/.MainActivity`.
+
+On desktop, `SKY_PREVIEW=1` insets the same map in the corner of the window.
 
 ## Building
 

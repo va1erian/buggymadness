@@ -15,14 +15,14 @@ uniform float shadow_normal_offset;
 
 varying highp vec3 v_world;
 varying highp vec3 v_normal;
-varying lowp vec4 v_color;
-varying lowp vec2 v_baked;
-varying lowp float v_emissive;
+varying highp vec4 v_color;
+varying highp vec2 v_baked;
+varying highp float v_emissive;
 varying highp float v_depth;
 varying highp vec4 v_light_space;
 varying highp vec2 v_track;
-varying lowp float v_is_track;
-varying lowp float v_gloss;
+varying highp float v_is_track;
+varying highp float v_gloss;
 
 void main() {
     highp vec4 world = Model * vec4(position, 1.0);
@@ -34,10 +34,10 @@ void main() {
     float track = step(normal.w, -0.5);
     v_is_track = track;
     v_track = texcoord;
-    float packed = max(-normal.w - 1.0, 0.0);
-    float shade_steps = floor(packed * 0.5 + 0.001);
+    float track_code = max(-normal.w - 1.0, 0.0);
+    float shade_steps = floor(track_code * 0.5 + 0.001);
     float tunnel = shade_steps / 8.0;
-    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, packed - 2.0 * shade_steps);
+    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, track_code - 2.0 * shade_steps);
     v_baked = mix(texcoord, track_baked, track);
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
@@ -95,14 +95,14 @@ precision highp float;
 
 varying highp vec3 v_world;
 varying highp vec3 v_normal;
-varying lowp vec4 v_color;
-varying lowp vec2 v_baked;
-varying lowp float v_emissive;
+varying highp vec4 v_color;
+varying highp vec2 v_baked;
+varying highp float v_emissive;
 varying highp float v_depth;
 varying highp vec4 v_light_space;
 varying highp vec2 v_track;
-varying lowp float v_is_track;
-varying lowp float v_gloss;
+varying highp float v_is_track;
+varying highp float v_gloss;
 
 uniform sampler2D Texture;
 uniform sampler2D shadow_map;
@@ -233,7 +233,10 @@ void main() {{
             sky_visibility = 1.0;
             sun_visibility = 1.0;
         }}
-    }} else if (detail_strength > 0.002) {{
+    }} else if (detail_strength > 0.002 && v_depth < 350.0) {{
+        // Past 350 m `detail_fade` is zero and this whole block would be
+        // thrown away, so it is not run: the texture reads are the cost of
+        // every distant pixel otherwise.
         highp vec2 p = v_world.xz;
         float te = 1.0 / 256.0;
         // Broad stains everywhere, so no tile ever reads as a repeat.
@@ -250,8 +253,12 @@ void main() {{
             float alat = abs(lat);
             vec2 au = p * (1.0 / 2.4);
             vec4 agg = texture2D(rock_tex, au);
-            vec4 aggx = texture2D(rock_tex, au + vec2(te, 0.0));
-            vec4 aggz = texture2D(rock_tex, au + vec2(0.0, te));
+            vec4 aggx = agg;
+            vec4 aggz = agg;
+            if (bump_fade > 0.0) {{
+                aggx = texture2D(rock_tex, au + vec2(te, 0.0));
+                aggz = texture2D(rock_tex, au + vec2(0.0, te));
+            }}
             vec3 c = vec3(0.17, 0.17, 0.18) * (0.78 + 0.5 * agg.g) * macro;
             // Rubber laid down along the racing line, dust towards the edges.
             c *= 1.0 - 0.14 * (1.0 - smoothstep(1.5, 6.0, alat));
@@ -264,8 +271,12 @@ void main() {{
             float dirt = clamp(v_color.a / 0.85, 0.0, 1.0);
             vec2 gu = p * (1.0 / 3.2);
             vec4 g = texture2D(ground_tex, gu);
-            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
-            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 gx = g;
+            vec4 gz = g;
+            if (bump_fade > 0.0) {{
+                gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+                gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            }}
             float stones = smoothstep(0.15, 0.7, g.b);
             vec3 earth = vec3(0.44, 0.35, 0.25) * mix(0.82, 1.14, g.r * 0.5 + stones * 0.5) * macro;
             float rut = 1.0 - smoothstep(0.3, 1.1, abs(alat - 2.4));
@@ -310,8 +321,12 @@ void main() {{
             // the ground's own look.
             vec2 gu = p * (1.0 / 3.2);
             vec4 g = texture2D(ground_tex, gu);
-            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
-            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 gx = g;
+            vec4 gz = g;
+            if (bump_fade > 0.0) {{
+                gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+                gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            }}
             float verge = 1.0 - smoothstep(0.0, 0.6, road_weight);
             float stones = smoothstep(0.15, 0.7, g.b);
             albedo *= mix(0.84, 1.12, g.r * 0.5 + stones * 0.5) * macro;
@@ -327,8 +342,12 @@ void main() {{
         }} else {{
             vec2 gu = p * (1.0 / 6.0);
             vec4 g = texture2D(ground_tex, gu);
-            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
-            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 gx = g;
+            vec4 gz = g;
+            if (bump_fade > 0.0) {{
+                gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+                gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            }}
             vec4 g2 = texture2D(ground_tex, p * (1.0 / 27.0) + vec2(0.31, 0.77));
 
             float greenness = clamp((albedo.g - max(albedo.r * 0.92, albedo.b)) * 6.0, 0.0, 1.0);
@@ -347,15 +366,23 @@ void main() {{
             float dry = clamp((albedo.r - albedo.g) * 8.0, 0.0, 1.0);
             dirt *= 1.0 - g2.a * 0.22 * dry;
             // Sand: wind ripples.
-            vec4 ripples = texture2D(rock_tex, vec2(p.x + p.y * 0.35, p.y - p.x * 0.35) * (1.0 / 7.0));
-            vec3 sandy = albedo * mix(0.86, 1.08, ripples.b) * mix(0.95, 1.04, g.r);
+            // Only sand reads the ripples: most ground is not.
+            vec3 sandy = albedo;
+            if (sand > 0.0) {{
+                vec4 ripples = texture2D(rock_tex, vec2(p.x + p.y * 0.35, p.y - p.x * 0.35) * (1.0 / 7.0));
+                sandy = albedo * mix(0.86, 1.08, ripples.b) * mix(0.95, 1.04, g.r);
+            }}
 
             vec3 c = grass * greenness * (1.0 - sand) + dirt * soil + sandy * sand;
             // Steep ground: rock strata, projected from the side.
-            vec2 ru = abs(normal.x) > abs(normal.z) ? v_world.zy : v_world.xy;
-            vec4 r = texture2D(rock_tex, ru * vec2(1.0 / 16.0, 1.0 / 7.0));
-            vec3 stone = albedo * (0.58 + 0.8 * r.r) * mix(0.9, 1.05, g.r);
-            albedo = mix(c, stone, rock) * macro;
+            // Only steep ground shows strata.
+            if (rock > 0.0) {{
+                vec2 ru = abs(normal.x) > abs(normal.z) ? v_world.zy : v_world.xy;
+                vec4 r = texture2D(rock_tex, ru * vec2(1.0 / 16.0, 1.0 / 7.0));
+                vec3 stone = albedo * (0.58 + 0.8 * r.r) * mix(0.9, 1.05, g.r);
+                c = mix(c, stone, rock);
+            }}
+            albedo = c * macro;
 
             vec4 w = vec4(0.35, 0.6, 0.25, -0.35) * (1.0 - sand) * (1.0 - rock)
                    + vec4(0.25, 0.0, 0.0, 0.0) * sand;
@@ -377,10 +404,12 @@ void main() {{
     // fading in exactly where the close-up detail has faded out.
     if (v_is_track < 0.5 && !on_road && detail_strength > 0.5) {{
         float far_t = clamp((v_depth - 150.0) / 500.0, 0.0, 1.0);
-        vec4 big = texture2D(rock_tex, v_world.xz * (1.0 / 730.0) + vec2(0.37, 0.11));
-        vec4 mid = texture2D(rock_tex, v_world.xz * (1.0 / 190.0) + vec2(0.61, 0.83));
-        float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, mid.g);
-        albedo *= mix(1.0, patches, far_t);
+        if (far_t > 0.0) {{
+            vec4 big = texture2D(rock_tex, v_world.xz * (1.0 / 730.0) + vec2(0.37, 0.11));
+            vec4 mid = texture2D(rock_tex, v_world.xz * (1.0 / 190.0) + vec2(0.61, 0.83));
+            float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, mid.g);
+            albedo *= mix(1.0, patches, far_t);
+        }}
     }}
 
     // Hemisphere ambient: sky above, warm bounce off the ground below, scaled

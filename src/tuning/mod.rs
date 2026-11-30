@@ -18,9 +18,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use macroquad::hash;
-use macroquad::math::vec2;
-use macroquad::ui::{root_ui, widgets};
+mod panel;
+pub use panel::draw_panel;
 
 const FILE_NAME: &str = "tuning.txt";
 /// First line of a saved file. Bumped when a default changed for a reason
@@ -357,10 +356,29 @@ impl Tuning {
         )
     }
 
+    /// The defaults on this platform. A handheld's GPU pays for every pass, so
+    /// there far fewer tiles are drawn, scenery stops sooner and the shadow
+    /// volume is tighter. Saved settings and the panel's reset both use these.
+    fn platform_default() -> Self {
+        let mut tuning = Self::default();
+        if cfg!(target_os = "android") {
+            tuning.handheld();
+        }
+        tuning
+    }
+
+    /// The draw distances a handheld gets - see [`Self::platform_default`].
+    fn handheld(&mut self) {
+        self.near_view_radius = 4.0;
+        self.scenery_view_radius = 230.0;
+        self.far_view_radius = 8.0;
+        self.shadow_distance = 55.0;
+    }
+
     /// Loads a saved set, falling back to the defaults for anything missing so
     /// a file written by an older build still works.
     pub fn load() -> Self {
-        let mut tuning = Self::default();
+        let mut tuning = Self::platform_default();
         let Ok(text) = fs::read_to_string(path()) else {
             return tuning;
         };
@@ -408,77 +426,5 @@ fn path() -> PathBuf {
     crate::storage::data_path(FILE_NAME)
 }
 
-/// Fields that count something rather than measure it, so a fractional value
-/// on the slider would be meaningless. Snapped to whole numbers as they are
-/// dragged rather than left to land wherever the mouse does.
-const INTEGER_FIELDS: &[&str] = &[
-    "cpu_driver_count",
-    "car",
-    "near_view_radius",
-    "far_view_radius",
-];
-
-/// Draws the tuning panel, editing `tuning` in place.
-///
-/// macroquad renders `root_ui` at the very end of the frame, so this can be
-/// called at any point and still lands on top of the world and the HUD.
-pub fn draw_panel(tuning: &mut Tuning) {
-    let mut save = false;
-    let mut reload = false;
-    let mut reset = false;
-
-    widgets::Window::new(hash!(), vec2(20.0, 130.0), vec2(430.0, 560.0))
-        .label("Tuning  [F2]")
-        .titlebar(true)
-        .ui(&mut root_ui(), |ui| {
-            // The slider knob is only eight pixels wide and clicking the track
-            // does nothing, which is easy to mistake for a panel that is not
-            // wired up. The value box beside it is the reliable way in.
-            ui.label(None, "type a value in the box, or drag");
-            ui.label(None, "the small square on the slider");
-            ui.separator();
-
-            if ui.button(None, "Save") {
-                save = true;
-            }
-            ui.same_line(0.0);
-            if ui.button(None, "Reload") {
-                reload = true;
-            }
-            ui.same_line(0.0);
-            if ui.button(None, "Defaults") {
-                reset = true;
-            }
-            ui.separator();
-
-            // Fields arrive grouped, so a heading is emitted whenever the group
-            // name changes rather than by walking a separate list of sections.
-            let mut current = "";
-            for field in tuning.fields() {
-                if field.group != current {
-                    current = field.group;
-                    ui.separator();
-                    ui.label(None, current);
-                }
-                ui.slider(
-                    hash!(field.name),
-                    field.label,
-                    field.min..field.max,
-                    field.value,
-                );
-                if INTEGER_FIELDS.contains(&field.name) {
-                    *field.value = field.value.round();
-                }
-            }
-        });
-
-    if save {
-        tuning.save();
-    }
-    if reload {
-        *tuning = Tuning::load();
-    }
-    if reset {
-        *tuning = Tuning::default();
-    }
-}
+#[cfg(test)]
+mod tests;

@@ -27,6 +27,46 @@ of the above can be A/B'd within one binary. `--spawn-at x,y,z,yaw,pitch
 --shot` saves one screenshot from exactly that pose (the five numbers a
 screenshot's own filename carries) and exits.
 
+## On a handheld (Retroid Pocket Duo)
+
+Android has no command line or environment, so both switches are read at
+compile time. Build and install with the seed fixed and the profiler on:
+
+```bash
+BM_SEED=1000 PERF_LOG=1 android/build.sh install
+adb logcat -s SAPP | grep "perf:"       # one line a second, as on desktop
+```
+
+Always fix the seed: the water, towns and scenery in view change what the
+frame costs far more than any tweak does. Tap PREVIEW then RACE and read the
+lines after the car has settled.
+
+`PERF_SYNC=1` (also compile time) waits for the GPU at the end of every timed
+section. Without it a section's time is only what the CPU spent submitting, and
+the driver blocks wherever its queue happens to fill - `present` and the cars
+looked like the cost when the terrain, reflection and 4x MSAA were. Use it to
+compare sections, not for the fps.
+
+Seed 1000, 1920x1080, the race start, real fps and the worst frame:
+
+| Change | fps | worst |
+| --- | --- | --- |
+| Starting point (sky view off) | 20 | 51 ms |
+| Shadow map 2048, half-size reflection | 23 | 46 ms |
+| Shorter draw, scenery and shadow distances (`Tuning::handheld`) | 27 | 40 ms |
+| Trackside and towns drawn retained (no per-pass `draw_mesh`) | 30 | 34 ms |
+| Terrain shader skips unused detail taps | 35 | 29 ms |
+| No MSAA on the scene target | 44 | 24 ms |
+| No far ring in the reflection pass | 45 | 23 ms |
+
+What did not help: a 0.75 render scale (45 to 46 fps, and a softer image), and
+the live sky view, which hitched every fourth frame (about 40 ms to read its
+pixels back) and is replaced by a CPU-drawn course map with no GPU cost. With a trivial fragment shader the terrain still cost about
+8 ms of its 17, so the other half is geometry - the reason the draw distances
+matter as much as the shader.
+
+See also [duo-profiling.md](duo-profiling.md) for the one-shot script and device setup.
+
 ## Comparing against an older commit
 
 `--no-ribbon` only undoes the mesher; the road *stamp* changed too. For a true
