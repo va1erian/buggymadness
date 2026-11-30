@@ -20,7 +20,6 @@ use crate::terrain::Terrain;
 mod lighting;
 mod materials;
 mod meshes;
-mod overhead;
 mod passes;
 mod retained;
 mod targets;
@@ -145,8 +144,6 @@ pub struct Renderer {
     /// Whether [`Renderer::begin_reflection`] has filled that buffer. Until it
     /// has, the water falls back to shading its reflection from the sky.
     reflection_ready: bool,
-    /// The world from above for the second screen - see [`Renderer::begin_overhead`].
-    overhead: Option<RenderTarget>,
     /// World height below which lit geometry is discarded. Only the reflection
     /// pass sets this; every other pass leaves it far under the terrain.
     clip_height: f32,
@@ -237,7 +234,6 @@ impl Renderer {
             shadow_map,
             reflection,
             reflection_ready: false,
-            overhead: None,
             clip_height: NO_CLIP,
             light_matrix: Mat4::IDENTITY,
             shadow_extent: SHADOW_EXTENT,

@@ -178,7 +178,7 @@ impl Game {
             mouse_freed: false,
             want_screenshot: false,
             water_near: None,
-            sky_view: Default::default(),
+            second_screen: Default::default(),
             buggy_models: None,
             minimap_line: Vec::new(),
             loading: None,
@@ -265,6 +265,7 @@ impl Game {
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
         self.paint_track();
+        self.second_screen.reset();
         let route = &self.course.route;
         self.minimap_line = (0..)
             .map(|i| i as f32 * 12.0)

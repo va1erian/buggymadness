@@ -43,8 +43,9 @@ lines after the car has settled.
 
 First numbers (seed 1000, 1920x1080, the race start): about 19 fps. Per frame,
 CPU side: world 12 ms, present (bloom and tone map) 9, shadow 6, reflection
-5-6, update 3, and the sky view 9 on average - 40 ms on the one frame in four
-it runs, because reading its pixels back waits for the GPU. Without the sky
+5-6, update 3, and the live sky view (since replaced by a CPU-drawn course
+map, which has no GPU cost) 9 on average - 40 ms on the one frame in four
+it ran, because reading its pixels back waits for the GPU. Without the sky
 view: 20 fps and a steady 50 ms. Those section times are submit times, so the
 frame being GPU-bound shows up as the ~10 ms the sections do not account for.
 

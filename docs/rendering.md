@@ -250,16 +250,22 @@ residual, ridge term (see [World generation](world-generation.md)) - never a
 stored heightmap. The physics samples exactly what the renderer tessellates, so
 what you drive on is exactly what you see.
 
-## The sky view
+## The second screen's course map
 
-On a handheld with a second display the world is drawn a fourth time: from
-150 m straight above the car, heading up, into a small plain target (no
-multisampling, bloom, shadow or reflection pass of its own - the water shades
-from the sky). `Renderer::begin_overhead` aims it, `game/skyview.rs` draws the
-near ring, scenery and cars within 220 m of the car (no far ring or water),
-and `second_screen` reads the pixels back at 320 px and posts them to the other
-display every fourth frame. It costs nothing when there is no second display.
-`SKY_PREVIEW=1` insets it on a desktop window to look at it.
+On a handheld with a second display the bottom screen shows a flat, north-up
+map of the whole circuit, Mario Kart DS style. There is no GPU work for it: a
+live 3D top-down pass cost a ~40 ms hitch every few frames on the Duo (the
+readback waits for the GPU), so it was dropped. Instead, once per race
+(`Game::draw_second_screen` builds it on the first frame the race is on),
+`second_screen/basemap.rs` paints a 320x240 image on the CPU: terrain height
+sampled per pixel and tinted (water blue by depth, green to tan to snow by
+height, lit from the north-west), the road network, a dot per building, and
+the lap as a yellow ribbon. Every frame after that `CourseMap::compose` copies
+that image and lays the target, rival and player markers over it - and reports
+whether any marker moved to another pixel. Only then, and at most 20 times a
+second, the pixels are copied to the other display's `ANativeWindow`. Nothing is
+drawn when there is no second display. `SKY_PREVIEW=1` insets the map on a
+desktop window to look at it.
 
 ## Shader compatibility
 

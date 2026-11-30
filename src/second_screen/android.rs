@@ -84,7 +84,7 @@ pub(super) fn submit(width: u32, height: u32, rgba: &[u8]) {
             let rows = h.min(buffer.height) as usize;
             let row = (w.min(buffer.width) * 4) as usize;
             for y in 0..rows {
-                let from = &rgba[(h as usize - 1 - y) * width as usize * 4..][..row];
+                let from = &rgba[y * width as usize * 4..][..row];
                 let to = buffer.bits.add(y * buffer.stride as usize * 4);
                 std::ptr::copy_nonoverlapping(from.as_ptr(), to, row);
             }

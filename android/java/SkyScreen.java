@@ -1,7 +1,7 @@
 package com.buggymadness.game;
 
 // The second display of a handheld with two (Retroid Pocket Duo): a
-// Presentation holding one surface, which the game draws its sky view to
+// Presentation holding one surface, which the game draws its course map to
 // (src/second_screen/android.rs). The activity keeps it in step with the
 // displays that come and go through sync() and dismissCurrent().
 
@@ -64,7 +64,7 @@ class SkyScreen extends Presentation implements SurfaceHolder.Callback {
         return null;
     }
 
-    /** Puts the sky view on the other display, or takes it down when that is gone. */
+    /** Puts the course map on the other display, or takes it down when that is gone. */
     static void sync(final Activity activity) {
         activity.runOnUiThread(new Runnable() {
             @Override

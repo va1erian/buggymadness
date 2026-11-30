@@ -1,106 +1,133 @@
-//! The second screen: where the bird's-eye view of the race goes on a handheld with two displays.
+//! The second screen: where a course map of the race goes on a handheld with two displays.
 //!
-//! The game draws its sky view into a small offscreen target and hands the
-//! pixels to a sink - on Android, the surface of a `Presentation` on the
-//! other display (see `android/java/MainActivity.java`). On other platforms
-//! there is no second display, so nothing is drawn unless `SKY_PREVIEW=1`
-//! asks for the view as an inset, for looking at it on a desktop.
+//! Once per race the whole circuit is drawn on the CPU into a small still
+//! image - relief, water, roads, towns, the lap (see [`CourseMap`]). Each
+//! frame after that only the cars are laid over it, and the result is handed
+//! to a sink - on Android, the surface of a `Presentation` on the other
+//! display (see `android/java/MainActivity.java`) - when something moved.
+//! There is no GPU work and no readback. On other platforms there is no second
+//! display, so nothing is drawn unless `SKY_PREVIEW=1` asks for the map as an
+//! inset, for looking at it on a desktop.
 
 use macroquad::prelude::*;
 
 #[cfg(target_os = "android")]
 mod android;
+mod basemap;
+mod coursemap;
+mod frame;
 mod sink;
 
-/// Longest side, in pixels, the sky view is rendered at. The display scales it
-/// up; it is small because the pass is a second run over the visible world.
-const LONG_SIDE: f32 = 320.0;
-/// The sky view is redrawn every this many frames.
-const EVERY: u32 = 4;
-/// Metres above the car the view looks down from.
-const HEIGHT: f32 = 150.0;
-/// Vertical field of view of the sky camera, radians.
-const FOV: f32 = 0.9;
-/// Size of the desktop preview, standing in for the bottom display.
-const PREVIEW_SIZE: (f32, f32) = (640.0, 480.0);
+use coursemap::CourseMap;
+pub use coursemap::Markers;
 
-/// Whether the live sky view is drawn at all. Off: it costs a hitch every
-/// few frames on the Duo (see `docs/performance.md`) and is to be replaced by a
-/// cheap prerendered map.
-const ENABLED: bool = false;
+/// Longest side, in pixels, the map is drawn at. The display scales it up.
+const LONG_SIDE: f32 = 320.0;
+/// The map is posted at most this often, in seconds, however fast the cars move.
+const MIN_GAP: f64 = 1.0 / 20.0;
+/// Size of the desktop preview's stand-in display, as a share of the window's width.
+const PREVIEW_WIDTH: f32 = 0.3;
+/// The desktop preview's stand-in display, in pixels.
+const PREVIEW_DISPLAY: (f32, f32) = (640.0, 480.0);
 
 /// Whether the desktop preview inset was asked for.
 fn preview() -> bool {
     !cfg!(target_os = "android") && std::env::var("SKY_PREVIEW").is_ok_and(|v| v != "0")
 }
 
-/// What the second screen needs from the game each frame.
+/// What the second screen needs from the game.
 #[derive(Default)]
-pub struct SkyView {
-    frames: u32,
+pub struct SecondScreen {
+    map: Option<CourseMap>,
+    /// When the map was last posted, in seconds of game time.
+    posted: f64,
+    /// The inset's texture, on the desktop.
+    texture: Option<Texture2D>,
+    /// A change not yet posted, held back by [`MIN_GAP`].
+    dirty: bool,
 }
 
-impl SkyView {
-    /// The size to render this frame at, or `None` if there is no screen to
-    /// show it on or this frame is skipped.
-    pub fn wanted(&mut self) -> Option<(u32, u32)> {
-        if !ENABLED {
-            return None;
-        }
+impl SecondScreen {
+    /// Forgets the map: a new race has a new circuit.
+    pub fn reset(&mut self) {
+        self.map = None;
+        self.texture = None;
+    }
+
+    /// The size to draw the map at, or `None` if there is no screen to show it on.
+    pub fn wanted(&self) -> Option<(u32, u32)> {
         if preview() {
-            // An inset has to be redrawn every frame to stay on screen.
-            return Some(target_size(PREVIEW_SIZE.0, PREVIEW_SIZE.1));
+            return Some(target_size(PREVIEW_DISPLAY.0, PREVIEW_DISPLAY.1));
         }
         let (w, h) = sink::display_size()?;
-        self.frames = self.frames.wrapping_add(1);
-        if !self.frames.is_multiple_of(EVERY) {
-            return None;
-        }
         Some(target_size(w, h))
     }
 
-    /// The camera that looks straight down at `car`, with `heading` (a
-    /// horizontal direction) at the top of the screen.
-    pub fn camera(car: Vec3, heading: Vec3, size: (u32, u32), far: f32) -> Camera3D {
-        let up = Vec3::new(heading.x, 0.0, heading.z).normalize_or(Vec3::NEG_Z);
-        Camera3D {
-            position: car + Vec3::Y * HEIGHT,
-            target: car,
-            up,
-            fovy: FOV,
-            aspect: Some(size.0 as f32 / size.1 as f32),
-            z_near: 1.0,
-            z_far: far,
-            ..Default::default()
-        }
+    /// Whether the map exists at `size`.
+    pub fn has_map(&self, size: (u32, u32)) -> bool {
+        self.map.as_ref().is_some_and(|m| m.size() == size)
     }
 
-    /// Sends a finished frame to the second screen, or insets it on the
-    /// desktop preview.
-    pub fn present(&self, target: &RenderTarget) {
+    /// Draws the map of the lap `lap`, `size` pixels across.
+    pub fn build(
+        &mut self,
+        size: (u32, u32),
+        lap: &[Vec2],
+        roads: &[Vec<Vec2>],
+        buildings: &[Vec2],
+        height: &dyn Fn(Vec2) -> f32,
+    ) {
+        self.map = CourseMap::build(size.0, size.1, lap, roads, buildings, height);
+        self.texture = None;
+        self.dirty = true;
+    }
+
+    /// Shows the map with `markers` on it: posts it to the second screen if
+    /// anything moved since the last post, or insets it on the desktop preview.
+    pub fn show(&mut self, markers: &Markers) {
+        let Some(map) = self.map.as_mut() else {
+            return;
+        };
+        self.dirty |= map.compose(markers);
+        let (w, h) = map.size();
         if preview() {
-            let (w, h) = (screen_width() * 0.3, screen_width() * 0.3 * 0.75);
-            let (x, y) = (screen_width() - w - 12.0, screen_height() - h - 12.0);
+            let texture = self.texture.get_or_insert_with(|| {
+                let t = Texture2D::from_rgba8(w as u16, h as u16, map.image());
+                t.set_filter(FilterMode::Linear);
+                t
+            });
+            if std::mem::take(&mut self.dirty) {
+                texture.update(&Image {
+                    bytes: map.image().to_vec(),
+                    width: w as u16,
+                    height: h as u16,
+                });
+            }
+            let (dw, dh) = (
+                screen_width() * PREVIEW_WIDTH,
+                screen_width() * PREVIEW_WIDTH * h as f32 / w as f32,
+            );
+            let (x, y) = (screen_width() - dw - 12.0, screen_height() - dh - 12.0);
             draw_texture_ex(
-                &target.texture,
+                texture,
                 x,
                 y,
                 WHITE,
                 DrawTextureParams {
-                    dest_size: Some(vec2(w, h)),
-                    flip_y: true,
+                    dest_size: Some(vec2(dw, dh)),
                     ..Default::default()
                 },
             );
-            draw_rectangle_lines(x, y, w, h, 2.0, WHITE);
-        } else {
-            let image = target.texture.get_texture_data();
-            sink::submit(image.width as u32, image.height as u32, &image.bytes);
+            draw_rectangle_lines(x, y, dw, dh, 2.0, WHITE);
+        } else if self.dirty && get_time() - self.posted >= MIN_GAP {
+            self.dirty = false;
+            self.posted = get_time();
+            sink::submit(w, h, map.image());
         }
     }
 }
 
-/// The render size for a display of `w` by `h` pixels: its aspect, with the
+/// The map size for a display of `w` by `h` pixels: its aspect, with the
 /// long side at most [`LONG_SIDE`].
 fn target_size(w: f32, h: f32) -> (u32, u32) {
     let scale = (LONG_SIDE / w.max(h)).min(1.0);
@@ -116,13 +143,5 @@ mod tests {
         assert_eq!(target_size(1280.0, 960.0), (320, 240));
         assert_eq!(target_size(160.0, 120.0), (160, 120));
         assert_eq!(target_size(960.0, 1280.0), (240, 320));
-    }
-
-    #[test]
-    fn camera_looks_down_with_heading_up() {
-        let c = SkyView::camera(Vec3::ZERO, Vec3::new(1.0, 0.3, 0.0), (400, 300), 2000.0);
-        assert_eq!(c.target, Vec3::ZERO);
-        assert_eq!(c.position.y, HEIGHT);
-        assert_eq!(c.up, Vec3::X);
     }
 }
