@@ -27,6 +27,27 @@ of the above can be A/B'd within one binary. `--spawn-at x,y,z,yaw,pitch
 --shot` saves one screenshot from exactly that pose (the five numbers a
 screenshot's own filename carries) and exits.
 
+## On a handheld (Retroid Pocket Duo)
+
+Android has no command line or environment, so both switches are read at
+compile time. Build and install with the seed fixed and the profiler on:
+
+```bash
+BM_SEED=1000 PERF_LOG=1 android/build.sh install
+adb logcat -s SAPP | grep "perf:"       # one line a second, as on desktop
+```
+
+Always fix the seed: the water, towns and scenery in view change what the
+frame costs far more than any tweak does. Tap PREVIEW then RACE and read the
+lines after the car has settled.
+
+First numbers (seed 1000, 1920x1080, the race start): about 19 fps. Per frame,
+CPU side: world 12 ms, present (bloom and tone map) 9, shadow 6, reflection
+5-6, update 3, and the sky view 9 on average - 40 ms on the one frame in four
+it runs, because reading its pixels back waits for the GPU. Without the sky
+view: 20 fps and a steady 50 ms. Those section times are submit times, so the
+frame being GPU-bound shows up as the ~10 ms the sections do not account for.
+
 ## Comparing against an older commit
 
 `--no-ribbon` only undoes the mesher; the road *stamp* changed too. For a true
