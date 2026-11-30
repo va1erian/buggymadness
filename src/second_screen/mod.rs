@@ -24,6 +24,11 @@ const FOV: f32 = 0.9;
 /// Size of the desktop preview, standing in for the bottom display.
 const PREVIEW_SIZE: (f32, f32) = (640.0, 480.0);
 
+/// Whether the live sky view is drawn at all. Off: it costs a hitch every
+/// few frames on the Duo (see `docs/performance.md`) and is to be replaced by a
+/// cheap prerendered map.
+const ENABLED: bool = false;
+
 /// Whether the desktop preview inset was asked for.
 fn preview() -> bool {
     !cfg!(target_os = "android") && std::env::var("SKY_PREVIEW").is_ok_and(|v| v != "0")
@@ -39,6 +44,9 @@ impl SkyView {
     /// The size to render this frame at, or `None` if there is no screen to
     /// show it on or this frame is skipped.
     pub fn wanted(&mut self) -> Option<(u32, u32)> {
+        if !ENABLED {
+            return None;
+        }
         if preview() {
             // An inset has to be redrawn every frame to stay on screen.
             return Some(target_size(PREVIEW_SIZE.0, PREVIEW_SIZE.1));
