@@ -40,11 +40,11 @@ use targets::{blit, build_scene_targets, screen_size};
 /// rather than growing the texture.
 ///
 /// A handheld's GPU is bound by fill and memory bandwidth, and 4096 squared is
-/// sixteen million texels cleared and written every frame: it gets a quarter of
-/// that, which still leaves the volume (55 m there, 85 m on a desktop) 5-8 cm a
-/// texel.
+/// sixteen million texels cleared and written every frame: it gets 1536
+/// squared, a seventh of that, which still leaves the volume (55 m there, 85 m
+/// on a desktop) 4-7 cm a texel.
 const SHADOW_RESOLUTION: u32 = if cfg!(target_os = "android") {
-    2048
+    1536
 } else {
     4096
 };
@@ -402,6 +402,9 @@ impl Renderer {
     /// Whether the whole post chain compiled. If any part of it is missing, the
     /// world is drawn straight to the screen instead.
     fn post_enabled(&self) -> bool {
+        if crate::shaders::DIRECT {
+            return false;
+        }
         self.bright.is_some() && self.blur.is_some() && self.composite.is_some()
     }
 }

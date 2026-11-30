@@ -82,6 +82,10 @@ bloom (three passes, a faint glow nobody noticed) and redraws the water
 reflection every other frame with only the player's car. The frame is now about
 7 passes lighter.
 
+In the Duo's silent power mode (lower clocks) the same build runs about 49 fps
+and is GPU-bound; the table in `docs/duo-optimization-handoff.md` has the
+silent-mode numbers (49.4 to 53.0 fps) and what each toggle was worth.
+
 What did not help: a 0.75 render scale (45 to 46 fps, and a softer image), and
 the live sky view, which hitched every fourth frame (about 40 ms to read its
 pixels back) and is replaced by a CPU-drawn course map with no GPU cost. With a trivial fragment shader the terrain still cost about

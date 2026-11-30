@@ -12,6 +12,12 @@ pub(super) struct Buggies {
     fleet: Vec<render::Buggy>,
 }
 
+/// How far towards the sun from the shadow volume, in metres, ground and
+/// scenery can still cast a shadow into it. Tall things in a low sun cast
+/// long shadows; this is a few trees' worth and the shade of a bank, and the
+/// big hills' shadows are baked.
+const SHADOW_SUN_REACH: f32 = 120.0;
+
 impl Buggies {
     pub(super) fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
         with_player
@@ -161,7 +167,9 @@ impl Game {
             .flatten()
             .chain(statics.into_iter().flatten())
             .chain(buggies.cars(true).map(|car| &car.mesh));
-        let mut retained_ground = self.chunks.gpu_near(focus, extent);
+        let mut retained_ground =
+            self.chunks
+                .gpu_shadow(focus, extent, Vec2::new(sun.x, sun.z), SHADOW_SUN_REACH);
         retained_ground.extend(self.trackside.gpu_within(focus, extent * 2.0));
         retained_ground.extend(self.townscape.gpu_within(focus, extent));
         perf::add("k.shadow", || {
@@ -199,11 +207,7 @@ impl Game {
             .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         let view = self.view(camera3d);
         if self.renderer.retained_available() {
-            let far = if option_env!("EXP_NOFAR").is_some() {
-                Vec::new()
-            } else {
-                self.chunks_far.gpu_visible(eye, view)
-            };
+            let far = self.chunks_far.gpu_visible(eye, view);
             let near = self.chunks.gpu_visible(eye, view);
             perf::add("k.far", || GpuMesh::thousand_triangles(far.iter()));
             perf::add("k.near", || GpuMesh::thousand_triangles(near.iter()));

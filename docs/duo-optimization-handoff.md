@@ -4,7 +4,50 @@ Where the Duo's frame rate stands, what moved it, what did not, and what to try
 next. Setup, scripts and device ids are in [duo-profiling.md](duo-profiling.md);
 the method and the numbers table are in [performance.md](performance.md#on-a-handheld-retroid-pocket-duo).
 
-## State
+## At the silent power level (read this first)
+
+Everything below up to the 58 fps figure was measured with the Duo in its max
+performance mode. In the silent mode (lower clocks, quieter) the same build
+ran 49 fps, so there is less headroom and **the frame is GPU-bound there**: the
+game thread's "CPU time" is mostly the driver waiting for the GPU, which is why
+removing passes helped and why merging draw calls did not (below).
+
+Autopilot, seed 1000 (seed 7 within 0.3 fps), silent mode:
+
+| Change | fps |
+| --- | --- |
+| The 58 fps build, in silent mode | 49.4 |
+| Scene shaders do the tone mapping, saturation and vignette themselves and draw straight to the screen: no scene target, no composite pass (`src/shaders/display.rs`) | 51.3 |
+| Shadow casters chosen by overlap with the volume plus a sunward reach, not a ring of tiles (`ChunkCache::gpu_shadow`): 142k to 82k triangles | 51.7 |
+| Shadow map 1536 on a handheld | 53.0 |
+
+Measured on the way, one toggle at a time from the 49.4 base (`debug.bm.*`
+toggles in a temporary build): composite removed +4.6 (the crude version, with
+no tone mapping), shadow map 1024 +1.8, no far terrain ring +2.4, 0.75 render
+scale +1.5, 0.6 scale +3.1, the whole shadow pass +7. Stacking *all* of the
+cheap cuts - no far ring, 1024 shadow, 0.8 scale - reached only 56.8. **A solid
+60 at the silent level is not reachable by tweaks that keep the picture intact**;
+it takes a fundamentally cheaper frame (see the ideas) or a quality tier that
+steps down when the device throttles.
+
+Dead ends this round:
+
+- **Merging the retained draw calls into one per pass** (`Batch`): the world
+  section fell 2.4 ms but the total rose; 47 fps against 49 in an A/B of the two
+  builds, repeatably. Do not try it again without a new theory.
+- **Terrain out of the shadow map**: ~+3.8 fps, but the cars, flags and gates
+  get no baked shadow ("lit by the shadow map every frame"), so the buggy would
+  stay bright in the shade of an embankment. If you want that gain, keep terrain
+  within the volume and draw only the scenery index range for the rest.
+- **Pinning the game thread to the prime core**: worse, and it drags the
+  chunk workers along (they inherit the mask).
+- Checking the toggles: setting a numeric toggle back to `0` (`shadow`, `scale`)
+  means a zero-sized target and a black frame at 120 fps. Clear with
+  `setprop debug.bm.x ''`. If a run shows no `perf:` lines, the Duo has gone to
+  sleep: `adb shell input keyevent KEYCODE_WAKEUP` and `adb shell svc power
+  stayon true`.
+
+## State at the max performance level
 
 Autopilot driving, seeds 1000 and 7, 1920x1080: **58 fps mean, worst frame
 22 ms** (from 43 fps). Standing at the race start it is higher. The target is a
@@ -85,15 +128,19 @@ scene pass), shadow 1.2, reflect 1.2 - and ~4 ms in the swap. Terrain is about
 
 ## Ideas, roughly in order of expected value
 
-1. **Fewer render passes still.** Each is worth milliseconds here. The scene is
-   drawn into an offscreen target and then composited (one pass plus the target's
-   store and load): folding tone mapping into the world, sky and water shaders
-   and drawing straight to the screen would remove the composite pass entirely
-   (the speed blur and vignette would go or be redone per shader). The shadow
-   pass could be skipped when the sun and car are static, or updated every other
-   frame at a cost in juddering shadows. `retained` draws open and close a pass
-   per call (`draw_groups` in `src/gpu.rs`): the main pass is split into ~6
-   begin/end pairs on the same target; merging them is worth measuring.
+1. **Fewer passes, then less per pass.** The composite is gone on Android. What
+   is left is the shadow pass (2 ms by itself at the silent level), the reflection
+   (every other frame) and the scene. The shadow pass could skip a frame in two
+   at the cost of the cars' shadows trailing by a frame, or be dropped to 1024.
+   Splitting scenery from terrain in each chunk's index range would let the
+   shadow pass draw only trees outside the car's immediate area (see the dead
+   ends for why terrain must stay near the car).
+2. **A quality tier that follows the clocks.** The Duo is 49 fps in silent mode
+   and 58 at max; a frame-time governor that steps shadow size, draw distance
+   and the reflection down when the average goes over 17 ms and back up when it
+   does not would give both modes a steady frame rate. The render scale is the
+   weakest lever here (a fixed surface size via `SurfaceHolder.setFixedSize` is
+   free to upscale, but it gained only 1.5 fps at 0.75).
 2. **Per-pass CPU cost in macroquad.** `draw_mesh` flushes its batch and uploads
    vertices on every call: the gates, the fleet cars' suspension and panels,
    the dust and the gate curtain each cost one. Retained or batched versions

@@ -54,15 +54,34 @@ impl ChunkCache {
             .collect()
     }
 
-    /// The GPU copies of the chunks [`Self::meshes_near`] would return.
-    pub(crate) fn gpu_near(&self, centre: Vec3, radius: f32) -> Vec<&GpuMesh> {
+    /// The GPU copies of the chunks that can cast a shadow into the shadow map:
+    /// those overlapping the square of half-width `extent` round `focus`, or
+    /// lying within `reach` metres of it towards the sun (`toward_sun`, a
+    /// horizontal direction), since a shadow falls away from the sun and so
+    /// comes from that side only. Every other tile is wasted work in a pass
+    /// that costs a handheld dear.
+    pub(crate) fn gpu_shadow(
+        &self,
+        focus: Vec3,
+        extent: f32,
+        toward_sun: Vec2,
+        reach: f32,
+    ) -> Vec<&GpuMesh> {
         let Some(gpu) = &self.gpu else {
             return Vec::new();
         };
-        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
-        let reach = (radius / self.spec.tile_size).ceil() as i32 + 1;
+        let tile = self.spec.tile_size;
+        let sweep = toward_sun.normalize_or_zero() * reach;
         gpu.iter()
-            .filter(move |((x, z), _)| (x - cx).abs() <= reach && (z - cz).abs() <= reach)
+            .filter(|((x, z), _)| {
+                let centre = Vec2::new((*x as f32 + 0.5) * tile, (*z as f32 + 0.5) * tile);
+                casts_into(
+                    centre - Vec2::new(focus.x, focus.z),
+                    tile * 0.5,
+                    extent,
+                    sweep,
+                )
+            })
             .filter_map(|(_, mesh)| mesh.as_ref())
             .collect()
     }
@@ -269,6 +288,20 @@ impl View {
     }
 }
 
+/// Whether a square tile of half-width `half`, `offset` from the shadow focus,
+/// overlaps the square of half-width `extent` round the focus swept `sweep`
+/// metres towards the sun.
+fn casts_into(offset: Vec2, half: f32, extent: f32, sweep: Vec2) -> bool {
+    // The nearest point of the swept path, in the max-norm: sampled finely
+    // enough (a step well under a tile) that no tile slips between samples.
+    let steps = ((sweep.length() / (half + extent).max(1.0)).ceil() as usize).max(1) * 4;
+    (0..=steps).any(|i| {
+        let at = sweep * (i as f32 / steps as f32);
+        let d = (offset - at).abs();
+        d.x.max(d.y) <= extent + half
+    })
+}
+
 #[cfg(test)]
 mod view_tests {
     use super::*;
@@ -299,6 +332,23 @@ mod view_tests {
     fn the_cone_never_exceeds_the_old_fixed_one() {
         let v = View::of(&camera(), 10.0, 4000.0);
         assert!(v.half_angle <= FAR_RING_CULL_HALF_ANGLE);
+    }
+
+    #[test]
+    fn only_tiles_that_can_shadow_the_volume_are_chosen() {
+        let (half, extent, reach) = (32.0, 45.0, 120.0);
+        let sun = Vec2::new(1.0, 0.0) * reach;
+        // Under the focus, and next to the volume.
+        assert!(casts_into(Vec2::ZERO, half, extent, sun));
+        assert!(casts_into(Vec2::new(60.0, 0.0), half, extent, sun));
+        // Sunward, within reach: a shadow from there can fall on the volume.
+        assert!(casts_into(Vec2::new(150.0, 0.0), half, extent, sun));
+        // Sunward past reach, or on the far side, or off to one side: it cannot.
+        assert!(!casts_into(Vec2::new(300.0, 0.0), half, extent, sun));
+        assert!(!casts_into(Vec2::new(-200.0, 0.0), half, extent, sun));
+        assert!(!casts_into(Vec2::new(0.0, 200.0), half, extent, sun));
+        // No sweep: just the square.
+        assert!(!casts_into(Vec2::new(150.0, 0.0), half, extent, Vec2::ZERO));
     }
 
     #[test]

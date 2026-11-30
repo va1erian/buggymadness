@@ -18,8 +18,10 @@ what has been learnt so far. Written so another agent can pick it up.
 
 `adb shell setprop debug.bm.<name> <value>` before launching the app:
 `demo 1` (autopilot drives from the start, no taps needed), `seed N`, `perf 1`
-(profiler to logcat), `sync 1` (wait for the GPU at each section). `0` or empty
-turns one off. `docs/duo-optimization-handoff.md` says how to read the result.
+(profiler to logcat), `sync 1` (wait for the GPU at each section). Clear one with
+`adb shell "setprop debug.bm.x ''"` (`0` also turns the on/off ones off, but for
+`seed` it means seed 0). The Duo goes to sleep and then pauses the app: keep it
+awake with `adb shell svc power stayon true`. `docs/duo-optimization-handoff.md` says how to read the result.
 
 ## One-shot script
 

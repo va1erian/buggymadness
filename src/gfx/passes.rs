@@ -172,6 +172,17 @@ impl Renderer {
         sky.set_uniform("zenith_color", palette.zenith);
         sky.set_uniform("fog_color", palette.haze.extend(1.0));
         sky.set_uniform("camera_position", camera_position);
+        if crate::shaders::DIRECT {
+            // Not in the reflection pass, whose colour stays linear for the water.
+            sky.set_uniform(
+                "display_on",
+                if self.clip_height < -1.0e6 {
+                    1.0f32
+                } else {
+                    0.0
+                },
+            );
+        }
         gl_use_material(sky);
         draw_mesh(&self.sky_dome);
         gl_use_default_material();

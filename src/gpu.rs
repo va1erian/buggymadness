@@ -126,6 +126,8 @@ fn build(
         },
         images: images.iter().map(|s| s.to_string()).collect(),
     };
+    let (vertex, fragment) = crate::shaders::to_display(name, vertex, fragment);
+    let (vertex, fragment) = (vertex.as_str(), fragment.as_str());
     let shader = match ctx.new_shader(ShaderSource::Glsl { vertex, fragment }, meta) {
         Ok(shader) => shader,
         Err(error) => {
