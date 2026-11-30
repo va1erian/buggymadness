@@ -172,20 +172,23 @@ pub(crate) fn settlement_stats(seed: u64) {
 
     println!("settlement stats for seed {seed}: {} towns", towns.len());
     for town in towns {
-        let count = |kind: Use| town.buildings.iter().filter(|b| b.kind == kind).count();
-        let tallest = town.buildings.iter().map(|b| b.floors).max().unwrap_or(0);
-        let footprint: f32 = town
-            .buildings
-            .iter()
-            .map(|b| b.half.x * b.half.y * 4.0)
-            .sum();
+        let own = &town.buildings[..town.core];
+        let count = |kind: Use| own.iter().filter(|b| b.kind == kind).count();
+        let around = |kind: Use| {
+            town.buildings[town.core..]
+                .iter()
+                .filter(|b| b.kind == kind)
+                .count()
+        };
+        let tallest = own.iter().map(|b| b.floors).max().unwrap_or(0);
+        let footprint: f32 = own.iter().map(|b| b.half.x * b.half.y * 4.0).sum();
         println!(
             "  {} ({}): {:.0}-{:.0} m along the lap, {} buildings ({} houses, {} shops, {} blocks, {} churches), up to {} floors, {:.0} m^2 built, reaching {:.0} m from the road",
             town.name,
             town.kind.label(),
             town.span.0,
             town.span.1,
-            town.buildings.len(),
+            own.len(),
             count(Use::House),
             count(Use::Shop),
             count(Use::Block),
@@ -194,6 +197,39 @@ pub(crate) fn settlement_stats(seed: u64) {
             footprint,
             town.reach,
         );
+        let lots = |pick: fn(world::settlements::Cover) -> bool| {
+            town.lots.iter().filter(|l| pick(l.cover)).count()
+        };
+        println!(
+            "    outskirts: {} homes on their lawns, {} strip malls, {} hangars round {} yards, {} farmsteads, {} fields, {} props",
+            lots(|c| c == world::settlements::Cover::Lawn),
+            around(Use::Mall),
+            around(Use::Hangar),
+            lots(|c| c == world::settlements::Cover::Hardstand),
+            around(Use::Barn),
+            lots(|c| matches!(c, world::settlements::Cover::Field(_))),
+            town.props.len(),
+        );
+        for (kind, what) in [
+            (Use::Mall, "strip mall"),
+            (Use::Hangar, "industrial unit"),
+            (Use::Barn, "farmstead"),
+        ] {
+            if let Some(b) = town.buildings[town.core..].iter().find(|b| b.kind == kind) {
+                // From its street side, off to one corner and a little up.
+                let eye = b.centre + b.front * (b.half.y + 40.0) + b.along * 20.0;
+                let eye = Vec3::new(eye.x, terrain.height(eye.x, eye.y) + 12.0, eye.y);
+                let look = Vec3::new(b.centre.x, b.base + 4.0, b.centre.y) - eye;
+                println!(
+                    "    see its {what}: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+                    eye.x,
+                    eye.y,
+                    eye.z,
+                    look.z.atan2(look.x).to_degrees(),
+                    (look.y / look.length()).asin().to_degrees()
+                );
+            }
+        }
         let street = &town.spine[town.spine.len() / 2];
         println!(
             "    see it now: --seed {seed} {}",

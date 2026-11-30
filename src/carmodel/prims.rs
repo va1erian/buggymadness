@@ -11,8 +11,8 @@ use super::syntax::{Args, Env};
 use crate::mesh::MeshBuilder;
 
 /// The shape keywords, for telling a shape from any other statement.
-pub(super) const SHAPES: [&str; 9] = [
-    "tube", "rod", "sweep", "hoop", "lathe", "box", "bar", "poly", "loft",
+pub(super) const SHAPES: [&str; 10] = [
+    "tube", "rod", "sweep", "hoop", "lathe", "box", "bar", "poly", "loft", "pane",
 ];
 
 /// Reads an optional count, with a default and a sane range.
@@ -179,6 +179,34 @@ pub(super) fn shape(
             };
             fits(b, 64)?;
             rounded_box(b, at, rot, half, bevel, colour);
+        }
+        "pane" => {
+            // A flat rectangle facing local +Z, its own 0..1 UV across it -
+            // a window, when it is glass.
+            let (at, rot) = frame(args, env)?;
+            let size = env.vec2(args.need("size")?)?;
+            if size.min_element() <= 0.0 {
+                return Err("`size` must be above zero both ways".to_owned());
+            }
+            fits(b, 4)?;
+            let (w, h) = (size.x * 0.5, size.y * 0.5);
+            let corner = |x: f32, y: f32| at + rot * Vec3::new(x, y, 0.0);
+            let first = b.vertices.len();
+            b.quad(
+                corner(-w, -h),
+                corner(w, -h),
+                corner(w, h),
+                corner(-w, h),
+                colour,
+                1.0,
+            );
+            for (v, uv) in
+                b.vertices[first..]
+                    .iter_mut()
+                    .zip([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+            {
+                v.uv = macroquad::math::Vec2::new(uv.0, uv.1);
+            }
         }
         "bar" => {
             fits(b, 24)?;

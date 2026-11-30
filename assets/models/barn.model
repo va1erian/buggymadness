@@ -1,0 +1,68 @@
+building-model 1
+# A farm's barn: boarded walls on a stone plinth, big double doors on the
+# yard side with a hayloft door over them, a pitched roof of corrugated
+# sheet, and slatted vents along its sides. See src/carmodel/buildings.rs.
+title Barn
+
+let overhang 0.45
+let proud 0.12
+let front hz+proud
+
+material stone
+colour stone
+box half=hx+0.12,0.175-foot*0.5,hz+0.12 at=0,0.175+foot*0.5,0
+material wall
+colour wall
+box half=hx,eaves*0.5-0.175,hz at=0,eaves*0.5+0.175,0
+
+if hx*1.1 > 12
+  let door 12
+else
+  let door hx*1.1
+end
+if eaves-1 > 5.5
+  let tall 5.5
+else
+  let tall eaves-1
+end
+if dice > 0.5
+  let door_x hx*0.2
+else
+  let door_x -hx*0.2
+end
+material timber
+colour wood*0.8
+pane at=door_x,0.35+tall*0.5,front size=door,tall
+# The doors' frame and cross braces, standing proud of them.
+colour wood*0.55
+box half=door*0.5+0.12,0.1,0.06 at=door_x,0.35+tall,front+0.04
+box half=0.08,tall*0.5,0.06 at=door_x,0.35+tall*0.5,front+0.04
+box half=door*0.5,0.08,0.05 at=door_x,0.35+tall*0.5,front+0.05
+# The hayloft door, up under the eaves.
+colour wood*0.7
+pane at=door_x,eaves-1,front size=2,1.6
+# Slatted vents down both long sides.
+colour wall*0.5
+row from=-hx,0,0 to=hx,0,0 pitch=4 margin=2
+  pane at=0,eaves-1.2,-front size=0.9,1.2 rot=0,180,0
+end
+row from=0,0,-hz to=0,0,hz pitch=4 margin=2
+  pane at=hx+proud,eaves-1.2,0 size=0.9,1.2 rot=0,90,0
+  pane at=-hx-proud,eaves-1.2,0 size=0.9,1.2 rot=0,-90,0
+end
+
+let low eaves-overhang*rise/hz
+let ridge eaves+rise
+let rx hx+overhang
+let rz hz+overhang
+material metal
+colour roof
+poly -rx,low,rz rx,low,rz rx,ridge,0 -rx,ridge,0
+poly rx,low,-rz -rx,low,-rz -rx,ridge,0 rx,ridge,0
+colour roof*0.5
+poly -rx,ridge-0.06,0 rx,ridge-0.06,0 rx,low-0.06,rz -rx,low-0.06,rz
+poly rx,ridge-0.06,0 -rx,ridge-0.06,0 -rx,low-0.06,-rz rx,low-0.06,-rz
+material wall
+colour wall
+poly hx,eaves,hz hx,eaves,-hz hx,ridge,0
+poly -hx,eaves,-hz -hx,eaves,hz -hx,ridge,0

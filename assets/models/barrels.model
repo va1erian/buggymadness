@@ -1,0 +1,23 @@
+prop-model 1
+# Oil drums standing in two rows, their bodies the
+# paint part, tinted per cluster.
+title Oil drums
+
+palette rim 0.22,0.22,0.23
+
+define drum
+  gloss 0.4
+  material enamel
+  part paint
+  lathe sides=10 axis=0,1,0  0,0 0,0.29 0.88,0.29 0.88,0
+  part body
+  material rust
+  colour rim
+  hoop at=0,0.88,0 normal=0,1,0 radius=0.29 r=0.025 sides=3 segments=10
+end
+use drum at=-0.82,0,-0.33
+use drum at=-0.12,0,-0.36
+use drum at=0.6,0,-0.31
+use drum at=-0.5,0,0.34
+use drum at=0.22,0,0.33
+use drum at=0.92,0,0.3

@@ -59,13 +59,19 @@ that matters:
   checkpoint gates, start gantry and lights, grandstand, marker posts, tyre
   walls and billboards are ordinary lit geometry
   ([`src/trackside.rs`](../src/trackside.rs), [`src/render/`](../src/render/)).
-- **Towns** - each building surface carries a material code in its vertex
-  alpha (`townscape::palette::Code`): plaster, brick, dressed stone, roof
-  tiles, timber, flat roofing or glass. The world shader, bound for the
+- **Towns** - every building and prop is built from a text model
+  (`assets/models/`), and each of its surfaces carries a material code in
+  its vertex alpha, in twentieths (the model's `material`; see
+  `carmodel::interp::MATERIALS`): plaster, brick, dressed stone, concrete,
+  roof tiles, flat roofing, timber, corrugated sheet metal, enamel paint,
+  canvas, straw, rust, rubber or glass. The world shader, bound for the
   towns with `facade` set (`Renderer::bind_facades`), paints each
   procedurally in the face's own plane (`shaders::facade`): staggered brick
-  and stone courses with mortar, tile courses with shadowed lips, boards
-  and rain-streaked render. Windows carry their own UV, so the glass gets a
+  and stone courses with mortar, cast concrete's shutter seams and tie
+  holes, tile courses with shadowed lips, boards, corrugations that catch
+  the light crest by crest, chipped paint, striped awnings, straw stalks,
+  blooms of rust and rain-streaked render. Nothing on a building or a prop
+  is left in flat paint (a test checks). Windows carry their own UV, so the glass gets a
   frame and glazing bars, curtains in some, and a Fresnel reflection of a
   faked environment - sky, cloud, and a dark skyline of hills and roofs
   that cuts across each pane at its own height as the view moves. The fine

@@ -1,0 +1,101 @@
+building-model 1
+# An industrial shed: walls of corrugated sheet on a concrete plinth, a
+# roller shutter on the street side with a door beside it, a strip of
+# rooflights high up, and a barrel roof - a shallow arch along its length
+# - or a flat one. See src/carmodel/buildings.rs.
+title Hangar
+
+let proud 0.12
+let front hz+proud
+
+material concrete
+colour stone
+box half=hx+0.12,0.175-foot*0.5,hz+0.12 at=0,0.175+foot*0.5,0
+material wall
+colour wall
+box half=hx,eaves*0.5-0.175,hz at=0,eaves*0.5+0.175,0
+
+# The roller shutter, as wide and tall as the shed allows, to one side of
+# the middle, and a door on the other side of it.
+if hx*1.1 > 12
+  let door 12
+else
+  let door hx*1.1
+end
+if eaves-1 > 5.5
+  let tall 5.5
+else
+  let tall eaves-1
+end
+if dice > 0.5
+  let door_x hx*0.2
+  let man_x hx*0.2-door*0.5-2
+else
+  let door_x -hx*0.2
+  let man_x -hx*0.2+door*0.5+2
+end
+material metal
+colour roofing*1.3
+pane at=door_x,0.35+tall*0.5,front size=door,tall
+material enamel
+colour roofing
+pane at=man_x,1.45,front size=1,2.2
+# Rooflights along both long walls.
+material glass
+colour glass
+row from=-hx,0,0 to=hx,0,0 pitch=4 margin=2
+  pane at=0,eaves-0.8,front size=2.4,0.6
+  pane at=0,eaves-0.8,-front size=2.4,0.6 rot=0,180,0
+end
+
+if barrel
+  # The arch, in eight strips across the shed, overhanging a little all
+  # round, its corrugations running over it.
+  let rx hx+0.25
+  let rz hz+0.45
+  let q rz*rz/hz/hz
+  let y4 eaves+rise-rise*q
+  let y3 eaves+rise-rise*q*0.5625
+  let y2 eaves+rise-rise*q*0.25
+  let y1 eaves+rise-rise*q*0.0625
+  let y0 eaves+rise
+  let z4 rz
+  let z3 rz*0.75
+  let z2 rz*0.5
+  let z1 rz*0.25
+  material metal
+  colour roofing*1.5
+  poly -rx,y3,-z3 rx,y3,-z3 rx,y4,-z4 -rx,y4,-z4
+  poly -rx,y2,-z2 rx,y2,-z2 rx,y3,-z3 -rx,y3,-z3
+  poly -rx,y1,-z1 rx,y1,-z1 rx,y2,-z2 -rx,y2,-z2
+  poly -rx,y0,0 rx,y0,0 rx,y1,-z1 -rx,y1,-z1
+  poly -rx,y1,z1 rx,y1,z1 rx,y0,0 -rx,y0,0
+  poly -rx,y2,z2 rx,y2,z2 rx,y1,z1 -rx,y1,z1
+  poly -rx,y3,z3 rx,y3,z3 rx,y2,z2 -rx,y2,z2
+  poly -rx,y4,z4 rx,y4,z4 rx,y3,z3 -rx,y3,z3
+  # Its underside, seen from below at the overhang, a hair under the
+  # sheet so the two never fight over the same depth.
+  colour roofing*0.6
+  poly -rx,y4-0.06,-z4 rx,y4-0.06,-z4 rx,y3-0.06,-z3 -rx,y3-0.06,-z3
+  poly -rx,y3-0.06,z3 rx,y3-0.06,z3 rx,y4-0.06,z4 -rx,y4-0.06,z4
+  # The ends of the shed, up under the arch.
+  let e3 eaves+rise*0.4375
+  let e2 eaves+rise*0.75
+  let e1 eaves+rise*0.9375
+  let h3 hz*0.75
+  let h2 hz*0.5
+  let h1 hz*0.25
+  material wall
+  colour wall
+  poly hx,eaves,-hz hx,e3,-h3 hx,e2,-h2 hx,e1,-h1 hx,y0,0 hx,e1,h1 hx,e2,h2 hx,e3,h3 hx,eaves,hz
+  poly -hx,eaves,hz -hx,e3,h3 -hx,e2,h2 -hx,e1,h1 -hx,y0,0 -hx,e1,-h1 -hx,e2,-h2 -hx,e3,-h3 -hx,eaves,-hz
+else
+  # A flat roof of the same sheet, its edge trimmed.
+  material metal
+  colour roofing*1.5
+  box half=hx+0.15,0.1,hz+0.15 at=0,eaves+0.1,0
+  material enamel
+  colour trim
+  box half=hx+0.2,0.25,0.06 at=0,eaves+0.1,hz+0.2
+  box half=hx+0.2,0.25,0.06 at=0,eaves+0.1,-hz-0.2
+end

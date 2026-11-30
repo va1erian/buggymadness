@@ -73,6 +73,10 @@
 //! arms and driveshafts; a `strut` a damper and a lower arm hidden in the
 //! arch.
 //!
+//! Props - the junk, cars and signs about a town's outskirts - are written
+//! in the same language under a `prop-model 1` header (see [`props`]), and
+//! every building under `building-model 1` (see [`buildings`]).
+//!
 //! The models are built into the executable, deflated (`build.rs`); a copy of `assets/models`
 //! beside the working directory overrides them, so a model can be edited
 //! and seen (`--buggy-tour --car <name>`) without a rebuild. Mistakes are
@@ -92,14 +96,21 @@ use macroquad::math::Vec3;
 use crate::embedded::embedded;
 use crate::mesh::MeshBuilder;
 
+mod buildings;
 mod interp;
 mod place;
 mod prims;
+mod props;
 pub mod shapes;
 mod syntax;
 
 #[cfg(test)]
 mod tests;
+
+pub use buildings::{building_names, load_building, material_alpha, BuildingModel};
+pub use props::{load_prop, PropModel};
+#[cfg(test)]
+pub use props::{parse_prop, prop_names};
 
 /// The templates a model builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

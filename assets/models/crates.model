@@ -1,0 +1,32 @@
+prop-model 1
+# Wooden crates stacked on pallets, a tarpaulin over one stack - the paint
+# part. The game stretches it to the height it is placed at.
+title Crates
+
+palette pallet 0.42,0.31,0.19
+palette crate 0.62,0.47,0.29
+palette crate_dark 0.50,0.37,0.22
+palette strap 0.20,0.22,0.25
+
+gloss 0.1
+material timber
+colour pallet
+box half=0.8,0.07,0.6 at=-0.95,0.07,0
+box half=0.8,0.07,0.6 at=0.95,0.07,0.1
+colour crate
+box half=0.75,0.4,0.55 at=-0.95,0.54,0
+box half=0.6,0.32,0.45 at=-0.9,1.26,0.04 rot=0,8,0
+colour crate_dark
+box half=0.72,0.5,0.52 at=0.95,0.64,0.1
+box half=0.45,0.3,0.4 at=1.1,1.44,0 rot=0,-12,0
+# A loose crate on the ground.
+colour crate
+box half=0.4,0.3,0.35 at=0.2,0.3,-0.95 rot=0,25,0
+material enamel
+colour strap
+box half=0.02,0.41,0.56 at=-1.25,0.54,0
+box half=0.02,0.41,0.56 at=-0.65,0.54,0
+material canvas
+part paint
+box half=0.74,0.04,0.54 at=0.95,1.16,0.1
+box half=0.03,0.5,0.54 at=1.68,0.66,0.1

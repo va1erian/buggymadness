@@ -1,5 +1,6 @@
 //! The towns along the circuit, as meshes: every building, and the
-//! pavements, kerbs, lamps and crossings of each main street - and, batched
+//! pavements, kerbs, lamps and crossings of each main street, the junk,
+//! cars, signs and bales of the outskirts and their car parks' bays - and, batched
 //! and drawn alongside them, the circuit's civil works ([`crate::civil`]).
 //!
 //! Built once per world from [`Terrain::towns`] - the buildings are already
@@ -17,6 +18,7 @@ use crate::mesh::MeshBuilder;
 use crate::terrain::Terrain;
 
 mod building;
+mod outskirts;
 mod palette;
 mod street;
 
@@ -108,13 +110,17 @@ pub struct Townscape {
 impl Townscape {
     pub fn build(terrain: &Terrain) -> Self {
         let mut batch = Batcher::new();
+        let models = outskirts::Models::load();
+        let buildings = building::Models::load();
         for town in terrain.towns() {
             let palette = palette::Palette::for_town(terrain, town);
-            for building in &town.buildings {
+            for building in &town.buildings[..town.core] {
                 let at = Vec3::new(building.centre.x, building.base, building.centre.y);
-                building::build(batch.next(at), building, &palette);
+                building::build(batch.next(at), building, &palette, &buildings);
             }
             street::build(&mut batch, terrain, town);
+            batch.flush();
+            outskirts::build(&mut batch, terrain, town, (&models, &buildings), &palette);
             // A town's last part-filled mesh is its own, so one town's
             // meshes never stretch across the open country to the next.
             batch.flush();

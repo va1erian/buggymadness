@@ -1,0 +1,74 @@
+building-model 1
+# A village church: a stone nave under a tiled roof, windows down both
+# sides, a double door on the street, and at one end a square tower with
+# louvred belfry openings and a slate spire. See src/carmodel/buildings.rs.
+title Church
+
+let overhang 0.45
+let proud 0.12
+let front hz+proud
+let side hx+proud
+# The tower: its half-width, how tall it stands and its spire on top.
+let tw 2.6
+let tower 15
+let spire 9
+let tx -hx+tw
+
+material stone
+colour stone
+box half=hx+0.12,0.175-foot*0.5,hz+0.12 at=0,0.175+foot*0.5,0
+colour wall
+box half=hx,eaves*0.5-0.175,hz at=0,eaves*0.5+0.175,0
+
+# Tall windows down both sides of the nave and in its far end.
+material glass
+colour glass
+row from=-hx+tw*2,0,0 to=hx,0,0 pitch=3 margin=1.2
+  pane at=0,2.2,front size=1.25,2.8
+  pane at=0,2.2,-front size=1.25,2.8 rot=0,180,0
+end
+pane at=side,2.6,0 size=1.6,3.4 rot=0,90,0
+material timber
+colour wood
+pane at=hx*0.3,1.45,front+0.02 size=2,2.2
+
+let low eaves-overhang*rise/hz
+let ridge eaves+rise
+let rx hx+overhang
+let rz hz+overhang
+material tiles
+colour roof
+poly -rx,low,rz rx,low,rz rx,ridge,0 -rx,ridge,0
+poly rx,low,-rz -rx,low,-rz -rx,ridge,0 rx,ridge,0
+material timber
+colour roof*0.5
+poly -rx,ridge-0.06,0 rx,ridge-0.06,0 rx,low-0.06,rz -rx,low-0.06,rz
+poly rx,ridge-0.06,0 -rx,ridge-0.06,0 -rx,low-0.06,-rz rx,low-0.06,-rz
+material stone
+colour wall
+poly hx,eaves,hz hx,eaves,-hz hx,ridge,0
+poly -hx,eaves,-hz -hx,eaves,hz -hx,ridge,0
+
+# The tower, on its own plinth.
+colour stone
+box half=tw+0.1,0.175-foot*0.5,tw+0.1 at=tx,0.175+foot*0.5,0
+colour stone*1.15
+box half=tw,tower*0.5-0.175,tw at=tx,tower*0.5+0.175,0
+# Belfry openings, louvred, on all four sides.
+material timber
+colour glass*0.6
+let louvre tower-2.2
+pane at=tx,louvre,tw+proud size=1.3,2.4
+pane at=tx,louvre,-tw-proud size=1.3,2.4 rot=0,180,0
+pane at=tx+tw+proud,louvre,0 size=1.3,2.4 rot=0,90,0
+pane at=tx-tw-proud,louvre,0 size=1.3,2.4 rot=0,-90,0
+# The spire.
+material tiles
+colour 0.24,0.26,0.30
+let apex tower+spire
+let tx0 tx-tw
+let tx1 tx+tw
+poly tx1,tower,-tw tx0,tower,-tw tx,apex,0
+poly tx1,tower,tw tx1,tower,-tw tx,apex,0
+poly tx0,tower,tw tx1,tower,tw tx,apex,0
+poly tx0,tower,-tw tx0,tower,tw tx,apex,0

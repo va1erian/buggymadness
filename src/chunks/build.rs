@@ -132,6 +132,12 @@ pub(super) fn build_chunk_counted(
     // `Lattice::sample` already interpolates continuously, so a fractional
     // lattice coordinate is exactly as valid an input as an integer one.
     let lattice = 1.0 / spec.lightmap_step as f32;
+    // The outskirts' fields, lawns and car parks reaching into this tile.
+    let painter = terrain.painter(
+        Vec2::new(origin_x, origin_z),
+        Vec2::new(origin_x + spec.tile_size, origin_z + spec.tile_size),
+        cell,
+    );
     // `forced_road` lets a caller that already knows a point sits inside a
     // stamped corridor (a subdivided cell's own interior points - see
     // `subdivide_corridor_cell`) skip this closure's own `overlay.get`
@@ -174,6 +180,11 @@ pub(super) fn build_chunk_counted(
         let tint = if grid == 0 { 1.0 } else { 0.96 };
         let patch = terrain.patchiness(x, z);
         let mut albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
+        // Nothing is painted under water: a lot's claim only samples the
+        // ground every few metres, and may straddle a pond.
+        if !painter.is_empty() && height >= WATER_LEVEL {
+            albedo = painter.paint(Vec2::new(x, z), albedo);
+        }
         // Off the road the material code carries how sandy the ground is
         // (the dune archetype's weight), for the shader's wind ripples: see
         // `road_geometry::ground_material`.

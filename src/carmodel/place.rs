@@ -60,6 +60,17 @@ impl Placement {
         })
     }
 
+    /// Moved to `at`, and nothing else: one copy of a `row` or a `stack`.
+    pub fn translate(at: Vec3) -> Self {
+        Self {
+            at,
+            rot: Quat::IDENTITY,
+            scale: 1.0,
+            around: None,
+            mirror: false,
+        }
+    }
+
     /// A group's placement: the modifiers, plus a frame and a `scale`.
     pub fn group(args: &mut Args, env: &Env) -> Result<Self, String> {
         let mut placement = Self::modifiers(args, env)?;

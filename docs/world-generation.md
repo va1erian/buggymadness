@@ -483,10 +483,17 @@ never shaves a road's shoulder or a neighbouring pad's level floor. Each
 building then reads its floor level off its finished pad, and its plinth
 reaches down to the lowest ground round it.
 
-[`src/townscape/`](../src/townscape/) builds the meshes: each building's
-plinth, walls, windows on every face, a door or a shopfront with an awning,
-and a gabled roof (with the odd chimney) or a flat one behind a parapet with
-plant on top; a village church's square tower and spire; and along every
+[`src/townscape/`](../src/townscape/) builds the meshes. Every building is
+built from a text model in `assets/models/` - `house` (houses, shops and
+blocks), `church`, `mall`, `hangar` and `barn`, in the car model language
+with a `building-model 1` header (see
+[`src/carmodel/buildings.rs`](../src/carmodel/buildings.rs)) - given that
+building's size, floors, roof and colours: its plinth, walls, windows on
+every face, a door or a shopfront with an awning, and a gabled roof (with the
+odd chimney) or a flat one behind a parapet with plant on top; a village
+church's square tower and spire; a strip mall's row of shop units under a
+canopy; a hangar's roller shutter, rooflights and barrel roof; a barn's
+braced doors and hayloft. Along every
 street pavements and kerbs (open across the mouth of each street that meets
 it), staggered street lamps and, in a town or a city, a
 zebra crossing at its centre. A town's colours follow the country it stands
@@ -495,6 +502,54 @@ and dark timber in the mountains. Trees, rocks and the trackside furniture
 are kept out of the built-up area, and the vehicle collides with every
 footprint (`vehicle::buildings`) - a wall stops a car rather than letting it
 through.
+
+### Outskirts
+
+[`src/world/settlements/outskirts/`](../src/world/settlements/outskirts/)
+grows the country round each town once every town is built, so a town thins
+out into its surroundings rather than stopping dead at the end of its grid.
+Walking out along the lap from both ends of the main street, each side of the
+road is laid parcel by parcel, and what a parcel becomes depends on how far
+out it is:
+
+- **Suburbs** nearest the town: detached houses well back on big lawns, a
+  concrete drive down one side, often a garage at its end and a car out front.
+- **Trade** next, past a town or a city (only sometimes a village): **strip
+  malls** - a long single-storey row of shop units behind a levelled car park
+  with painted bays, parked cars and a sign out by the road - and **industrial
+  units**, a hangar or two on concrete aprons beside a levelled yard of
+  containers (sometimes stacked), crates, oil drums, pipes, scrap and tanks.
+  The stretch keeps one kind for a few parcels before switching.
+- **Farmland** beyond, out to halfway to the next town: fields of wheat,
+  barley, a young green crop, plough, pasture or rapeseed, often a second
+  field behind the first, bales lying on a harvested one, and now and then a
+  farmstead - farmhouse, barn, silo and bales round a gravel yard.
+
+Where each band ends is jittered per side, open ground breaks the bands up
+more often further out, and a parcel that does not fit - on a road, in the
+water, on a bridge or a tunnel, inside a town's grid, over anything already
+claimed, or on ground too rough for what it holds - is skipped, so the two
+sides of a road never mirror each other. Only what is levelled has to be
+gentle (no more than 7 m of relief, as a town's buildings): a house's
+footprint, a car park, a yard. Lawns and fields follow the hills. Trade and
+fields that do not fit try again smaller. Last, fields are scattered in a
+ring round the town's grid, off any road and roughly square to it, so a town
+stands in farmland on every side and not only along the lap.
+
+The outskirts' buildings join the town's own (after them - `Town::core`
+counts the town's own), so they get pads, plinths and collisions the same way;
+car parks and yards are levelled as pads too. Props collide like walls. Lots
+paint the ground under them through the chunk mesher (`Terrain::painter`):
+crops in rows (faded out where the mesh is too coarse to show them), mown
+lawns, concrete, gravel and tarmac. Trees keep off the fields, yards and car
+parks (lawns keep theirs), and side roads keep off everything built but may
+cross a field. Being in a town (`Terrain::in_town`, which names the town on
+the HUD) still means its own streets and buildings.
+
+The props are drawn from text models in `assets/models/` too - see
+[`src/carmodel/props.rs`](../src/carmodel/props.rs) - and the outskirts are
+batched into meshes by 250 m square, so the country round a town is culled
+piece by piece.
 
 ## Determinism
 
@@ -537,7 +592,8 @@ touched `Terrain::new` or `WorldField` - not in the test.
   its circuit: kind, where it lies along the lap, its buildings by use, how
   tall they get and how far from the road they reach - with two
   ready-to-paste `--spawn-at` commands for each, one from above and one from
-  a driver's eye on the way in - plus how many pad overlay cells its
+  a driver's eye on the way in, what its outskirts hold, with a
+  `--spawn-at` for its first strip mall, industrial unit and farmstead - plus how many pad overlay cells its
   buildings take and how long the whole world took.
 - `--spawn-at x,y,z,yaw,pitch` skips the title screen and starts already in
   noclip at that eye position and look orientation - the same five fields a

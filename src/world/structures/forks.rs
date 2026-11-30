@@ -314,7 +314,15 @@ impl Context<'_> {
             if u > 20.0 && circuit_points.iter().any(|c| c.distance(p) < needed) {
                 return None;
             }
-            if wet(terrain, p) || terrain.in_town(p, TOWN_CLEAR) {
+            if wet(terrain, p) {
+                return None;
+            }
+            // Every couple of metres along the way, not only at its points,
+            // so a bale or a crate between two of them is not run over.
+            let steps = (pair[0].distance(p) / 2.0).ceil().max(1.0) as usize;
+            if (1..=steps)
+                .any(|k| terrain.in_built_up(pair[0].lerp(p, k as f32 / steps as f32), TOWN_CLEAR))
+            {
                 return None;
             }
         }

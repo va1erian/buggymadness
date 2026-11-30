@@ -1,0 +1,32 @@
+prop-model 1
+# Big pipes stacked on timber chocks, three below and two above: their
+# outsides the paint part, their bores dark.
+title Pipe stack
+
+palette bore 0.08,0.08,0.08
+palette chock 0.40,0.30,0.19
+
+let pipe_r 0.3
+
+define pipe
+  gloss 0.35
+  material enamel
+  part paint
+  lathe sides=10  -3.4,0.22 -3.4,pipe_r 3.4,pipe_r 3.4,0.22
+  part body
+  material rust
+  colour bore
+  lathe sides=10  -3.39,0.22 3.39,0.22
+end
+group at=0,0.12,0
+  use pipe at=0,pipe_r,-0.62
+  use pipe at=0,pipe_r,0
+  use pipe at=0,pipe_r,0.62
+  use pipe at=0.3,0.82,-0.31
+  use pipe at=-0.2,0.82,0.31
+end
+material timber
+colour chock
+box half=0.12,0.06,1.0 at=-2.6,0.06,0
+box half=0.12,0.06,1.0 at=0,0.06,0
+box half=0.12,0.06,1.0 at=2.6,0.06,0

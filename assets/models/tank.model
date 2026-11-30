@@ -1,0 +1,26 @@
+prop-model 1
+# A round tank on a plinth, domed on top, with a ladder up its side - a
+# fuel tank in a yard or, stretched tall, a farm's silo. Its shell is the
+# paint part.
+title Tank
+
+palette plinth 0.52,0.50,0.47
+palette ladder 0.25,0.25,0.26
+
+gloss 0.4
+material concrete
+colour plinth
+lathe sides=16 axis=0,1,0  0,0 0,2.4 0.3,2.4 0.3,0
+material enamel
+part paint
+lathe sides=16 axis=0,1,0  0.3,0 0.3,2.25 5.0,2.25 5.0,2.3 5.5,1.6 5.9,0.4 6.0,0
+part body
+material rust
+colour ladder
+rod r=0.03 sides=4  -0.25,0.3,2.32 -0.25,5.4,2.32
+rod r=0.03 sides=4  0.25,0.3,2.32 0.25,5.4,2.32
+box half=0.25,0.02,0.02 at=0,1,2.32
+box half=0.25,0.02,0.02 at=0,2,2.32
+box half=0.25,0.02,0.02 at=0,3,2.32
+box half=0.25,0.02,0.02 at=0,4,2.32
+box half=0.25,0.02,0.02 at=0,5,2.32
