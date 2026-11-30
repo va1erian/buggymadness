@@ -12,7 +12,7 @@ pub(super) fn display_size() -> Option<(f32, f32)> {
     }
 }
 
-/// Shows an RGBA frame, bottom row first as OpenGL reads it back.
+/// Shows an RGBA frame, top row first.
 pub(super) fn submit(_width: u32, _height: u32, _rgba: &[u8]) {
     #[cfg(target_os = "android")]
     super::android::submit(_width, _height, _rgba);

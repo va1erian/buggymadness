@@ -11,7 +11,7 @@ No Gradle: `build.sh` compiles the Rust with `cargo-ndk`, the Java glue with
 | `Cargo.toml` | A `cdylib` package over `../src/main.rs`, so desktop builds and CI never see it |
 | `java/MainActivity.java` | miniquad's stock activity, plus the gamepad bridge, keep-screen-on and immersive fullscreen |
 | `java/QuadNative.java` | The native methods - miniquad's, and the game's `padButton` / `padAxes` / `padConnected` / `secondarySurface` |
-| `java/SkyScreen.java` | A `Presentation` on a second display, for the sky view |
+| `java/SkyScreen.java` | A `Presentation` on a second display, for the course map |
 | `AndroidManifest.xml` | Landscape, GLES 2, touchscreen and gamepad both optional |
 | `res/drawable/icon.xml` | The launcher icon, as a vector |
 | `build.sh` | Builds, signs, and optionally installs and runs the APK |
@@ -26,14 +26,14 @@ Touch input is `src/input/touch.rs` (the driving pad and tap detection) and
 
 On a handheld with two displays (Retroid Pocket Duo) the game stays on the
 display the app launched on, and `SkyScreen` puts a `Presentation` on the other
-one. The game renders a bird's-eye view - heading up, centred on the car - into
-a small offscreen target every other frame, reads it back and copies it onto
-that presentation's surface through an `ANativeWindow` (`src/second_screen/`).
-Without a second display none of this runs. If the two screens come out the
+one. The game paints a flat course map of the whole circuit once per race on
+the CPU (`src/second_screen/`), lays the car markers over it, and copies it
+onto that presentation's surface through an `ANativeWindow` when a marker has
+moved (at most 20 times a second). No GL work or readback. Without a second display none of this runs. If the two screens come out the
 wrong way round, launch the app on the other one:
 `adb shell am start --display <id> -n com.buggymadness.game/.MainActivity`.
 
-On desktop, `SKY_PREVIEW=1` insets the same view in the corner of the window.
+On desktop, `SKY_PREVIEW=1` insets the same map in the corner of the window.
 
 ## Building
 

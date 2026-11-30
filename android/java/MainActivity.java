@@ -9,7 +9,7 @@ package com.buggymadness.game;
 // - pads coming and going are reported, so the game knows one is there;
 // - the screen stays on while racing, and fullscreen hides the system bars;
 // - on a handheld with a second display (Retroid Pocket Duo), a Presentation
-//   there shows the game's sky view - see SkyScreen below.
+//   there shows the game's course map - see SkyScreen below.
 
 import android.app.Activity;
 import android.content.ClipData;

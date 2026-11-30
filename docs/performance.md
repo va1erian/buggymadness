@@ -60,10 +60,12 @@ Seed 1000, 1920x1080, the race start, real fps and the worst frame:
 | No far ring in the reflection pass | 45 | 23 ms |
 
 What did not help: a 0.75 render scale (45 to 46 fps, and a softer image), and
-the live sky view, which hitched every fourth frame and is replaced by a
-prerendered map. With a trivial fragment shader the terrain still cost about
+the live sky view, which hitched every fourth frame (about 40 ms to read its
+pixels back) and is replaced by a CPU-drawn course map with no GPU cost. With a trivial fragment shader the terrain still cost about
 8 ms of its 17, so the other half is geometry - the reason the draw distances
 matter as much as the shader.
+
+See also [duo-profiling.md](duo-profiling.md) for the one-shot script and device setup.
 
 ## Comparing against an older commit
 

@@ -90,7 +90,7 @@ impl Game {
         });
         hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
         perf::time("hud", || self.draw_interface(&camera3d));
-        perf::time("sky view", || self.draw_sky_view(time, sun, &sky, &buggies));
+        perf::time("second screen", || self.draw_second_screen());
 
         // Declared last, but macroquad renders root_ui at the very end of the
         // frame, so the panel lands on top of the world and the HUD alike.
