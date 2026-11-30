@@ -56,6 +56,10 @@ water, towns and scenery in view change the cost more than most tweaks.
 
 ## Numbers (seed 1000, preview/race start)
 
+These were taken before the optimizations; the current table is in
+[performance.md](performance.md#on-a-handheld-retroid-pocket-duo), and what to do next is in
+[duo-optimization-handoff.md](duo-optimization-handoff.md).
+
 | What | Result |
 |---|---|
 | Main view | ~20 fps, 50 ms frames, GPU-bound (shadow 7, reflect 7, world 15, present 10-12 ms submit) |
