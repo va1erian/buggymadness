@@ -366,15 +366,23 @@ void main() {{
             float dry = clamp((albedo.r - albedo.g) * 8.0, 0.0, 1.0);
             dirt *= 1.0 - g2.a * 0.22 * dry;
             // Sand: wind ripples.
-            vec4 ripples = texture2D(rock_tex, vec2(p.x + p.y * 0.35, p.y - p.x * 0.35) * (1.0 / 7.0));
-            vec3 sandy = albedo * mix(0.86, 1.08, ripples.b) * mix(0.95, 1.04, g.r);
+            // Only sand reads the ripples: most ground is not.
+            vec3 sandy = albedo;
+            if (sand > 0.0) {{
+                vec4 ripples = texture2D(rock_tex, vec2(p.x + p.y * 0.35, p.y - p.x * 0.35) * (1.0 / 7.0));
+                sandy = albedo * mix(0.86, 1.08, ripples.b) * mix(0.95, 1.04, g.r);
+            }}
 
             vec3 c = grass * greenness * (1.0 - sand) + dirt * soil + sandy * sand;
             // Steep ground: rock strata, projected from the side.
-            vec2 ru = abs(normal.x) > abs(normal.z) ? v_world.zy : v_world.xy;
-            vec4 r = texture2D(rock_tex, ru * vec2(1.0 / 16.0, 1.0 / 7.0));
-            vec3 stone = albedo * (0.58 + 0.8 * r.r) * mix(0.9, 1.05, g.r);
-            albedo = mix(c, stone, rock) * macro;
+            // Only steep ground shows strata.
+            if (rock > 0.0) {{
+                vec2 ru = abs(normal.x) > abs(normal.z) ? v_world.zy : v_world.xy;
+                vec4 r = texture2D(rock_tex, ru * vec2(1.0 / 16.0, 1.0 / 7.0));
+                vec3 stone = albedo * (0.58 + 0.8 * r.r) * mix(0.9, 1.05, g.r);
+                c = mix(c, stone, rock);
+            }}
+            albedo = c * macro;
 
             vec4 w = vec4(0.35, 0.6, 0.25, -0.35) * (1.0 - sand) * (1.0 - rock)
                    + vec4(0.25, 0.0, 0.0, 0.0) * sand;
@@ -396,10 +404,12 @@ void main() {{
     // fading in exactly where the close-up detail has faded out.
     if (v_is_track < 0.5 && !on_road && detail_strength > 0.5) {{
         float far_t = clamp((v_depth - 150.0) / 500.0, 0.0, 1.0);
-        vec4 big = texture2D(rock_tex, v_world.xz * (1.0 / 730.0) + vec2(0.37, 0.11));
-        vec4 mid = texture2D(rock_tex, v_world.xz * (1.0 / 190.0) + vec2(0.61, 0.83));
-        float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, mid.g);
-        albedo *= mix(1.0, patches, far_t);
+        if (far_t > 0.0) {{
+            vec4 big = texture2D(rock_tex, v_world.xz * (1.0 / 730.0) + vec2(0.37, 0.11));
+            vec4 mid = texture2D(rock_tex, v_world.xz * (1.0 / 190.0) + vec2(0.61, 0.83));
+            float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, mid.g);
+            albedo *= mix(1.0, patches, far_t);
+        }}
     }}
 
     // Hemisphere ambient: sky above, warm bounce off the ground below, scaled
