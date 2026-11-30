@@ -45,11 +45,11 @@ impl ChunkCache {
     }
 
     /// The GPU copies of the chunks [`Self::meshes_visible`] would return.
-    pub(crate) fn gpu_visible(&self, eye: Vec3, forward: Vec2) -> Vec<&GpuMesh> {
+    pub(crate) fn gpu_visible(&self, eye: Vec3, view: View) -> Vec<&GpuMesh> {
         let Some(gpu) = &self.gpu else {
             return Vec::new();
         };
-        self.visible_ids(eye, forward)
+        self.visible_ids(eye, view)
             .filter_map(|id| gpu.get(&id).and_then(|m| m.as_ref()))
             .collect()
     }
@@ -135,17 +135,13 @@ impl ChunkCache {
     /// [`Self::meshes`] is still what everything else (including tests, and
     /// the reflection pass, which looks a different direction this cull was
     /// not built to reason about) uses.
-    pub fn meshes_visible(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = &Mesh> {
-        self.visible_ids(eye, forward)
+    pub fn meshes_visible(&self, eye: Vec3, view: View) -> impl Iterator<Item = &Mesh> {
+        self.visible_ids(eye, view)
             .filter_map(move |id| self.chunks.get(&id))
     }
 
-    pub(super) fn visible_ids(
-        &self,
-        eye: Vec3,
-        forward: Vec2,
-    ) -> impl Iterator<Item = ChunkId> + '_ {
-        let forward = forward.normalize_or(Vec2::X);
+    pub(super) fn visible_ids(&self, eye: Vec3, view: View) -> impl Iterator<Item = ChunkId> + '_ {
+        let forward = view.forward.normalize_or(Vec2::X);
         let tile_size = self.spec.tile_size;
         // Half the tile's diagonal: the radius of a circle guaranteed to
         // contain the whole tile, so the angular test below only ever
@@ -161,7 +157,14 @@ impl ChunkCache {
             if dist <= bounding_radius {
                 return true;
             }
-            let half_angle = FAR_RING_CULL_HALF_ANGLE + (bounding_radius / dist).atan();
+            // Wholly past where the fog has swallowed everything, or past the
+            // pass's own reach: nothing of the tile can show.
+            if to_tile.dot(forward) - bounding_radius > view.fog_depth
+                || dist - bounding_radius > view.max_distance
+            {
+                return false;
+            }
+            let half_angle = view.half_angle + (bounding_radius / dist).atan();
             to_tile.normalize_or(forward).dot(forward) >= half_angle.cos()
         })
     }
@@ -220,5 +223,90 @@ impl ChunkCache {
                 + h01 * (1.0 - fx) * fz
                 + h11 * fx * fz,
         )
+    }
+}
+
+/// What a pass can see, for dropping whole tiles it could not show.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct View {
+    /// The horizontal direction the camera looks.
+    pub forward: Vec2,
+    /// Half-angle of the cone in front of it, before a tile's own width is
+    /// added.
+    pub half_angle: f32,
+    /// Tiles wholly deeper than this along `forward` are fogged out.
+    pub fog_depth: f32,
+    /// Tiles wholly farther than this from the eye are not drawn.
+    pub max_distance: f32,
+}
+
+/// Slack, in radians, beyond the camera's own horizontal half-field of view:
+/// for the pitch of the view, which the horizontal test ignores.
+const VIEW_MARGIN: f32 = 8.0 * std::f32::consts::PI / 180.0;
+
+/// Slack, in metres, past the fog's end, for the height of the ground the
+/// depth test ignores.
+const FOG_MARGIN: f32 = 300.0;
+
+impl View {
+    /// The view of `camera`, whose window is `aspect` wide for its height, with
+    /// the fog ending `fog_end` metres out.
+    pub fn of(camera: &macroquad::camera::Camera3D, aspect: f32, fog_end: f32) -> View {
+        let forward = camera.target - camera.position;
+        let half = ((camera.fovy * 0.5).tan() * aspect).atan() + VIEW_MARGIN;
+        View {
+            forward: Vec2::new(forward.x, forward.z),
+            half_angle: half.min(FAR_RING_CULL_HALF_ANGLE),
+            fog_depth: fog_end + FOG_MARGIN,
+            max_distance: f32::INFINITY,
+        }
+    }
+
+    /// The same view, but only as far as `distance` metres from the eye.
+    pub fn within(mut self, distance: f32) -> View {
+        self.max_distance = distance;
+        self
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use macroquad::camera::Camera3D;
+
+    fn camera() -> Camera3D {
+        Camera3D {
+            position: Vec3::ZERO,
+            target: Vec3::new(0.0, 0.0, -10.0),
+            fovy: 0.95,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_cone_follows_the_cameras_own_field_of_view() {
+        let wide = View::of(&camera(), 2.2, 4000.0).half_angle;
+        let narrow = View::of(&camera(), 1.0, 4000.0).half_angle;
+        assert!(narrow < wide);
+        // 16:9 at this FOV is about 42.5 degrees to the screen edge, plus the margin.
+        let hd = View::of(&camera(), 16.0 / 9.0, 4000.0)
+            .half_angle
+            .to_degrees();
+        assert!((49.0..52.0).contains(&hd), "{hd}");
+    }
+
+    #[test]
+    fn the_cone_never_exceeds_the_old_fixed_one() {
+        let v = View::of(&camera(), 10.0, 4000.0);
+        assert!(v.half_angle <= FAR_RING_CULL_HALF_ANGLE);
+    }
+
+    #[test]
+    fn within_caps_the_distance_only() {
+        let v = View::of(&camera(), 1.8, 4000.0);
+        assert!(v.max_distance.is_infinite());
+        let w = v.within(200.0);
+        assert_eq!(w.max_distance, 200.0);
+        assert_eq!(w.fog_depth, v.fog_depth);
     }
 }

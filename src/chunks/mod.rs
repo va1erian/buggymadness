@@ -63,6 +63,7 @@ use seams::*;
 use trees::*;
 use workers::*;
 
+pub(crate) use query::View;
 pub(crate) use seams::GEOMORPH_BAND;
 pub(crate) use spec::ChunkSpec;
 pub(crate) use workers::worker_count;

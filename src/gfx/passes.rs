@@ -138,6 +138,11 @@ impl Renderer {
         self.reflection_ready = false;
     }
 
+    /// Whether the reflection buffer holds a drawn reflection.
+    pub fn reflection_ready(&self) -> bool {
+        self.reflection_ready
+    }
+
     /// Closes the reflection pass and marks its buffer as usable.
     pub fn end_reflection(&mut self) {
         self.clip_height = NO_CLIP;

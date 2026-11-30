@@ -23,6 +23,7 @@ mod clip;
 mod config;
 mod course;
 mod debugview;
+mod devprops;
 mod effects;
 mod embedded;
 mod game;
@@ -135,7 +136,10 @@ async fn main() {
     }
     // Android has no command line, so a profiling build fixes the seed at
     // compile time: `BM_SEED=1000 android/build.sh`.
-    let built_in_seed = option_env!("BM_SEED").and_then(|v| v.parse().ok());
+    let built_in_seed = option_env!("BM_SEED")
+        .map(str::to_owned)
+        .or_else(|| devprops::get("seed"))
+        .and_then(|v| v.parse().ok());
     let seed = options
         .seed
         .or(built_in_seed)
@@ -257,7 +261,7 @@ async fn main() {
     }
     let world = loading.handle.join().expect("world generation panicked");
     let mut game = Game::from_world(world, tuning, fonts);
-    if options.demo {
+    if options.demo || option_env!("BM_DEMO").is_some() || devprops::flag("demo") {
         game.demo = true;
         game.start_race(seed, false);
     }
