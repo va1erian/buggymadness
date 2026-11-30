@@ -26,6 +26,7 @@ mod options;
 mod pause;
 mod preview;
 mod skyview;
+mod static_geometry;
 mod title;
 mod touch;
 mod update;

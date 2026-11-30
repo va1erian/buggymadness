@@ -357,10 +357,23 @@ impl Tuning {
         )
     }
 
+    /// Draw distances for a handheld's GPU, which every pass pays for: far
+    /// fewer tiles are drawn, scenery stops sooner and the shadow volume is
+    /// tighter. Saved settings still override them.
+    fn handheld(&mut self) {
+        self.near_view_radius = 4.0;
+        self.scenery_view_radius = 230.0;
+        self.far_view_radius = 8.0;
+        self.shadow_distance = 55.0;
+    }
+
     /// Loads a saved set, falling back to the defaults for anything missing so
     /// a file written by an older build still works.
     pub fn load() -> Self {
         let mut tuning = Self::default();
+        if cfg!(target_os = "android") {
+            tuning.handheld();
+        }
         let Ok(text) = fs::read_to_string(path()) else {
             return tuning;
         };

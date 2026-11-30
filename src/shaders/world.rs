@@ -233,7 +233,10 @@ void main() {{
             sky_visibility = 1.0;
             sun_visibility = 1.0;
         }}
-    }} else if (detail_strength > 0.002) {{
+    }} else if (detail_strength > 0.002 && v_depth < 350.0) {{
+        // Past 350 m `detail_fade` is zero and this whole block would be
+        // thrown away, so it is not run: the texture reads are the cost of
+        // every distant pixel otherwise.
         highp vec2 p = v_world.xz;
         float te = 1.0 / 256.0;
         // Broad stains everywhere, so no tile ever reads as a repeat.
@@ -250,8 +253,12 @@ void main() {{
             float alat = abs(lat);
             vec2 au = p * (1.0 / 2.4);
             vec4 agg = texture2D(rock_tex, au);
-            vec4 aggx = texture2D(rock_tex, au + vec2(te, 0.0));
-            vec4 aggz = texture2D(rock_tex, au + vec2(0.0, te));
+            vec4 aggx = agg;
+            vec4 aggz = agg;
+            if (bump_fade > 0.0) {{
+                aggx = texture2D(rock_tex, au + vec2(te, 0.0));
+                aggz = texture2D(rock_tex, au + vec2(0.0, te));
+            }}
             vec3 c = vec3(0.17, 0.17, 0.18) * (0.78 + 0.5 * agg.g) * macro;
             // Rubber laid down along the racing line, dust towards the edges.
             c *= 1.0 - 0.14 * (1.0 - smoothstep(1.5, 6.0, alat));
@@ -264,8 +271,12 @@ void main() {{
             float dirt = clamp(v_color.a / 0.85, 0.0, 1.0);
             vec2 gu = p * (1.0 / 3.2);
             vec4 g = texture2D(ground_tex, gu);
-            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
-            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 gx = g;
+            vec4 gz = g;
+            if (bump_fade > 0.0) {{
+                gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+                gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            }}
             float stones = smoothstep(0.15, 0.7, g.b);
             vec3 earth = vec3(0.44, 0.35, 0.25) * mix(0.82, 1.14, g.r * 0.5 + stones * 0.5) * macro;
             float rut = 1.0 - smoothstep(0.3, 1.1, abs(alat - 2.4));
@@ -310,8 +321,12 @@ void main() {{
             // the ground's own look.
             vec2 gu = p * (1.0 / 3.2);
             vec4 g = texture2D(ground_tex, gu);
-            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
-            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 gx = g;
+            vec4 gz = g;
+            if (bump_fade > 0.0) {{
+                gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+                gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            }}
             float verge = 1.0 - smoothstep(0.0, 0.6, road_weight);
             float stones = smoothstep(0.15, 0.7, g.b);
             albedo *= mix(0.84, 1.12, g.r * 0.5 + stones * 0.5) * macro;
@@ -327,8 +342,12 @@ void main() {{
         }} else {{
             vec2 gu = p * (1.0 / 6.0);
             vec4 g = texture2D(ground_tex, gu);
-            vec4 gx = texture2D(ground_tex, gu + vec2(te, 0.0));
-            vec4 gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            vec4 gx = g;
+            vec4 gz = g;
+            if (bump_fade > 0.0) {{
+                gx = texture2D(ground_tex, gu + vec2(te, 0.0));
+                gz = texture2D(ground_tex, gu + vec2(0.0, te));
+            }}
             vec4 g2 = texture2D(ground_tex, p * (1.0 / 27.0) + vec2(0.31, 0.77));
 
             float greenness = clamp((albedo.g - max(albedo.r * 0.92, albedo.b)) * 6.0, 0.0, 1.0);

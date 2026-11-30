@@ -12,6 +12,7 @@
 use macroquad::models::Mesh;
 use macroquad::prelude::*;
 
+use crate::gpu::GpuMesh;
 use crate::mesh::MeshBuilder;
 use crate::terrain::Terrain;
 
@@ -31,6 +32,8 @@ struct Section {
     centre: Vec3,
     radius: f32,
     mesh: Mesh,
+    /// The mesh on the GPU, once [`Townscape::upload`] has put it there.
+    gpu: Option<GpuMesh>,
 }
 
 /// Collects geometry into meshes of at most [`MESH_BUDGET`] vertices,
@@ -76,6 +79,7 @@ impl Batcher {
             centre,
             radius,
             mesh: builder.finish(),
+            gpu: None,
         });
     }
 
@@ -98,6 +102,7 @@ impl Batcher {
 /// Every town's meshes.
 pub struct Townscape {
     sections: Vec<Section>,
+    uploaded: bool,
 }
 
 impl Townscape {
@@ -119,7 +124,34 @@ impl Townscape {
         crate::civil::build(&mut batch, terrain);
         Self {
             sections: batch.finish(),
+            uploaded: false,
         }
+    }
+
+    /// Puts every mesh on the GPU, once: they never change, so drawing them
+    /// from there beats re-sending their vertices every pass.
+    pub fn upload(&mut self) {
+        if self.uploaded {
+            return;
+        }
+        self.uploaded = true;
+        for section in &mut self.sections {
+            section.gpu = GpuMesh::upload(&section.mesh, None);
+        }
+    }
+
+    /// The GPU copies of the meshes near enough to `eye` to be worth drawing.
+    pub fn gpu_near(&self, eye: Vec3) -> Vec<&GpuMesh> {
+        self.gpu_within(eye, DRAW_DISTANCE)
+    }
+
+    /// The GPU copies of the meshes reaching within `distance` of `eye`.
+    pub fn gpu_within(&self, eye: Vec3, distance: f32) -> Vec<&GpuMesh> {
+        self.sections
+            .iter()
+            .filter(move |s| s.centre.distance(eye) < distance + s.radius)
+            .filter_map(|s| s.gpu.as_ref())
+            .collect()
     }
 
     /// The meshes near enough to `eye` to be worth drawing.

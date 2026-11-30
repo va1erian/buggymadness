@@ -45,6 +45,26 @@ fn report(line: &str) {
     }
 }
 
+#[cfg(target_os = "android")]
+#[link(name = "GLESv2")]
+extern "C" {
+    fn glFinish();
+}
+
+/// With `PERF_SYNC` set at compile time (Android only), waits for the GPU at the
+/// end of every timed section, so each section's time includes the GPU work it
+/// queued instead of whichever later call the driver happened to block in.
+/// It slows the frame down: use it to compare sections, not for the fps.
+fn gpu_sync() {
+    #[cfg(target_os = "android")]
+    if option_env!("PERF_SYNC").is_some() {
+        unsafe {
+            macroquad::prelude::get_internal_gl().flush();
+            glFinish();
+        }
+    }
+}
+
 /// Times `f` as the section `name` of the current frame.
 pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
     let enabled = STATE.with(|s| s.borrow().enabled);
@@ -53,6 +73,7 @@ pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
     }
     let start = Instant::now();
     let out = f();
+    gpu_sync();
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     STATE.with(|s| {
         let mut s = s.borrow_mut();
