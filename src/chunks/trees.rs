@@ -150,7 +150,7 @@ pub(super) fn branch(builder: &mut MeshBuilder, rng: &mut Rng, limb: Limb, speci
                 rng.range(-0.5, 0.5) * spread,
             );
             let lobe_size = spread * rng.range(0.7, 1.0);
-            builder.blob(
+            builder.foliage(
                 tip + offset,
                 lobe_size * 0.6,
                 lobe_size * 0.8,
