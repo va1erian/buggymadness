@@ -49,6 +49,8 @@ it ran, because reading its pixels back waits for the GPU. Without the sky
 view: 20 fps and a steady 50 ms. Those section times are submit times, so the
 frame being GPU-bound shows up as the ~10 ms the sections do not account for.
 
+See also [duo-profiling.md](duo-profiling.md) for the one-shot script and device setup.
+
 ## Comparing against an older commit
 
 `--no-ribbon` only undoes the mesher; the road *stamp* changed too. For a true
