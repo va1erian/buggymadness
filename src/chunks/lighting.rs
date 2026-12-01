@@ -183,6 +183,7 @@ pub(super) fn relight_chunk(
 
     let stride = spec.cells + 1;
     let lattice = 1.0 / spec.lightmap_step as f32;
+    let cell = spec.tile_size / spec.cells as f32;
     let mut long_range = LongRange::default();
     // The first stride*stride vertices are the terrain grid, written in this
     // exact row-major order by build_chunk; anything past that is scenery.
@@ -190,6 +191,13 @@ pub(super) fn relight_chunk(
         if index < stride * stride {
             let (column, row) = (index % stride, index / stride);
             vertex.uv.y = sun_lattice.sample(column as f32 * lattice, row as f32 * lattice);
+        } else if !spec.scenery {
+            // A far tile's tree stand-ins, lit off the ground's own lattice
+            // as they were built (see `impostors`): there are thousands to
+            // a tile, far too many to march one by one.
+            let column = (vertex.position.x - origin_x) / cell * lattice;
+            let row = (vertex.position.z - origin_z) / cell * lattice;
+            vertex.uv.y = sun_lattice.sample(column, row);
         } else {
             let (x, y, z) = (vertex.position.x, vertex.position.y, vertex.position.z);
             let (_, sun_far) = long_range.at(terrain, x, z, sun);

@@ -237,9 +237,10 @@ that matters:
   while this is on, out to its corners, so where the rings are cut to fit
   each other a tree ends and its stand-in begins, and a forest runs through
   the line. Both shrink away at the end of the tree range instead, a few
-  hundred metres short of it (`chunks::tree_fade`). Under 700 m the setting
-  counts as off - there is no room on tiles 512 m across - and trees stop
-  with the rest of the scenery; a handheld has it off.
+  hundred metres short of it (`chunks::tree_fade`). A setting too short
+  for them still to stand past the near ring counts as off
+  (`Tuning::tree_radius`; under about 900 m at the default near distance),
+  and trees stop with the rest of the scenery; a handheld has it off.
 - **Fog** - distance fog range is tunable from the panel too, clamped to stay
   inside the far ring's own live streaming radius (`far_view_radius`) so a
   tile arriving at the edge of the world is already hidden in haze rather

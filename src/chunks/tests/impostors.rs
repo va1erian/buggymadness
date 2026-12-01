@@ -111,3 +111,24 @@ fn trees_shrink_over_their_own_range() {
         }
     }
 }
+
+/// Moving the sun relights a far tile's stand-ins to what a tile built
+/// under the new sun carries, off the same lattice - not by a march per
+/// vertex, of which a forested tile has thousands.
+#[test]
+fn relighting_a_far_tile_matches_building_it_under_the_new_sun() {
+    let terrain = Terrain::new(7);
+    let spec = ChunkSpec::LOD1.with_trees(1.0e6);
+    let id = (0, -1);
+    let (before, after) = (sun_direction(34.0, 60.0), sun_direction(18.0, 200.0));
+    let mut relit = build_chunk(&terrain, spec, id, before, Vec3::ZERO);
+    let fresh = build_chunk(&terrain, spec, id, after, Vec3::ZERO);
+    let grid = (spec.cells + 1) * (spec.cells + 1);
+    assert!(relit.vertices.len() > grid, "no stand-in on the tile");
+    relight_chunk(&mut relit, &terrain, spec, id, after);
+    for (ours, theirs) in relit.vertices.iter().zip(&fresh.vertices).skip(grid) {
+        // A stand-in's corners are lit where they stand, a tile built
+        // afresh at its foot: a metre or two apart on a 64 m lattice.
+        assert!((ours.uv.y - theirs.uv.y).abs() < 0.08);
+    }
+}

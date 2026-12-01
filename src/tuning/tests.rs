@@ -70,3 +70,21 @@ fn platform_default_is_the_plain_default_off_a_handheld() {
         assert_eq!(Tuning::platform_default(), Tuning::default());
     }
 }
+
+/// Far trees count as off unless they would still stand past the near ring:
+/// a distance that only shortened the near ring's own trees is worse than
+/// none.
+#[test]
+fn far_trees_are_off_unless_they_reach_past_the_near_ring() {
+    let mut tuning = Tuning::default();
+    assert_eq!(tuning.tree_radius(), tuning.far_tree_radius);
+    for too_short in [0.0, 400.0, 700.0, 850.0] {
+        tuning.far_tree_radius = too_short;
+        assert_eq!(tuning.tree_radius(), 0.0, "at {too_short} m");
+    }
+    tuning.far_tree_radius = 1_000.0;
+    assert_eq!(tuning.tree_radius(), 1_000.0);
+    // A wider near ring needs a longer tree distance to be worth it.
+    tuning.near_view_radius = 10.0;
+    assert_eq!(tuning.tree_radius(), 0.0);
+}

@@ -22,7 +22,7 @@ pub(super) fn impostors(
     let across = (spec.tile_size / near).round() as i32;
     let mut builder = MeshBuilder::new();
     let mut props = Vec::new();
-    for dz in 0..across {
+    'tiles: for dz in 0..across {
         for dx in 0..across {
             let id = (cx * across + dx, cz * across + dz);
             let first = builder.vertices.len();
@@ -39,7 +39,7 @@ pub(super) fn impostors(
                 builder.vertices.truncate(first);
                 builder.indices.retain(|&index| (index as usize) < first);
                 props.retain(|prop| prop.vertices.end <= first);
-                break;
+                break 'tiles;
             }
         }
     }

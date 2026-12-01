@@ -302,9 +302,9 @@ tuning! {
         /// How far trees are still drawn, in metres - past the near ring as
         /// stand-ins of a few triangles each on the far ring's tiles, where
         /// the same scatter would stand the real ones (see
-        /// `chunks::ChunkSpec::tree_radius`). Under 700 m there is no room
-        /// for them on tiles 512 m across, and it counts as off: trees then
-        /// stop with the rest of the scenery.
+        /// `chunks::ChunkSpec::tree_radius`). Too short to reach past the
+        /// near ring it counts as off - see `Tuning::tree_radius` - and
+        /// trees then stop with the rest of the scenery.
         far_tree_radius = 2_200.0, 0.0, 4_000.0, "tree dist m";
         /// Far-ring tiles kept loaded in every direction, in `FAR_TILE_SIZE`
         /// (512 m) units - this is what "view distance" actually means past
@@ -380,8 +380,17 @@ impl Tuning {
 
     /// How far trees are carried on the far ring, or `0` for not at all -
     /// see `far_tree_radius`.
+    ///
+    /// Trees shrink away some way short of that distance (a far tile's
+    /// half-diagonal and a margin: `chunks::tree_fade`). Unless that still
+    /// leaves them standing a near tile past the near ring's reach, no
+    /// stand-in would ever show, and the near ring's own trees would only
+    /// stop sooner than its rocks: it counts as off.
     pub fn tree_radius(&self) -> f32 {
-        if self.far_tree_radius < 700.0 {
+        use crate::config::{CHUNK_SIZE, FAR_TILE_SIZE};
+        let near_reach = self.near_view_radius.round() * CHUNK_SIZE;
+        let (start, width) = crate::chunks::tree_fade(self.far_tree_radius, FAR_TILE_SIZE);
+        if start + width < near_reach + CHUNK_SIZE {
             0.0
         } else {
             self.far_tree_radius
