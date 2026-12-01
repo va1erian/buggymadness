@@ -54,6 +54,32 @@ impl ChunkCache {
             .collect()
     }
 
+    /// [`Self::gpu_visible`] in two parts: the chunks wholly inside the
+    /// square of half-width `inside` round the last streaming centre, and
+    /// the rest - the ones a cut at that distance runs through, or leaves
+    /// out (`Renderer::draw_retained_ground`).
+    pub(crate) fn gpu_visible_split(
+        &self,
+        eye: Vec3,
+        view: View,
+        inside: f32,
+    ) -> (Vec<&GpuMesh>, Vec<&GpuMesh>) {
+        let Some(gpu) = &self.gpu else {
+            return (Vec::new(), Vec::new());
+        };
+        let (mut within, mut rest) = (Vec::new(), Vec::new());
+        for id in self.visible_ids(eye, view) {
+            if let Some(mesh) = gpu.get(&id).and_then(|m| m.as_ref()) {
+                if self.spec.excludes_within(self.centre, id, inside) {
+                    within.push(mesh);
+                } else {
+                    rest.push(mesh);
+                }
+            }
+        }
+        (within, rest)
+    }
+
     /// The GPU copies of the chunks that can cast a shadow into the shadow map:
     /// those overlapping the square of half-width `extent` round `focus`, or
     /// lying within `reach` metres of it towards the sun (`toward_sun`, a

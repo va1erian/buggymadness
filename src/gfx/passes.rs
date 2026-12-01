@@ -154,13 +154,20 @@ impl Renderer {
     // Scene passes
     // -----------------------------------------------------------------------
 
-    /// Draws the sky. Must come first: the sky material has no depth test, so it
-    /// fills the frame and everything after it draws on top.
-    pub fn draw_sky(&mut self, camera_position: Vec3, sun: Vec3, palette: &SkyPalette) {
-        let Some(sky) = &self.sky else {
+    /// Stands in for the sky when its shader is missing: a pass that will end
+    /// in [`Renderer::draw_sky`] starts with this.
+    pub fn clear_sky(&self, palette: &SkyPalette) {
+        if self.sky.is_none() {
             clear_background(to_color(palette.haze));
-            return;
-        };
+        }
+    }
+
+    /// Draws the sky. Comes after the ground and before anything that may be
+    /// see-through: the dome sits on the far plane, so it only fills what
+    /// nothing else has drawn to, and lamps, flames, water and dust blend
+    /// over it.
+    pub fn draw_sky(&mut self, camera_position: Vec3, sun: Vec3, palette: &SkyPalette) {
+        let Some(sky) = &self.sky else { return };
 
         // The dome's vertices double as view directions, which the shader
         // recovers by subtracting the camera position.
@@ -282,6 +289,20 @@ impl Renderer {
         };
         let camera_position = camera.position;
 
+        // From the GPU when it can be: the grid is sixteen thousand vertices
+        // that only change when the camera crosses a cell.
+        if let Some(grid) = &self.water_gpu[0] {
+            let block = |far_sheet: f32| {
+                self.water_block(camera, time, sun, palette, fog_range)
+                    .f1(far_sheet)
+            };
+            let far = self.water_gpu[1].as_ref().map(|far| (block(1.0), far));
+            let sheets = far.into_iter().chain([(block(0.0), grid)]).collect();
+            let reflection = self.reflection.texture.raw_miniquad_id();
+            self.retained.draw_water(self.pass, sheets, reflection);
+            return;
+        }
+
         water.set_uniform("time", time);
         water.set_uniform("sun_direction", sun);
         water.set_uniform("sun_color", palette.sun_color);
@@ -338,6 +359,7 @@ impl Renderer {
             cells,
             cache,
         ));
+        self.water_gpu[1] = self.upload_water(self.water_far.as_ref());
         self.water_far_key = Some(key);
     }
 
@@ -356,6 +378,7 @@ impl Renderer {
             self.seabed = (terrain.seed, std::collections::HashMap::new());
         }
         self.water_mesh = Some(water_grid(terrain, origin, cell, &mut self.seabed.1));
+        self.water_gpu[0] = self.upload_water(self.water_mesh.as_ref());
         self.water_cell = Some(key);
         self.water_box = Vec3::new(
             origin.0 as f32 * cell,

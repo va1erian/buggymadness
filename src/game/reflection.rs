@@ -82,7 +82,7 @@ impl Game {
         };
         let fog_range = self.fog_range();
 
-        self.renderer.draw_sky(eye, sun, sky);
+        self.renderer.clear_sky(sky);
 
         self.renderer
             .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
@@ -103,15 +103,29 @@ impl Game {
             crate::perf::add("k.refl", || {
                 GpuMesh::thousand_triangles(far.iter().chain(&near))
             });
-            self.renderer
-                .draw_retained_ground(eye, 0.15, 0.0, sun, sky, fog_range, far, near);
+            self.renderer.draw_retained_ground(
+                eye,
+                0.15,
+                0.0,
+                sun,
+                sky,
+                fog_range,
+                far,
+                near,
+                Vec::new(),
+            );
         } else {
             for mesh in self.chunks.meshes_visible(eye, view) {
                 draw_mesh(mesh);
             }
         }
+        self.renderer.draw_sky(eye, sun, sky);
+        self.renderer
+            .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
         if !HANDHELD {
-            draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
+            let gates = render::gates_mesh(&self.course, &self.terrain, time);
+            self.renderer
+                .draw_lit_mesh(&gates, eye, 0.15, 0.0, sun, sky, fog_range, false);
         }
         self.draw_towns_reflected(eye, sun, sky, fog_range);
 
@@ -119,8 +133,14 @@ impl Game {
             .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
         // On a handheld only the player's own car is mirrored.
         let cars = if HANDHELD { 1 } else { usize::MAX };
-        for car in buggies.cars(true).take(cars) {
-            draw_mesh(&car.mesh);
+        if buggies.uploaded() {
+            let flexing = buggies.flexing(true, !HANDHELD);
+            self.renderer
+                .draw_retained_static(eye, 0.85, 0.0, sun, sky, fog_range, flexing, false);
+        } else {
+            for car in buggies.cars(true).take(cars) {
+                draw_mesh(&car.mesh);
+            }
         }
         let placed = buggies.placed_first(self.buggy_models.as_ref(), true, cars);
         self.renderer
@@ -129,7 +149,8 @@ impl Game {
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if !HANDHELD {
             if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
-                draw_mesh(&mesh);
+                self.renderer
+                    .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
             }
         }
 

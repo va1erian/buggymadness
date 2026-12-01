@@ -10,6 +10,11 @@ use crate::{camera, debugview, gfx, hud, loading, perf, render, tuning};
 pub(super) struct Buggies {
     player: render::Buggy,
     fleet: Vec<render::Buggy>,
+    /// The cars' own meshes - the parts that flex, rebuilt every frame - on
+    /// the GPU for this frame when they are drawn from there (`uploaded`):
+    /// the player's, then the fleet's joined.
+    flexing: [Vec<GpuMesh>; 2],
+    uploaded: bool,
 }
 
 /// How far towards the sun from the shadow volume, in metres, ground and
@@ -24,6 +29,22 @@ impl Buggies {
             .then_some(&self.player)
             .into_iter()
             .chain(&self.fleet)
+    }
+
+    /// Whether the cars' own meshes are drawn from the GPU, by
+    /// [`Self::flexing`], rather than each through macroquad.
+    pub(super) fn uploaded(&self) -> bool {
+        self.uploaded
+    }
+
+    /// The cars' own meshes on the GPU: the player's if `with_player`, the
+    /// fleet's if `with_fleet`.
+    pub(super) fn flexing(&self, with_player: bool, with_fleet: bool) -> Vec<&GpuMesh> {
+        let [player, fleet] = &self.flexing;
+        let player = with_player.then_some(player).into_iter().flatten();
+        player
+            .chain(with_fleet.then_some(fleet).into_iter().flatten())
+            .collect()
     }
 
     /// Every car's rigid parts on the GPU, at their model matrices.
@@ -123,15 +144,25 @@ impl Game {
     pub(super) fn buggies(&self, eye: Vec3) -> Buggies {
         let retained = self.buggy_models.is_some();
         let car = self.car();
+        let player = render::buggy(&self.vehicle, car, None, eye, retained);
+        let fleet: Vec<render::Buggy> = self
+            .cpu_drivers
+            .iter()
+            .map(|driver| render::buggy(&driver.vehicle, car, Some(driver.colour), eye, retained))
+            .collect();
+        let flexing = if retained {
+            [
+                GpuMesh::upload_joined([&player.mesh].into_iter()),
+                GpuMesh::upload_joined(fleet.iter().map(|car| &car.mesh)),
+            ]
+        } else {
+            [Vec::new(), Vec::new()]
+        };
         Buggies {
-            player: render::buggy(&self.vehicle, car, None, eye, retained),
-            fleet: self
-                .cpu_drivers
-                .iter()
-                .map(|driver| {
-                    render::buggy(&driver.vehicle, car, Some(driver.colour), eye, retained)
-                })
-                .collect(),
+            player,
+            fleet,
+            flexing,
+            uploaded: retained,
         }
     }
 
@@ -166,18 +197,30 @@ impl Game {
             .into_iter()
             .flatten()
             .chain(statics.into_iter().flatten())
-            .chain(buggies.cars(true).map(|car| &car.mesh));
+            .chain(
+                buggies
+                    .cars(true)
+                    .filter(|_| !buggies.uploaded())
+                    .map(|car| &car.mesh),
+            );
         let mut retained_ground =
             self.chunks
                 .gpu_shadow(focus, extent, Vec2::new(sun.x, sun.z), SHADOW_SUN_REACH);
         retained_ground.extend(self.trackside.gpu_within(focus, extent * 2.0));
         retained_ground.extend(self.townscape.gpu_within(focus, extent));
+        retained_ground.extend(buggies.flexing(true, true));
         perf::add("k.shadow", || {
             GpuMesh::thousand_triangles(retained_ground.iter())
         });
         let placed = buggies.placed(self.buggy_models.as_ref(), true);
         self.renderer
             .shadow_pass(focus, casters, &retained_ground, &placed, sun, extent);
+    }
+
+    /// Whether the world is drawn from GPU-resident buffers, leaving
+    /// macroquad's batch only the sky, the flare and the interface.
+    pub(crate) fn draws_retained(&self) -> bool {
+        self.renderer.retained_available() && self.renderer.water_retained()
     }
 
     /// What `camera` sees of the tile rings: see [`chunks::View`].
@@ -197,7 +240,7 @@ impl Game {
         let eye = camera3d.position;
         let fog_range = self.fog_range();
 
-        self.renderer.draw_sky(eye, sun, sky);
+        self.renderer.clear_sky(sky);
 
         // Solid geometry, filling the depth buffer. The far ring is drawn
         // first, cut away per pixel wherever the near ring has ground (see
@@ -208,14 +251,18 @@ impl Game {
         let view = self.view(camera3d);
         if self.renderer.retained_available() {
             let far = self.chunks_far.gpu_visible(eye, view);
-            let near = self.chunks.gpu_visible(eye, view);
+            let (near, near_edge) =
+                self.chunks
+                    .gpu_visible_split(eye, view, self.renderer.near_cut());
             perf::add("k.far", || GpuMesh::thousand_triangles(far.iter()));
-            perf::add("k.near", || GpuMesh::thousand_triangles(near.iter()));
+            perf::add("k.near", || {
+                GpuMesh::thousand_triangles(near.iter().chain(&near_edge))
+            });
             perf::add("n.far", || far.len() as f64);
-            perf::add("n.near", || near.len() as f64);
+            perf::add("n.near", || (near.len() + near_edge.len()) as f64);
             perf::time("w.ground", || {
                 self.renderer
-                    .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near)
+                    .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near, near_edge)
             });
         } else {
             for mesh in self.chunks_far.meshes_visible(eye, view) {
@@ -225,8 +272,15 @@ impl Game {
                 draw_mesh(mesh);
             }
         }
+        // The sky, behind the ground and before anything that may blend
+        // over it - a lamp's glow, a boost flame.
+        self.renderer.draw_sky(eye, sun, sky);
+        self.renderer
+            .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
         perf::time("w.gates", || {
-            draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time))
+            let gates = render::gates_mesh(&self.course, &self.terrain, time);
+            self.renderer
+                .draw_lit_mesh(&gates, eye, 0.15, 1.0, sun, sky, fog_range, false);
         });
 
         // Trackside furniture and the towns.
@@ -234,7 +288,9 @@ impl Game {
         if let Some(mesh) =
             render::start_lights_mesh(&self.course, &self.terrain, self.countdown, self.clock)
         {
-            draw_mesh(&mesh);
+            // With the towns' material, as bound by `draw_static`.
+            self.renderer
+                .draw_lit_mesh(&mesh, eye, 0.35, 0.12, sun, sky, fog_range, true);
         }
 
         // The buggy gets a stronger highlight than the landscape: it is the one
@@ -244,8 +300,14 @@ impl Game {
         let with_player =
             self.camera.mode != camera::CameraMode::Cockpit || self.screen == Screen::Preview;
         perf::time("w.cars", || {
-            for car in buggies.cars(with_player) {
-                draw_mesh(&car.mesh);
+            if buggies.uploaded() {
+                let flexing = buggies.flexing(with_player, true);
+                self.renderer
+                    .draw_retained_static(eye, 0.85, 0.10, sun, sky, fog_range, flexing, false);
+            } else {
+                for car in buggies.cars(with_player) {
+                    draw_mesh(&car.mesh);
+                }
             }
             let placed = buggies.placed(self.buggy_models.as_ref(), with_player);
             self.renderer
@@ -260,14 +322,16 @@ impl Game {
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
-            draw_mesh(&mesh);
+            self.renderer
+                .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
         }
         // Dust billboards face the camera, so they need its basis vectors.
         let forward = (camera3d.target - eye).normalize_or(Vec3::Z);
         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
         perf::time("w.dust", || {
             if let Some(mesh) = self.dust.mesh(right, right.cross(forward)) {
-                draw_mesh(&mesh);
+                self.renderer
+                    .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
             }
         });
 

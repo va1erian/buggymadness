@@ -61,7 +61,40 @@ void main() {
     gl_Position = clip;
 }"#;
 
+/// The tests that throw a fragment away: under the waterline in the
+/// reflection pass, and where the two terrain rings are cut to fit each
+/// other - the far one under the near one, the near one past it.
+const DISCARDS: &str = r#"
+    // Clip plane, used by the reflection pass: when the world is drawn from the
+    // mirrored camera, anything below the water surface would fold up into the
+    // reflection and show through it, so it is thrown away here. GLSL ES 1.00
+    // has no `gl_ClipDistance`, so the cut is a discard rather than a real
+    // hardware clip. `clip_height` is far below the world for every other pass.
+    if (v_world.y < clip_height) {
+        discard;
+    }
+    vec2 from_cut = abs(v_world.xz - far_cut.xy);
+    float cut_distance = max(from_cut.x, from_cut.y);
+    if (cut_distance < far_cut.z || (far_cut.w > 0.0 && cut_distance > far_cut.w)) {
+        discard;
+    }
+"#;
+
+/// [`world_fragment`] without its `discard`s, for geometry that is neither
+/// clipped at the waterline nor cut to fit the other terrain ring: all of
+/// the main pass but the far ring and the near ring's outermost tiles. A shader that can discard cannot fill the
+/// GPU's coarse depth buffer, so nothing it draws hides what is behind it
+/// before that is shaded; this one can, and the terrain shader is most of
+/// what a handheld's frame costs.
+pub fn world_fragment_solid() -> String {
+    fragment("")
+}
+
 pub fn world_fragment() -> String {
+    fragment(DISCARDS)
+}
+
+fn fragment(discards: &str) -> String {
     format!(
         r#"#version 100
 precision highp float;
@@ -147,21 +180,7 @@ float shadow_factor(vec3 surface_normal) {{
     return mix(1.0, lit, falloff);
 }}
 
-void main() {{
-    // Clip plane, used by the reflection pass: when the world is drawn from the
-    // mirrored camera, anything below the water surface would fold up into the
-    // reflection and show through it, so it is thrown away here. GLSL ES 1.00
-    // has no `gl_ClipDistance`, so the cut is a discard rather than a real
-    // hardware clip. `clip_height` is far below the world for every other pass.
-    if (v_world.y < clip_height) {{
-        discard;
-    }}
-    vec2 from_cut = abs(v_world.xz - far_cut.xy);
-    float cut_distance = max(from_cut.x, from_cut.y);
-    if (cut_distance < far_cut.z || (far_cut.w > 0.0 && cut_distance > far_cut.w)) {{
-        discard;
-    }}
-
+void main() {{{discards}
     // A race-track vertex's colour carries data, not paint (curvature in
     // green, its dirt share in alpha): its plain colour is asphalt blending
     // to earth, which is all a pass without surface detail (the reflection)

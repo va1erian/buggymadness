@@ -18,68 +18,37 @@ use macroquad::models::Mesh;
 use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
-/// What one vertex becomes at the outer edge of the near terrain ring - the
-/// second vertex stream, read by `shaders::world_vertex_retained`. All zero
-/// for a vertex that never changes.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct MorphVertex {
-    /// `w` is the kind of vertex, one of the constants below. For ground:
-    /// how far up the far ring's surface is (`x`), and the far ring's baked
-    /// sky openness and sun visibility there (`y`, `z`). For scenery: where
-    /// the vertex sits from its prop's foot (`xyz`).
-    pub offset: [f32; 4],
-    /// Ground: the far ring's normal. Scenery: in `x`, how far up the far
-    /// ring's surface is at the prop's foot.
-    pub normal: [f32; 3],
-    /// Ground: the far ring's albedo.
-    pub color: [u8; 4],
-}
-
-impl MorphVertex {
-    /// Ground, taking the far ring's height, colour, normal and light.
-    pub const GROUND: f32 = 1.0;
-    /// Ground whose colour and texture coordinate are not paint and light
-    /// (the race track's): only its height follows the far ring.
-    pub const HEIGHT_ONLY: f32 = 2.0;
-    /// Scenery: shrinks into its foot as it nears the end of its range.
-    pub const PROP: f32 = 3.0;
-    /// A tree the far ring carries on with a stand-in for (or the stand-in):
-    /// scenery with a range of its own, far past the rest.
-    pub const TREE: f32 = 4.0;
-}
-
-/// Most vertices a mesh can hold, its indices being `u16`.
-const MAX_VERTICES: usize = 1 << 16;
-
-thread_local! {
-    /// The stream of zeroes shared by every mesh that does not morph.
-    static NO_MORPH: std::cell::Cell<Option<BufferId>> = const { std::cell::Cell::new(None) };
-}
-
-fn no_morph(ctx: &mut dyn RenderingBackend) -> BufferId {
-    NO_MORPH.with(|cell| {
-        cell.get().unwrap_or_else(|| {
-            let zeroes = vec![MorphVertex::default(); MAX_VERTICES];
-            let buffer = ctx.new_buffer(
-                BufferType::VertexBuffer,
-                BufferUsage::Immutable,
-                BufferSource::slice(&zeroes),
-            );
-            cell.set(Some(buffer));
-            buffer
-        })
-    })
-}
+mod block;
+mod morph;
+#[cfg(test)]
+mod tests;
+mod water;
+pub use block::{Block, WORLD_UNIFORMS};
+use block::{DEPTH_UNIFORMS, MODEL};
+pub use morph::MorphVertex;
 
 /// One mesh living on the GPU. Dropping it frees its buffers, so it must
 /// only ever be created and dropped on the main thread.
 pub struct GpuMesh {
     vertices: BufferId,
-    /// Its own morph stream, or `None` to use the shared zeroes.
+    /// What its vertices morph into, for a mesh that has any that do: the
+    /// rest share [`Retained`]'s buffer of zeroes.
     morph: Option<BufferId>,
     indices: BufferId,
     count: i32,
+    /// Whether every pixel of it is opaque - see [`solid`].
+    solid: bool,
+}
+
+/// Whether `mesh` is opaque all over. The world shader gives a lit surface
+/// an alpha of one whatever its colour's alpha (a material code) holds, and
+/// an emissive one its colour's alpha: so a mesh is see-through only where a
+/// triangle has an emissive corner and a corner whose alpha is not full.
+fn solid(mesh: &Mesh) -> bool {
+    mesh.indices.as_chunks::<3>().0.iter().all(|triangle| {
+        let corners = || triangle.iter().map(|&i| &mesh.vertices[i as usize]);
+        !corners().any(|v| v.normal.w > 0.0) || corners().all(|v| v.color[3] == 255)
+    })
 }
 
 impl GpuMesh {
@@ -91,16 +60,17 @@ impl GpuMesh {
     /// Uploads `mesh`, with what each vertex morphs into if anything
     /// (nothing where `morph` is `None` or shorter than the vertex list).
     /// `None` for an empty mesh, which there is nothing to draw of.
+    ///
+    /// Cheap enough to do every frame for a mesh that changes every frame
+    /// (the cars' suspension, the gates): two buffers of exactly the mesh's
+    /// size, dropped with it. Drawing such a mesh through macroquad instead
+    /// costs far more than its size - see `main.rs` on the batch capacity.
     pub fn upload(mesh: &Mesh, morph: Option<&[MorphVertex]>) -> Option<Self> {
         if mesh.indices.is_empty() || mesh.vertices.is_empty() {
             return None;
         }
+        debug_assert!(mesh.vertices.len() <= ZERO_MORPHS);
         let ctx = unsafe { get_internal_gl() }.quad_context;
-        let vertices = ctx.new_buffer(
-            BufferType::VertexBuffer,
-            BufferUsage::Immutable,
-            BufferSource::slice(&mesh.vertices),
-        );
         let morph = morph.filter(|m| !m.is_empty()).map(|morph| {
             let mut targets = vec![MorphVertex::default(); mesh.vertices.len()];
             let n = morph.len().min(targets.len());
@@ -111,6 +81,11 @@ impl GpuMesh {
                 BufferSource::slice(&targets),
             )
         });
+        let vertices = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&mesh.vertices),
+        );
         let indices = ctx.new_buffer(
             BufferType::IndexBuffer,
             BufferUsage::Immutable,
@@ -121,7 +96,33 @@ impl GpuMesh {
             morph,
             indices,
             count: mesh.indices.len() as i32,
+            solid: solid(mesh),
         })
+    }
+}
+
+impl GpuMesh {
+    /// Uploads `meshes` joined into as few meshes as their 16-bit indices
+    /// allow - one, unless they hold more than 65 536 vertices together.
+    pub fn upload_joined<'a>(meshes: impl Iterator<Item = &'a Mesh>) -> Vec<Self> {
+        let mut joined = Vec::new();
+        let mut all = Mesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            texture: None,
+        };
+        for mesh in meshes {
+            if all.vertices.len() + mesh.vertices.len() > ZERO_MORPHS {
+                joined.extend(Self::upload(&all, None));
+                all.vertices.clear();
+                all.indices.clear();
+            }
+            let first = all.vertices.len() as u16;
+            all.vertices.extend_from_slice(&mesh.vertices);
+            all.indices.extend(mesh.indices.iter().map(|i| i + first));
+        }
+        joined.extend(Self::upload(&all, None));
+        joined
     }
 }
 
@@ -135,6 +136,10 @@ impl Drop for GpuMesh {
         ctx.delete_buffer(self.indices);
     }
 }
+
+/// Length of the shared buffer of vertices that do not morph: as many as a
+/// mesh's 16-bit indices can reach.
+const ZERO_MORPHS: usize = 1 << 16;
 
 /// The vertex layout every retained pipeline shares: macroquad's own
 /// `Vertex` in buffer 0, its [`MorphVertex`] in buffer 1.
@@ -204,78 +209,26 @@ fn build(
     })
 }
 
-/// Uniforms of the retained world pipeline, in block order. The vertex
-/// stage's come first; see `shaders::world_vertex_retained`.
-pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
-    ("Projection", UniformType::Mat4),
-    ("Model", UniformType::Mat4),
-    ("light_matrix", UniformType::Mat4),
-    ("shadow_normal_offset", UniformType::Float1),
-    ("morph_centre", UniformType::Float2),
-    ("morph_band", UniformType::Float4),
-    ("tree_fade", UniformType::Float2),
-    ("track_start", UniformType::Float1),
-    ("track_grid", UniformType::Float3),
-    ("sun_direction", UniformType::Float3),
-    ("sun_color", UniformType::Float3),
-    ("sky_ambient", UniformType::Float3),
-    ("ground_ambient", UniformType::Float3),
-    ("camera_position", UniformType::Float3),
-    ("fog_color", UniformType::Float4),
-    ("fog_range", UniformType::Float2),
-    ("shadow_texel", UniformType::Float2),
-    ("specular_strength", UniformType::Float1),
-    ("detail_strength", UniformType::Float1),
-    ("clip_height", UniformType::Float1),
-    ("far_cut", UniformType::Float4),
-    ("facade", UniformType::Float1),
-];
-
-/// Where `Model` sits in both blocks, in floats: straight after `Projection`.
-const MODEL: usize = 16;
-
-const DEPTH_UNIFORMS: &[(&str, UniformType)] = &[
-    ("Projection", UniformType::Mat4),
-    ("Model", UniformType::Mat4),
-];
-
-/// Builds a uniform block float by float, in the order of the layout it is
-/// for.
-#[derive(Default)]
-pub struct Block(Vec<f32>);
-
-impl Block {
-    pub fn mat4(mut self, m: Mat4) -> Self {
-        self.0.extend_from_slice(&m.to_cols_array());
-        self
-    }
-    pub fn f1(mut self, v: f32) -> Self {
-        self.0.push(v);
-        self
-    }
-    pub fn f2(mut self, v: Vec2) -> Self {
-        self.0.extend_from_slice(&[v.x, v.y]);
-        self
-    }
-    pub fn f3(mut self, v: Vec3) -> Self {
-        self.0.extend_from_slice(&[v.x, v.y, v.z]);
-        self
-    }
-    pub fn f4(mut self, v: Vec4) -> Self {
-        self.0.extend_from_slice(&[v.x, v.y, v.z, v.w]);
-        self
-    }
-}
-
 /// Meshes drawn with one set of uniforms, each at its own model matrix if
 /// it has one.
 type Group<'a> = (Block, Vec<(&'a GpuMesh, Option<Mat4>)>);
 
-/// The retained pipelines: the lit world, and the depth-only shadow pass.
+/// The retained pipelines: the lit world, the depth-only shadow pass and
+/// the water surface.
 pub struct Retained {
     world: Option<Program>,
+    /// The world without blending or `discard`, for opaque geometry in the
+    /// main pass - see `shaders::world_fragment_solid`.
+    world_solid: Option<Program>,
+    /// The world for what is drawn after the ground it must not win a tie
+    /// with: the far ring, behind the near one - see
+    /// [`Retained::draw_world_behind`].
+    world_behind: Option<Program>,
     depth: Option<Program>,
+    water: Option<Program>,
     white: TextureId,
+    /// The morph stream of every mesh that has none of its own.
+    zero_morph: BufferId,
 }
 
 impl Retained {
@@ -298,6 +251,28 @@ impl Retained {
             &["Texture", "shadow_map", "ground_tex", "rock_tex"],
             params,
         );
+        let world_solid = build(
+            "world solid",
+            &crate::shaders::world_vertex_retained(),
+            &crate::shaders::world_fragment_solid(),
+            WORLD_UNIFORMS,
+            &["Texture", "shadow_map", "ground_tex", "rock_tex"],
+            PipelineParams {
+                color_blend: None,
+                ..params
+            },
+        );
+        let world_behind = build(
+            "world behind",
+            &crate::shaders::world_vertex_retained(),
+            &crate::shaders::world_fragment(),
+            WORLD_UNIFORMS,
+            &["Texture", "shadow_map", "ground_tex", "rock_tex"],
+            PipelineParams {
+                depth_test: Comparison::Less,
+                ..params
+            },
+        );
         let depth = build(
             "depth",
             crate::shaders::DEPTH_VERTEX,
@@ -306,12 +281,22 @@ impl Retained {
             &["Texture"],
             params,
         );
+        let water = water::build(params);
         let ctx = unsafe { get_internal_gl() }.quad_context;
         let white = ctx.new_texture_from_rgba8(1, 1, &[255, 255, 255, 255]);
+        let zero_morph = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&vec![MorphVertex::default(); ZERO_MORPHS]),
+        );
         Self {
             world,
+            world_solid,
+            world_behind,
             depth,
+            water,
             white,
+            zero_morph,
         }
     }
 
@@ -322,19 +307,73 @@ impl Retained {
     /// Draws several groups of meshes lit, in one render pass,
     /// each group with its own uniforms - the far ring with its cut-out
     /// under the near ring, then the near ring without one.
+    ///
+    /// `whole` says nothing drawn here is clipped or cut away, so the opaque
+    /// meshes can go through the pipeline that neither blends nor discards.
     pub fn draw_world_groups(
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<(Block, Vec<&GpuMesh>)>,
         textures: [TextureId; 3],
+        whole: bool,
     ) {
-        let Some(program) = &self.world else { return };
+        let groups = groups
+            .into_iter()
+            .map(|(block, meshes)| (block, meshes.into_iter().map(|m| (m, None)).collect()))
+            .collect();
+        self.draw_world(pass, groups, textures, whole);
+    }
+
+    /// [`Self::draw_world_groups`] for ground drawn after ground it used to
+    /// be drawn before: it passes the depth test only where it is strictly
+    /// nearer, so a tie still goes to what was drawn first - as it did when
+    /// that was drawn second, over this. It can discard, which what goes
+    /// through the solid pipeline cannot: the far ring, and the near ring's
+    /// outermost tiles, each cut to fit the other.
+    pub fn draw_world_behind(
+        &self,
+        pass: Option<macroquad::window::miniquad::RenderPass>,
+        groups: Vec<(Block, Vec<&GpuMesh>)>,
+        textures: [TextureId; 3],
+    ) {
+        let Some(program) = self.world_behind.as_ref().or(self.world.as_ref()) else {
+            return;
+        };
         let images = vec![self.white, textures[0], textures[1], textures[2]];
         let groups = groups
             .into_iter()
             .map(|(block, meshes)| (block, meshes.into_iter().map(|m| (m, None)).collect()))
             .collect();
         self.draw_groups(program, pass, images, groups);
+    }
+
+    /// Draws `groups` lit: the opaque meshes first, through the solid
+    /// pipeline if nothing here is clipped (`whole`), then the rest blended.
+    fn draw_world(
+        &self,
+        pass: Option<macroquad::window::miniquad::RenderPass>,
+        groups: Vec<Group>,
+        textures: [TextureId; 3],
+        whole: bool,
+    ) {
+        let Some(program) = &self.world else { return };
+        let images = vec![self.white, textures[0], textures[1], textures[2]];
+        let Some(solid) = self.world_solid.as_ref().filter(|_| whole) else {
+            self.draw_groups(program, pass, images, groups);
+            return;
+        };
+        let (mut opaque, mut blended) = (Vec::new(), Vec::new());
+        for (block, meshes) in groups {
+            let (hard, soft): (Vec<_>, Vec<_>) = meshes.into_iter().partition(|(m, _)| m.solid);
+            if !soft.is_empty() {
+                blended.push((Block(block.0.clone()), soft));
+            }
+            opaque.push((block, hard));
+        }
+        self.draw_groups(solid, pass, images.clone(), opaque);
+        if !blended.is_empty() {
+            self.draw_groups(program, pass, images, blended);
+        }
     }
 
     /// [`Self::draw_world_groups`] for meshes that each carry their own model
@@ -346,16 +385,10 @@ impl Retained {
         uniforms: Block,
         textures: [TextureId; 3],
         placed: impl Iterator<Item = (&'a GpuMesh, Mat4)>,
+        whole: bool,
     ) {
-        let Some(program) = &self.world else { return };
-        let images = vec![self.white, textures[0], textures[1], textures[2]];
-        self.draw(
-            program,
-            pass,
-            uniforms,
-            images,
-            placed.map(|(m, at)| (m, Some(at))),
-        );
+        let placed = placed.map(|(m, at)| (m, Some(at))).collect();
+        self.draw_world(pass, vec![(uniforms, placed)], textures, whole);
     }
 
     /// Draws `meshes` depth-only into `pass` with `projection`.
@@ -413,7 +446,6 @@ impl Retained {
         // order of the frame is kept: the sky before the ground, say.
         gl.flush();
         let ctx = gl.quad_context;
-        let no_morph = no_morph(ctx);
         let (width, height) = match pass {
             Some(pass) => ctx.texture_size(ctx.render_pass_texture(pass)),
             None => {
@@ -429,11 +461,11 @@ impl Retained {
             debug_assert_eq!(uniforms.0.len(), program.uniform_floats);
             let mut uniforms_applied = false;
             for (mesh, model) in meshes {
-                ctx.apply_bindings(&Bindings {
-                    vertex_buffers: vec![mesh.vertices, mesh.morph.unwrap_or(no_morph)],
-                    index_buffer: mesh.indices,
-                    images: images.clone(),
-                });
+                ctx.apply_bindings_from_slice(
+                    &[mesh.vertices, mesh.morph.unwrap_or(self.zero_morph)],
+                    mesh.indices,
+                    &images,
+                );
                 if let Some(model) = model {
                     uniforms.0[MODEL..MODEL + 16].copy_from_slice(&model.to_cols_array());
                     uniforms_applied = false;
