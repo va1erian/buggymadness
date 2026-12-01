@@ -31,6 +31,8 @@ vec3 display(vec3 x, vec2 ndc) {
 /// its `clip_height`, the sky by a `display_on` uniform the renderer sets.
 /// Shaders other than the scene's are returned as they are.
 pub fn to_display(name: &str, vertex: &str, fragment: &str) -> (String, String) {
+    // Variants of a shader are named after it: "world solid".
+    let name = name.split(' ').next().unwrap_or(name);
     if !DIRECT || !matches!(name, "world" | "sky" | "water") {
         return (vertex.to_owned(), fragment.to_owned());
     }

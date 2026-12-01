@@ -4,7 +4,35 @@ Where the Duo's frame rate stands, what moved it, what did not, and what to try
 next. Setup, scripts and device ids are in [duo-profiling.md](duo-profiling.md);
 the method and the numbers table are in [performance.md](performance.md#on-a-handheld-retroid-pocket-duo).
 
-## At the silent power level (read this first)
+## Where it stands now (read this first)
+
+**82 fps in silent mode, slowest second 70, on seeds 1000 and 7** - from 53.
+Two things did it, and they change how the rest of this document should be
+read:
+
+1. **The game thread was CPU-bound in macroquad's batch upload**, not waiting
+   on the GPU: 62 percent of it was `buffer_update` reallocating and copying a
+   1.5 MB buffer per draw call. Everything below that blames "render passes"
+   or "the driver" was measuring this. The world's changing meshes now go up
+   in buffers of their own size and the handheld's batch is a tenth the size
+   (`main.rs`). Game thread 17.9 ms to 7.4 ms; 52.7 to 61.3 fps.
+2. **The GPU was shading pixels that were then covered.** Opaque geometry now
+   goes through a pipeline with no blending and no `discard`, near ring first,
+   sky last, so hidden pixels are rejected before the terrain shader runs.
+   61.3 to 82 fps.
+
+The numbers and the method are in
+[performance.md](performance.md#on-a-handheld-retroid-pocket-duo); profile with
+`simpleperf` ([duo-profiling.md](duo-profiling.md#a-cpu-profile-simpleperf))
+before trusting a section timer. The dead ends and toggle prices below were
+all measured with the batch as the bottleneck: merging draw calls, the render
+scale and the shadow size are open questions again, not settled ones. The
+frame is GPU-bound now (99 percent busy at the silent mode's 796 MHz cap;
+read `/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage`), with `w.ground` still
+the largest section under `debug.bm.sync`. Open: the game is not paced to the
+120 Hz panel, so above 60 fps frames alternate between one and two refreshes.
+
+## At the silent power level, before that
 
 Everything below up to the 58 fps figure was measured with the Duo in its max
 performance mode. In the silent mode (lower clocks, quieter) the same build

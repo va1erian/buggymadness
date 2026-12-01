@@ -88,7 +88,38 @@ pub fn world_vertex_retained() -> String {
         )
 }
 
+/// The two tests that throw a fragment away: under the waterline in the
+/// reflection pass, and under the near ring for the far one.
+const DISCARDS: &str = r#"
+    // Clip plane, used by the reflection pass: when the world is drawn from the
+    // mirrored camera, anything below the water surface would fold up into the
+    // reflection and show through it, so it is thrown away here. GLSL ES 1.00
+    // has no `gl_ClipDistance`, so the cut is a discard rather than a real
+    // hardware clip. `clip_height` is far below the world for every other pass.
+    if (v_world.y < clip_height) {
+        discard;
+    }
+    vec2 from_cut = abs(v_world.xz - far_cut.xy);
+    if (max(from_cut.x, from_cut.y) < far_cut.z) {
+        discard;
+    }
+"#;
+
+/// [`world_fragment`] without its `discard`s, for geometry that is neither
+/// clipped at the waterline nor cut away under the near ring: all of the
+/// main pass but the far ring. A shader that can discard cannot fill the
+/// GPU's coarse depth buffer, so nothing it draws hides what is behind it
+/// before that is shaded; this one can, and the terrain shader is most of
+/// what a handheld's frame costs.
+pub fn world_fragment_solid() -> String {
+    fragment("")
+}
+
 pub fn world_fragment() -> String {
+    fragment(DISCARDS)
+}
+
+fn fragment(discards: &str) -> String {
     format!(
         r#"#version 100
 precision highp float;
@@ -172,20 +203,7 @@ float shadow_factor(vec3 surface_normal) {{
     return mix(1.0, lit, falloff);
 }}
 
-void main() {{
-    // Clip plane, used by the reflection pass: when the world is drawn from the
-    // mirrored camera, anything below the water surface would fold up into the
-    // reflection and show through it, so it is thrown away here. GLSL ES 1.00
-    // has no `gl_ClipDistance`, so the cut is a discard rather than a real
-    // hardware clip. `clip_height` is far below the world for every other pass.
-    if (v_world.y < clip_height) {{
-        discard;
-    }}
-    vec2 from_cut = abs(v_world.xz - far_cut.xy);
-    if (max(from_cut.x, from_cut.y) < far_cut.z) {{
-        discard;
-    }}
-
+void main() {{{discards}
     // A race-track vertex's colour carries data, not paint (curvature in
     // green, its dirt share in alpha): its plain colour is asphalt blending
     // to earth, which is all a pass without surface detail (the reflection)

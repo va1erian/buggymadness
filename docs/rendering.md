@@ -183,8 +183,24 @@ that matters:
   `draw_mesh` re-copies and re-uploads every vertex on every call and ends
   its render pass after each batch, which on the multisampled scene target
   also meant a full-screen resolve per batch: together they held the game
-  under 60 fps. Small, changing meshes (flags, dust, water, sky, and the
-  moving parts of the buggies) still go through macroquad.
+  under 60 fps. The water grids are uploaded the same way whenever the
+  camera crosses a cell, and the meshes rebuilt every frame (gates, dust,
+  the moving parts of the buggies) are uploaded at their own size for the
+  frame and drawn through the same pipeline (`Renderer::draw_lit_mesh`);
+  only the sky dome, the sun flare and the interface still go through
+  macroquad. On a handheld that matters more than anything else here: see
+  [Measuring performance](performance.md#on-a-handheld-retroid-pocket-duo).
+
+  In the main pass the opaque geometry goes through a variant of the world
+  pipeline with no blending and no `discard` (`shaders::world_fragment_solid`),
+  near ring first, so the GPU's own hidden-surface removal can throw away
+  covered pixels before the terrain shader runs on them. A mesh qualifies
+  if none of its triangles can come out see-through (`gpu::solid`); the
+  rest follow through the blending pipeline. The far ring, which needs its
+  `discard`, is drawn after the near one with a strict depth test, so a
+  tie still goes to the near ring as it did when that was drawn over it.
+  The sky dome is drawn on the far plane after all of that, and only
+  shaded where nothing covers it.
 
   Both rings can reach into the hundreds of resident tiles, so both are
   frustum-culled at draw time (a coarse horizontal cone test around the

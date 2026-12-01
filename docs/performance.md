@@ -82,11 +82,43 @@ bloom (three passes, a faint glow nobody noticed) and redraws the water
 reflection every other frame with only the player's car. The frame is now about
 7 passes lighter.
 
-In the Duo's silent power mode (lower clocks) the same build runs about 49 fps
-and is GPU-bound; the table in `docs/duo-optimization-handoff.md` has the
-silent-mode numbers (49.4 to 53.0 fps) and what each toggle was worth.
+In the Duo's silent power mode (lower clocks) that build ran about 49 fps; the
+table in `docs/duo-optimization-handoff.md` has the tweaks that took it to 53.
 
-What did not help: a 0.75 render scale (45 to 46 fps, and a softer image), and
+**That finding was half right: what cost the time was macroquad's batch, not
+the passes themselves.** A CPU profile of the game thread (`simpleperf`, see
+[duo-profiling.md](duo-profiling.md#a-cpu-profile-simpleperf)) put 62 percent
+of it in `QuadGl::draw`'s two `buffer_update` calls. macroquad gives every draw
+call a vertex and an index buffer of the full batch size (1.5 MB as this game
+had it set, to fit the water grid) and rewrites the start of each with
+`glBufferSubData`; the buffer is still in use by the frame before, so the
+Adreno driver allocates a new one and copies the whole of the old one across,
+for every draw call, however small. Removing a pass removed its draw calls,
+which is why passes looked expensive. Silent mode, autopilot, a minute each:
+
+| Change | seed 1000 | seed 7 | game thread |
+| --- | --- | --- | --- |
+| Before (GPU 90 percent busy at its silent-mode 796 MHz cap) | 52.7 fps, worst 34 ms | | 17.9 ms |
+| Water, gates, dust and the cars' moving parts drawn from buffers of their own size (`gpu::GpuMesh`), and a 3 072-vertex batch for what macroquad still draws (`HANDHELD_BATCH_VERTICES`) | 61.3 fps, worst 21 ms | | 7.4 ms |
+| Opaque geometry through a pipeline with no blending and no `discard`, near ring before far, sky last (`shaders::world_fragment_solid`) | **82 fps, min 74, worst 17 ms** | **82 fps, min 70, worst 17 ms** | 6.9 ms |
+
+The second row left the frame bound by the GPU alone (99 percent busy), and
+the third is what that was spent on: with `discard` in the shader and blending
+on, nothing the terrain drew could hide what lay behind it until after it was
+shaded, and the far ring and the sky were drawn first and then covered. Over
+five minutes of seed 1000 the slowest second was 70 fps, with the GPU still at
+its 796 MHz cap (no thermal step down). Neither change is meant to alter the
+picture; desktop screenshots before and after differ in about 0.1 percent of
+pixels, hairlines along distant ridges - most likely far-ring surfaces that
+tie in depth, which the far ring's strict depth test now settles the other way.
+
+The panel runs at 120 Hz, so between 60 and 120 fps frames are shown for one
+or two refreshes by turns. Nothing caps or paces the game to 60; the window
+could ask for the 60 Hz mode, but the Duo's own "120 Hz" display setting
+(`min_refresh_rate`) overrides an app's request.
+
+What did not help (measured while the batch was still the bottleneck, so the
+render scale is worth another look if more is ever needed): a 0.75 render scale (45 to 46 fps, and a softer image), and
 the live sky view, which hitched every fourth frame (about 40 ms to read its
 pixels back) and is replaced by a CPU-drawn course map with no GPU cost. With a trivial fragment shader the terrain still cost about
 8 ms of its 17, so the other half is geometry - the reason the draw distances

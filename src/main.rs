@@ -82,6 +82,21 @@ const MAX_FRAME_TIME: f32 = 0.1;
 const MAX_BATCH_VERTICES: usize = 32_768;
 const MAX_BATCH_INDICES: usize = 131_072;
 
+/// The batch a handheld gets once the world is drawn from GPU buffers of its
+/// own (`Game::draws_retained`) and macroquad is left the sky dome, the sun
+/// flare and the interface.
+///
+/// macroquad gives every draw call a vertex and an index buffer of the full
+/// batch size and rewrites the start of each with `glBufferSubData`. The
+/// buffer is still in use by the frame before, so the Duo's driver allocates
+/// a fresh one and copies the whole of the old one across - 1.5 MB at the
+/// size above, for every draw call, however few vertices it holds. That was
+/// 60 percent of the game thread's time there. At this size it is a tenth
+/// of that per call; the field inspector's mesh (F4) no longer fits, which
+/// a handheld has no key for.
+const HANDHELD_BATCH_VERTICES: usize = 3_072;
+const HANDHELD_BATCH_INDICES: usize = 6_144;
+
 fn window_conf() -> Conf {
     // `WINDOW=WIDTHxHEIGHT` opens the window at another size - for measuring
     // what a big screen costs.
@@ -261,6 +276,9 @@ async fn main() {
     }
     let world = loading.handle.join().expect("world generation panicked");
     let mut game = Game::from_world(world, tuning, fonts);
+    if cfg!(target_os = "android") && game.draws_retained() {
+        gl_set_drawcall_buffer_capacity(HANDHELD_BATCH_VERTICES, HANDHELD_BATCH_INDICES);
+    }
     if options.demo || option_env!("BM_DEMO").is_some() || devprops::flag("demo") {
         game.demo = true;
         game.start_race(seed, false);

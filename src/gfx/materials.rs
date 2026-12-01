@@ -102,8 +102,9 @@ pub(super) fn build_sky_material() -> Option<Material> {
         crate::shaders::SKY_VERTEX,
         crate::shaders::SKY_FRAGMENT,
         MaterialParams {
-            // No depth interaction at all: the dome is a background fill.
-            pipeline_params: pipeline(false),
+            // Drawn after the solid world, on the far plane (see the vertex
+            // shader), so it is only shaded where nothing covers it.
+            pipeline_params: pipeline(true),
             uniforms: vec![
                 UniformDesc::new("sun_direction", UniformType::Float3),
                 UniformDesc::new("sun_color", UniformType::Float3),

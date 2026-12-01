@@ -182,6 +182,9 @@ pub struct Renderer {
     /// seabed, and a cache that missed that would float the old shoreline on
     /// the new lake.
     water_mesh: Option<Mesh>,
+    /// The water grid and the far sheet on the GPU, when the retained water
+    /// pipeline can draw them - see [`Renderer::draw_water`].
+    water_gpu: [Option<crate::gpu::GpuMesh>; 2],
     water_cell: Option<(u64, i32, i32)>,
     /// Where the water grid is: its centre in `xy`, half its side in `z`.
     water_box: Vec3,
@@ -255,6 +258,7 @@ impl Renderer {
             sky_dome,
             dome_directions,
             water_mesh: None,
+            water_gpu: [None, None],
             water_cell: None,
             water_box: Vec3::ZERO,
             water_far: None,

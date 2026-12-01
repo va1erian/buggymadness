@@ -17,6 +17,9 @@ void main() {
     // camera to the vertex is the view direction.
     v_direction = position - camera_position;
     gl_Position = Projection * Model * vec4(position, 1.0);
+    // On the far plane: the dome is drawn after the solid world, and only
+    // where nothing else has been.
+    gl_Position.z = gl_Position.w;
 }"#;
 
 pub const SKY_FRAGMENT: &str = r#"#version 100

@@ -47,7 +47,7 @@ use facade::FACADE;
 pub use post::{BLUR_FRAGMENT, BRIGHT_FRAGMENT, COMPOSITE_FRAGMENT, POST_VERTEX};
 pub use sky::{SKY_FRAGMENT, SKY_VERTEX};
 pub use water::{water_fragment, water_vertex};
-pub use world::{world_fragment, world_vertex_retained, WORLD_VERTEX};
+pub use world::{world_fragment, world_fragment_solid, world_vertex_retained, WORLD_VERTEX};
 
 // ---------------------------------------------------------------------------
 // Shared snippets
