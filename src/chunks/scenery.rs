@@ -84,6 +84,12 @@ pub(super) fn pick_prop(rng: &mut Rng, table: &[(Prop, f32)]) -> Prop {
     table[table.len() - 1].0
 }
 
+/// Past this steepness the scatter places a boulder, whatever the biome.
+pub(super) const TREE_STEEPNESS: f32 = 0.25;
+
+/// The colour of a conifer's needles, before its own per-tree shade.
+pub(super) const NEEDLES: Vec3 = Vec3::new(0.07, 0.19, 0.11);
+
 /// A conifer: a short trunk under three stacked cones, each narrower than
 /// the one below, so it reads as a spruce from any side.
 pub(super) fn conifer(builder: &mut MeshBuilder, rng: &mut Rng, base: Vec3, scale: f32) {
@@ -99,7 +105,7 @@ pub(super) fn conifer(builder: &mut MeshBuilder, rng: &mut Rng, base: Vec3, scal
         Vec3::new(0.25, 0.18, 0.13),
     );
     let shade = rng.range(0.85, 1.1);
-    let needles = Vec3::new(0.07, 0.19, 0.11) * shade;
+    let needles = NEEDLES * shade;
     for tier in 0..3 {
         let t = tier as f32;
         let bottom = base + up * height * (0.2 + t * 0.22);
@@ -172,7 +178,63 @@ pub(super) fn blades(
 /// Scenery has no collision - it is kept small or out of the way enough to
 /// drive through without noticing - and exists to give each kind of country
 /// its own look and the eye something to measure speed against.
-pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> MeshBuilder {
+#[cfg(test)]
+pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, id: ChunkId) -> MeshBuilder {
+    scenery_props(terrain, spec, id, Detail::Full).0
+}
+
+/// One prop's vertices in the mesh that holds it, and the point of the
+/// ground it stands on.
+pub(super) struct PropSpan {
+    pub vertices: std::ops::Range<usize>,
+    pub foot: Vec3,
+    /// A tree, which the far ring carries on with a stand-in for.
+    pub tree: bool,
+}
+
+/// How much of the scatter to build.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Detail {
+    /// Every prop.
+    Full,
+    /// The trees alone, in full.
+    Trees,
+    /// The trees alone, as the far ring's stand-ins - see [`impostors`].
+    Impostors,
+}
+
+/// [`scenery`], also returning where each prop's vertices lie in the
+/// builder: what shrinks them away with distance needs each one's foot.
+pub(super) fn scenery_props(
+    terrain: &Terrain,
+    spec: ChunkSpec,
+    id: ChunkId,
+    detail: Detail,
+) -> (MeshBuilder, Vec<PropSpan>) {
+    let mut builder = MeshBuilder::new();
+    let mut props = Vec::new();
+    scatter(
+        terrain,
+        spec.tile_size,
+        id,
+        detail,
+        &mut builder,
+        &mut props,
+    );
+    (builder, props)
+}
+
+/// Scatters the props of the `tile_size` tile `(cx, cz)` into `builder`,
+/// listing them in `props`. What a roll places depends on the tile and the
+/// roll alone, never on `detail`, which only says what is built of it.
+pub(super) fn scatter(
+    terrain: &Terrain,
+    tile_size: f32,
+    (cx, cz): ChunkId,
+    detail: Detail,
+    builder: &mut MeshBuilder,
+    props: &mut Vec<PropSpan>,
+) {
     /// Rolls per chunk. Many are rejected for the biome's density, for being
     /// wet or on a cliff, so the number that survive varies with the ground,
     /// which is the point.
@@ -186,24 +248,44 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
             ^ (cx as i64 as u64).wrapping_mul(0x9E37_79B9)
             ^ (cz as i64 as u64).wrapping_mul(0x85EB_CA6B),
     );
-    let mut builder = MeshBuilder::new();
-
     for _ in 0..ATTEMPTS {
-        let x = cx as f32 * spec.tile_size + rng.range(0.0, spec.tile_size);
-        let z = cz as f32 * spec.tile_size + rng.range(0.0, spec.tile_size);
+        let x = cx as f32 * tile_size + rng.range(0.0, tile_size);
+        let z = cz as f32 * tile_size + rng.range(0.0, tile_size);
         // Every roll draws the same numbers whatever happens to it, so one
-        // prop's rejection never reshuffles the ones after it.
+        // prop's rejection never reshuffles the ones after it. The cheap
+        // rejections come first: a far tile runs this for every near tile
+        // it covers.
         let mut own = Rng::new(rng.next_u64());
-        let height = terrain.height(x, z);
-        let steepness = terrain.steepness(x, z);
         let archetype = dominant_archetype(terrain, x, z);
         let (density, table) = BIOME_SCATTER[archetype];
         if own.next_f32() > density {
             continue;
         }
-        if height < WATER_LEVEL + 0.6 || steepness > MAX_STEEPNESS {
+        let height = terrain.height(x, z);
+        if height < WATER_LEVEL + 0.6 {
             continue;
         }
+        let steepness = terrain.steepness(x, z);
+        if steepness > MAX_STEEPNESS {
+            continue;
+        }
+        let base = Vec3::new(x, height, z);
+        let spin = Quat::from_rotation_y(own.range(0.0, std::f32::consts::TAU));
+        let roll = Quat::from_rotation_x(own.range(-0.25, 0.25));
+
+        // Rock on steep ground whatever the biome; reeds only by water.
+        let mut prop = pick_prop(&mut own, table);
+        if steepness > TREE_STEEPNESS {
+            prop = Prop::Boulder;
+        }
+        if matches!(prop, Prop::Reeds) && height > WATER_LEVEL + 4.0 {
+            prop = Prop::GrassClump;
+        }
+        let is_tree = matches!(prop, Prop::Tree | Prop::Conifer);
+        if detail != Detail::Full && !is_tree {
+            continue;
+        }
+
         // Nothing grows or lies on a road or its embankment. Checked at the
         // point and a couple of metres either way, since a boulder (the
         // largest low thing placed here) reaches that far from its centre.
@@ -232,18 +314,8 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
             continue;
         }
 
-        let base = Vec3::new(x, height, z);
-        let spin = Quat::from_rotation_y(own.range(0.0, std::f32::consts::TAU));
-        let roll = Quat::from_rotation_x(own.range(-0.25, 0.25));
-
-        // Rock on steep ground whatever the biome; reeds only by water.
-        let mut prop = pick_prop(&mut own, table);
-        if steepness > 0.25 {
-            prop = Prop::Boulder;
-        }
-        if matches!(prop, Prop::Reeds) && height > WATER_LEVEL + 4.0 {
-            prop = Prop::GrassClump;
-        }
+        let first_vertex = builder.vertices.len();
+        let far = detail == Detail::Impostors;
         match prop {
             Prop::Boulder => {
                 // Three overlapping tilted blocks, so it does not read as a
@@ -275,9 +347,10 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
                 }
                 let _ = roll;
             }
+            Prop::Tree if far => tree_impostor(builder, &mut own, base, archetype),
             Prop::Tree => {
                 if let Some(species) = TREE_SPECIES[archetype].as_ref() {
-                    tree(&mut builder, &mut own, base, species);
+                    tree(builder, &mut own, base, species);
                 }
             }
             Prop::Conifer => {
@@ -286,16 +359,20 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
                 } else {
                     1.0
                 };
-                conifer(&mut builder, &mut own, base, scale);
+                if far {
+                    conifer_impostor(builder, &mut own, base, scale);
+                } else {
+                    conifer(builder, &mut own, base, scale);
+                }
             }
-            Prop::Cactus => cactus(&mut builder, &mut own, base),
+            Prop::Cactus => cactus(builder, &mut own, base),
             Prop::GrassClump => {
                 let straw = Vec3::new(0.62, 0.55, 0.30);
-                blades(&mut builder, &mut own, base, 9, (0.5, 1.0), 0.7, straw);
+                blades(builder, &mut own, base, 9, (0.5, 1.0), 0.7, straw);
             }
             Prop::Reeds => {
                 let reed = Vec3::new(0.30, 0.40, 0.18);
-                blades(&mut builder, &mut own, base, 12, (1.2, 2.2), 0.5, reed);
+                blades(builder, &mut own, base, 12, (1.2, 2.2), 0.5, reed);
             }
             Prop::DryBush => {
                 // A tangle of bare twigs with a few dusty leaves.
@@ -342,9 +419,14 @@ pub(super) fn scenery(terrain: &Terrain, spec: ChunkSpec, (cx, cz): ChunkId) -> 
                 }
             }
         }
+        if builder.vertices.len() > first_vertex {
+            props.push(PropSpan {
+                vertices: first_vertex..builder.vertices.len(),
+                foot: base,
+                tree: is_tree,
+            });
+        }
     }
-
-    builder
 }
 
 /// Merges a builder's triangles into an existing vertex and index buffer.

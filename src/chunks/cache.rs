@@ -10,7 +10,7 @@ impl ChunkCache {
             seed,
             sun,
             relight_queue: Vec::new(),
-            scenery_included: HashSet::new(),
+            scenery_included: HashMap::new(),
             scenery_scan_cursor: 0,
             morph_to: None,
             morphs: HashMap::new(),
@@ -30,13 +30,14 @@ impl ChunkCache {
     }
 
     /// Sets the coarser ring this one blends into at its outer edge (see
-    /// [`morph_deltas`]); a change rebuilds the cache.
+    /// [`morph_targets`]); a change rebuilds the cache.
     pub(crate) fn set_morph_target(&mut self, far: Option<ChunkSpec>) {
         let same = match (far, self.morph_to) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 a.tile_size == b.tile_size
                     && a.cells == b.cells
+                    && a.lightmap_step == b.lightmap_step
                     && a.height_bias == b.height_bias
                     && a.height_bias_steepness_scale == b.height_bias_steepness_scale
             }
@@ -83,6 +84,7 @@ impl ChunkCache {
     /// just because the *scenery* cutoff moved.
     pub(crate) fn set_spec(&mut self, spec: ChunkSpec) {
         if spec.radius == self.spec.radius
+            && (spec.tree_radius > 0.0) == (self.spec.tree_radius > 0.0)
             && spec.inner_exclude == self.spec.inner_exclude
             && spec.height_bias == self.spec.height_bias
             && spec.height_bias_steepness_scale == self.spec.height_bias_steepness_scale
@@ -133,7 +135,8 @@ impl ChunkCache {
         // A chunk that just fell out of range has nothing left to relight or
         // rescan for scenery.
         self.relight_queue.retain(|id| chunks.contains_key(id));
-        self.scenery_included.retain(|id| chunks.contains_key(id));
+        self.scenery_included
+            .retain(|id, _| chunks.contains_key(id));
     }
 
     /// Tiles in range that are not resident (nor, when streaming, already
@@ -177,8 +180,8 @@ impl ChunkCache {
         &mut self,
         id: ChunkId,
         mesh: Mesh,
-        morph: Option<Vec<f32>>,
-        scenery: bool,
+        morph: Option<Vec<MorphVertex>>,
+        scenery: Scatter,
     ) {
         self.chunks.insert(id, mesh);
         match morph {
@@ -192,11 +195,7 @@ impl ChunkCache {
         if self.gpu.as_ref().is_some_and(|gpu| gpu.contains_key(&id)) {
             self.gpu_stale.insert(id);
         }
-        if scenery {
-            self.scenery_included.insert(id);
-        } else {
-            self.scenery_included.remove(&id);
-        }
+        self.scenery_included.insert(id, scenery);
     }
 
     /// Relights a few chunks towards the current sun, nearest first. A
@@ -209,11 +208,19 @@ impl ChunkCache {
         for id in ids {
             if let Some(mesh) = self.chunks.get_mut(&id) {
                 relight_chunk(mesh, terrain, self.spec, id, self.sun);
+                if let (Some(far), Some(targets)) = (self.morph_to, self.morphs.get_mut(&id)) {
+                    relight_targets(targets, mesh, terrain, far, self.sun);
+                }
                 if self.gpu.as_ref().is_some_and(|gpu| gpu.contains_key(&id)) {
                     self.gpu_stale.insert(id);
                 }
             }
         }
+    }
+
+    /// What the resident chunk `id` was built with of the scatter.
+    pub(super) fn scattered(&self, id: ChunkId) -> Scatter {
+        self.scenery_included.get(&id).copied().unwrap_or_default()
     }
 
     /// A rotating handful of resident chunks whose baked scenery no longer
@@ -234,7 +241,7 @@ impl ChunkCache {
         let mut out = Vec::new();
         for offset in 0..take {
             let id = resident[(self.scenery_scan_cursor + offset) % resident.len()];
-            if scenery_here(self.spec, id, centre) != self.scenery_included.contains(&id) {
+            if scatter_here(self.spec, id, centre) != self.scattered(id) {
                 out.push(id);
             }
         }

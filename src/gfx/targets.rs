@@ -28,6 +28,7 @@ pub(super) fn build_scene_targets(
         },
     );
     scene.texture.set_filter(FilterMode::Linear);
+    deepen_scene_depth(&scene);
 
     let bloom = [(); 2].map(|()| {
         let target = render_target(
@@ -52,6 +53,50 @@ pub(super) fn build_scene_targets(
     reflection.texture.set_filter(FilterMode::Linear);
 
     (scene, bloom, reflection)
+}
+
+/// Gives the scene target, just made, a 24-bit depth buffer in place of the
+/// 16-bit one macroquad makes.
+///
+/// Sixteen bits between a 1 m near plane and a far plane kilometres out
+/// resolve about 4 m of depth at 500 m and 60 m at 2 km: the two sides of a
+/// distant tree, or of a ridge, land on the same depth, and which one a pixel
+/// shows changes as the camera moves - dark, unlit faces crawling over lit
+/// ones all across the distance. Twenty-four bits resolve 1.5 cm and 24 cm
+/// there.
+///
+/// macroquad offers no choice of depth format and miniquad no 24-bit one, so
+/// the storage is redone behind them: a multisampled target's depth is a
+/// renderbuffer, the last one made, which miniquad leaves bound. Only where
+/// that holds - desktop OpenGL with multisampling; a handheld keeps the 16
+/// bits it has, at its much shorter draw distances.
+fn deepen_scene_depth(scene: &RenderTarget) {
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    {
+        use macroquad::window::miniquad::{gl, Backend};
+        const GL_RENDERBUFFER_BINDING: u32 = 0x8CA7;
+        const SAMPLES: i32 = 4;
+        let ctx = unsafe { get_internal_gl() }.quad_context;
+        if !matches!(ctx.info().backend, Backend::OpenGl) {
+            return;
+        }
+        let (width, height) = (scene.texture.width() as i32, scene.texture.height() as i32);
+        unsafe {
+            let mut bound = 0;
+            gl::glGetIntegerv(GL_RENDERBUFFER_BINDING, &mut bound);
+            if bound != 0 {
+                gl::glRenderbufferStorageMultisample(
+                    gl::GL_RENDERBUFFER,
+                    SAMPLES,
+                    gl::GL_DEPTH_COMPONENT24,
+                    width,
+                    height,
+                );
+            }
+        }
+    }
+    #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+    let _ = scene;
 }
 
 /// Runs one full-screen pass: draws `source` through `material` into `target`,

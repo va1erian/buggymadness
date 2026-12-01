@@ -31,7 +31,7 @@ use macroquad::models::{Mesh, Vertex};
 use crate::config::{
     CHUNK_CELLS, CHUNK_RADIUS, CHUNK_SIZE, FAR_RADIUS, FAR_TILE_CELLS, FAR_TILE_SIZE, WATER_LEVEL,
 };
-use crate::gpu::GpuMesh;
+use crate::gpu::{GpuMesh, MorphVertex};
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
 use crate::ribbon::{self, Kind};
@@ -41,7 +41,10 @@ use crate::world::{biomes, road_geometry};
 mod build;
 mod cache;
 mod corridor;
+mod ground;
+mod impostors;
 mod lighting;
+mod morph;
 mod query;
 mod scenery;
 mod seams;
@@ -57,14 +60,17 @@ mod watertight;
 
 use build::*;
 use corridor::*;
+use ground::*;
+use impostors::*;
 use lighting::*;
+use morph::*;
 use scenery::*;
 use seams::*;
 use trees::*;
 use workers::*;
 
 pub(crate) use query::View;
-pub(crate) use seams::GEOMORPH_BAND;
+pub(crate) use seams::{geomorph_band, scenery_fade, tree_fade};
 pub(crate) use spec::ChunkSpec;
 pub(crate) use workers::worker_count;
 
@@ -104,7 +110,7 @@ pub struct ChunkCache {
     /// [`ChunkCache::update`] has to know which tiles' baked answer might no
     /// longer match a live `scenery_radius` before it can decide which ones
     /// are worth rebuilding.
-    scenery_included: HashSet<ChunkId>,
+    scenery_included: HashMap<ChunkId, Scatter>,
     /// Rotates through resident chunks a few at a time per
     /// [`ChunkCache::update`], rechecking whether each one's baked scenery
     /// inclusion still matches `scenery_radius` at the current centre -
@@ -113,10 +119,10 @@ pub struct ChunkCache {
     /// as the centre moves, not just once when it is first built.
     scenery_scan_cursor: usize,
     /// The coarser ring this one hands over to at its outer edge, if any:
-    /// each chunk is then built with a per-vertex geomorph delta towards
-    /// that ring's surface - see [`morph_deltas`].
+    /// each chunk is then built with what its vertices turn into towards
+    /// that ring - see [`morph_targets`].
     morph_to: Option<ChunkSpec>,
-    morphs: HashMap<ChunkId, Vec<f32>>,
+    morphs: HashMap<ChunkId, Vec<MorphVertex>>,
     /// The chunks' GPU copies, once [`Self::enable_gpu`] has been called -
     /// uploaded lazily by [`Self::upload`] on the main thread, and dropped
     /// when the chunk leaves.
@@ -142,8 +148,8 @@ struct Built {
     generation: u64,
     id: ChunkId,
     mesh: Mesh,
-    morph: Option<Vec<f32>>,
-    scenery: bool,
+    morph: Option<Vec<MorphVertex>>,
+    scenery: Scatter,
     sun: Vec3,
 }
 

@@ -22,7 +22,8 @@ pub(crate) fn geom_stats(seed: u64) {
     let near_spec = ChunkSpec::lod0_tuned(
         tuning.near_view_radius.round() as i32,
         tuning.scenery_view_radius,
-    );
+    )
+    .with_trees(tuning.tree_radius());
     let mut near = ChunkCache::with_spec(terrain.seed, sun, near_spec);
     near.prime(&terrain, Vec3::ZERO, sun);
 
@@ -31,7 +32,8 @@ pub(crate) fn geom_stats(seed: u64) {
         tuning.far_height_bias,
         tuning.far_height_bias_steep,
         near_spec.radius as f32 * near_spec.tile_size,
-    );
+    )
+    .with_trees(tuning.tree_radius());
     let mut far = ChunkCache::with_spec(terrain.seed, sun, far_spec);
     far.prime(&terrain, Vec3::ZERO, sun);
 

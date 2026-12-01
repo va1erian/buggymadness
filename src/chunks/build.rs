@@ -10,15 +10,42 @@ use super::*;
 /// all, a structural, grid-shaped question, while this is "how far can you
 /// actually see a tree," which reads as a circle, not a square, the same way
 /// fog and the shadow volume are both plain distances rather than squares.
-pub(super) fn scenery_here(spec: ChunkSpec, (cx, cz): ChunkId, centre: Vec3) -> bool {
-    if !spec.scenery {
-        return false;
-    }
+pub(super) fn scenery_here(spec: ChunkSpec, id: ChunkId, centre: Vec3) -> bool {
+    spec.scenery && tile_distance(spec, id, centre) <= spec.scenery_radius
+}
+
+/// How far the middle of tile `id` is from `centre`, in metres.
+fn tile_distance(spec: ChunkSpec, (cx, cz): ChunkId, centre: Vec3) -> f32 {
     let tile_centre_x = (cx as f32 + 0.5) * spec.tile_size;
     let tile_centre_z = (cz as f32 + 0.5) * spec.tile_size;
     let dx = tile_centre_x - centre.x;
     let dz = tile_centre_z - centre.z;
-    (dx * dx + dz * dz).sqrt() <= spec.scenery_radius
+    (dx * dx + dz * dz).sqrt()
+}
+
+/// What a tile carries of the scatter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Scatter {
+    #[default]
+    Nothing,
+    /// Its trees only: in full on the near ring, as stand-ins on the far
+    /// one - see [`ChunkSpec::tree_radius`].
+    Trees,
+    /// Every prop.
+    All,
+}
+
+/// What tile `id` should carry of the scatter with the streaming centre at
+/// `centre`: everything within [`ChunkSpec::scenery_radius`] (see
+/// [`scenery_here`]), and its trees out to [`ChunkSpec::tree_radius`].
+pub(super) fn scatter_here(spec: ChunkSpec, id: ChunkId, centre: Vec3) -> Scatter {
+    if scenery_here(spec, id, centre) {
+        Scatter::All
+    } else if tile_distance(spec, id, centre) <= spec.tree_radius {
+        Scatter::Trees
+    } else {
+        Scatter::Nothing
+    }
 }
 
 /// Tessellates one chunk of the heightfield into a lit, indexed mesh, at the
@@ -104,226 +131,43 @@ pub(super) fn build_chunk(
     sun: Vec3,
     centre: Vec3,
 ) -> Mesh {
-    build_chunk_counted(terrain, spec, id, sun, centre).0
+    build_chunk_parts(terrain, spec, id, sun, centre).mesh
 }
 
-/// [`build_chunk`], also returning how many of the mesh's vertices are
-/// ground - grid and road - rather than skirt or scenery appended after.
-pub(super) fn build_chunk_counted(
+/// A chunk's mesh, and which of its vertices are what.
+pub(super) struct ChunkMesh {
+    pub mesh: Mesh,
+    /// How many of the mesh's vertices, from the first, are ground - grid
+    /// and road - rather than skirt or scenery appended after.
+    pub ground: usize,
+    /// Each scattered prop's vertices.
+    pub props: Vec<PropSpan>,
+}
+
+/// [`build_chunk`], with which of the mesh's vertices are ground and which
+/// belong to each prop.
+pub(super) fn build_chunk_parts(
     terrain: &Terrain,
     spec: ChunkSpec,
     (cx, cz): ChunkId,
     sun: Vec3,
     centre: Vec3,
-) -> (Mesh, usize) {
+) -> ChunkMesh {
     let origin_x = cx as f32 * spec.tile_size;
     let origin_z = cz as f32 * spec.tile_size;
     let cell = spec.tile_size / spec.cells as f32;
     let stride = spec.cells + 1;
 
-    let sky = Lattice::build(spec, origin_x, origin_z, |x, z| terrain.sky_openness(x, z));
-    let sun_lattice = Lattice::build(spec, origin_x, origin_z, |x, z| {
-        terrain.sun_visibility(x, z, sun)
-    });
-
-    // Builds one vertex at a fractional `(column, row)` grid position - `f32`
-    // rather than `usize` so [`subdivide_corridor_cell`] can also call this
-    // at a cell's interior centroid points, which fall between grid lines.
-    // `Lattice::sample` already interpolates continuously, so a fractional
-    // lattice coordinate is exactly as valid an input as an integer one.
-    let lattice = 1.0 / spec.lightmap_step as f32;
-    // The outskirts' fields, lawns and car parks reaching into this tile.
-    let painter = terrain.painter(
-        Vec2::new(origin_x, origin_z),
-        Vec2::new(origin_x + spec.tile_size, origin_z + spec.tile_size),
-        cell,
-    );
-    // `forced_road` lets a caller that already knows a point sits inside a
-    // stamped corridor (a subdivided cell's own interior points - see
-    // `subdivide_corridor_cell`) skip this closure's own `overlay.get`
-    // lookup and supply the `(surface, weight)` it already resolved for the
-    // whole cell, rather than re-querying the overlay at this exact
-    // sub-metre position. That distinction matters here specifically
-    // because it does *not* for the ordinary grid loop below (`None`
-    // throughout): the fine overlay is itself a sparse ~0.5 m grid (see
-    // `world::overlay::Overlay::key`'s rounding), stamped along the road's
-    // own local direction rather than aligned to world axes, so its
-    // footprint in world space is a slightly irregular tiling rather than a
-    // perfectly filled band. A query 1.6 m from its neighbour (the ordinary
-    // grid's own spacing) is in little danger of straddling one of that
-    // tiling's rare gaps, but several independent queries packed into the
-    // same sub-2 m cell (subdivision's own point) can - and did: an earlier
-    // version queried every subdivided vertex independently and produced
-    // exactly this, a handful of vertices per corridor cell silently missing
-    // the stamp and falling back to natural ground colour *and* the natural
-    // ground's own un-smoothed normal, scattered among their neighbours that
-    // did not miss - confirmed by screenshot (`--road-shot`) as the same
-    // field of glinting facets `road_smoothed_normal` alone did not fix,
-    // because the normal was never actually the only thing disagreeing
-    // between adjacent vertices. Every point strictly inside a cell already
-    // classified as a corridor cell is unambiguously part of that road
-    // regardless of exactly where the 0.5 m overlay grid happens to have a
-    // stamp, so it should never re-litigate that classification vertex by
-    // vertex.
+    let sampler = Ground::new(terrain, spec, (cx, cz), sun);
     let mut vertex_at = |column: f32, row: f32, forced_road: Option<(u8, f32)>| -> Vertex {
-        let x = origin_x + column * cell;
-        let z = origin_z + row * cell;
-        let height = terrain.height(x, z);
-        let normal = terrain.normal(x, z);
-        let sky_term = sky.sample(column * lattice, row * lattice);
-        let sun_term = sun_lattice.sample(column * lattice, row * lattice);
-
-        // Albedo only - the shader lights it. A faint chequer on an 8 m
-        // grid gives the eye something to track at speed without reading as
-        // a pattern when you are standing still.
-        let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
-        let tint = if grid == 0 { 1.0 } else { 0.96 };
-        let patch = terrain.patchiness(x, z);
-        let mut albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
-        // Nothing is painted under water: a lot's claim only samples the
-        // ground every few metres, and may straddle a pond.
-        if !painter.is_empty() && height >= WATER_LEVEL {
-            albedo = painter.paint(Vec2::new(x, z), albedo);
-        }
-        // Off the road the material code carries how sandy the ground is
-        // (the dune archetype's weight), for the shader's wind ripples: see
-        // `road_geometry::ground_material`.
-        let sand = terrain
-            .field()
-            .biome()
-            .sample_archetype_weight(biomes::DUNE as u8, x, z)
-            .unwrap_or(0.0);
-        let mut material = road_geometry::ground_material(sand);
-        // A road corridor's stamp overrides the ground's own colour the
-        // same way it already overrides height - see
-        // `world::road_geometry::albedo_tint`. Checked directly against
-        // the overlay rather than through `Terrain::surface_class`
-        // (which doesn't exist): a second `overlay.get` here duplicates
-        // the one `terrain.height` above already did internally, but
-        // it's an O(log n) BTreeMap lookup against, at most, a few
-        // hundred thousand stamped cells - not the per-vertex cost this
-        // loop actually has to watch (see `Lattice`'s own budget notes
-        // for what *does* matter here).
-        // Bilinearly sampled (`Overlay::sample`), not `Overlay::get`'s
-        // snap-to-nearest-cell lookup - see `road_smoothed_normal`'s own
-        // doc comment (the "dark jagged shard" investigation, #75) for why
-        // reading a continuous weight here matters, not just for height.
-        let road = forced_road.or_else(|| {
-            let sample = terrain.field().overlay().sample(x, z);
-            (sample.weight > 0.0).then_some((sample.surface, sample.weight))
-        });
-        let mut shading_normal = normal;
-        if let Some((surface, weight)) = road {
-            if let Some(road_tint) = road_geometry::albedo_tint(surface) {
-                // The worked earth of the embankment gives way to the
-                // ground's own cover towards its outer edge, so the verge
-                // does not end in a hard band of bare earth.
-                let worked = smoothstep(0.25, 0.9, weight);
-                albedo = albedo.lerp(road_tint, worked);
-            }
-            // Packed into the vertex's own alpha channel for
-            // `world_fragment` to unpack - see
-            // `road_geometry::material_code`'s doc comment for why that
-            // channel is free on a lit vertex like this one.
-            material = road_geometry::material_code(surface, weight);
-            // A real graded road is levelled and compacted, so it should
-            // not carry the natural ground's own fine-scale roughness
-            // into its shading normal - see `road_smoothed_normal`'s own
-            // doc comment for what happens (a field of glinting facets,
-            // confirmed by screenshot) when every corridor vertex,
-            // subdivided or not, keeps sampling the analytic heightfield
-            // at `Terrain::normal`'s small, chatter-sensitive epsilon.
-            //
-            // Blended by the same `weight` the height itself blends by
-            // (see `Terrain::height`), not switched on outright the moment
-            // any stamp at all covers this point - see this closure's own
-            // `road` binding's doc comment for why a hard switch here was
-            // the actual #75 bug: at the embankment's outer edge, where
-            // weight is fading smoothly towards zero, a hard switch to
-            // `Terrain::normal`'s own chatter-sensitive normal the instant
-            // weight touched zero disagreed sharply with this smoothed
-            // normal on the still-fully-stamped side, right where the
-            // *height* itself stayed perfectly continuous - a
-            // shading-only seam that reads as a dark, jagged facet on
-            // steep ground, not a real geometry hole.
-            let smoothed = road_smoothed_normal(terrain, x, z);
-            shading_normal = blend_road_normal(smoothed, normal, weight);
-        }
-
-        // The texture coordinate carries the baked lighting: sky openness
-        // in u, sun visibility in v. Colour, normal and lighting all
-        // still come from the true height - only the position actually
-        // dips by `height_bias` (more, on steep ground - see
-        // `height_bias_steepness_scale`), so the tile keeps its correct
-        // shading and only ever wins or loses a depth tie against
-        // whatever it might be overlapping, never reads as shaded wrong.
-        let steepness = 1.0 - normal.y.clamp(0.0, 1.0);
-        let bias = spec.height_bias + spec.height_bias_steepness_scale * steepness;
-        let mut vertex = Vertex::new(
-            x,
-            height - bias,
-            z,
-            sky_term,
-            sun_term,
-            Color::new(albedo.x, albedo.y, albedo.z, material),
-        );
-        vertex.normal = shading_normal.extend(0.0);
-        vertex
+        sampler.vertex_at(column, row, forced_road)
     };
+    let mut natural_at = |column: f32, row: f32| -> Vertex { sampler.natural_at(column, row) };
 
-    // The natural ground under a stamp - a tunnel's hill, the valley floor
-    // under a bridge (`ribbon::Kind::Cover`): `vertex_at` for open ground,
-    // reading the ground's own height and normal rather than the overlay's.
-    let mut natural_at = |column: f32, row: f32| -> Vertex {
-        let x = origin_x + column * cell;
-        let z = origin_z + row * cell;
-        let height = terrain.natural_height(x, z);
-        let normal = terrain.natural_normal(x, z);
-        let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
-        let tint = if grid == 0 { 1.0 } else { 0.96 };
-        let patch = terrain.patchiness(x, z);
-        let albedo = terrain.surface_color(x, z, height, 1.0 - normal.y, patch) * tint;
-        let sand = terrain
-            .field()
-            .biome()
-            .sample_archetype_weight(biomes::DUNE as u8, x, z)
-            .unwrap_or(0.0);
-        let steepness = 1.0 - normal.y.clamp(0.0, 1.0);
-        let bias = spec.height_bias + spec.height_bias_steepness_scale * steepness;
-        let mut vertex = Vertex::new(
-            x,
-            height - bias,
-            z,
-            sky.sample(column * lattice, row * lattice),
-            sun_lattice.sample(column * lattice, row * lattice),
-            Color::new(
-                albedo.x,
-                albedo.y,
-                albedo.z,
-                road_geometry::ground_material(sand),
-            ),
-        );
-        vertex.normal = normal.extend(0.0);
-        vertex
-    };
-
-    // The far ring draws no ribbon, so no cover either: its own grid takes
-    // the natural ground over a tunnel and under a bridge, rather than the
-    // stamped road (an open cutting, a solid dam) from afar.
-    let far = !spec.corridor_tessellation;
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
         for column in 0..stride {
-            let (x, z) = (
-                origin_x + column as f32 * cell,
-                origin_z + row as f32 * cell,
-            );
-            let natural = far && terrain.structures().footprint(Vec2::new(x, z)).is_some();
-            vertices.push(if natural {
-                natural_at(column as f32, row as f32)
-            } else {
-                vertex_at(column as f32, row as f32, None)
-            });
+            vertices.push(sampler.grid_vertex(column, row));
         }
     }
 
@@ -440,19 +284,37 @@ pub(super) fn build_chunk_counted(
     if spec.skirt {
         add_skirt(&mut vertices, &mut indices, stride);
     }
-    if scenery_here(spec, (cx, cz), centre) {
-        let mut scenery = scenery(terrain, spec, (cx, cz));
-        bake_static_lighting(&mut scenery, terrain, sun);
+    let mut props = Vec::new();
+    let scatter = scatter_here(spec, (cx, cz), centre);
+    if scatter != Scatter::Nothing {
+        let (scenery, spans) = if spec.scenery {
+            let detail = if scatter == Scatter::All {
+                Detail::Full
+            } else {
+                Detail::Trees
+            };
+            let (mut scenery, spans) = scenery_props(terrain, spec, (cx, cz), detail);
+            bake_static_lighting(&mut scenery, terrain, sun);
+            (scenery, spans)
+        } else {
+            impostors(terrain, spec, (cx, cz), &sampler)
+        };
+        let offset = vertices.len();
+        props = spans;
+        for prop in &mut props {
+            prop.vertices = prop.vertices.start + offset..prop.vertices.end + offset;
+        }
         append(&mut vertices, &mut indices, scenery);
     }
-    (
-        Mesh {
+    ChunkMesh {
+        mesh: Mesh {
             vertices,
             indices,
             texture: None,
         },
         ground,
-    )
+        props,
+    }
 }
 
 /// Vertices a mesh may hold before its `u16` indices run out, less headroom

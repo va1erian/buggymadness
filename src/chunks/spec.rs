@@ -105,6 +105,12 @@ pub(crate) struct ChunkSpec {
     /// bias-deep step at the tile's true edge wherever it is *not*
     /// overlapping anything - visually negligible next to the skirt already
     /// sitting there, and nowhere near what the seam looked like fighting.
+    ///
+    /// The world shader has since learnt to cut the two rings to fit each
+    /// other, so they no longer overlap wherever both are resident (see
+    /// `Renderer::draw_retained_ground`). The bias is what is left for the
+    /// moment a near tile has not arrived and the cut has drawn back - and
+    /// for a machine without the retained pipeline, which draws both whole.
     pub height_bias: f32,
     /// Extra metres of [`Self::height_bias`], multiplied by local steepness
     /// (`0` flat, `1` a vertical wall - see `Terrain::steepness`) and added
@@ -138,6 +144,13 @@ pub(crate) struct ChunkSpec {
     /// [`Self::scenery`] - and LOD0's own compile-time default, matching
     /// this field's behaviour before it existed).
     pub scenery_radius: f32,
+    /// How far from the streaming centre, in world metres, a tile still
+    /// carries its trees after the rest of its scenery has stopped - on the
+    /// near ring in full, on the far ring as stand-ins of a few triangles
+    /// (see `impostors`). The same on both rings, so that a forest runs
+    /// through the line between them. `0.0` for none: trees then stop with
+    /// the rest, at [`Self::scenery_radius`].
+    pub tree_radius: f32,
     /// Whether a road-corridor cell at this level gets the extra interior
     /// tessellation [`subdivide_corridor_cell`] adds - see that function's
     /// own doc comment for the mechanism. `true` for [`Self::LOD0`], `false`
@@ -168,6 +181,7 @@ impl ChunkSpec {
         height_bias: 0.0,
         height_bias_steepness_scale: 0.0,
         scenery_radius: f32::INFINITY,
+        tree_radius: 0.0,
         corridor_tessellation: true,
     };
 
@@ -179,12 +193,15 @@ impl ChunkSpec {
     pub(crate) const LOD1: ChunkSpec = ChunkSpec {
         tile_size: FAR_TILE_SIZE,
         cells: FAR_TILE_CELLS,
-        // A coarser lattice than LOD0's: shadows and sky occlusion at this
-        // distance are read as a silhouette, not inspected up close.
-        lightmap_step: 8,
+        // A coarser lattice than LOD0's - 64 m against 6.4 m - since shadows
+        // and sky occlusion at this distance are read as a silhouette. It
+        // was 128 m, which lost a ridge's shadow altogether as the near ring
+        // morphed into this one; halving it again costs four times the
+        // marches for little more.
+        lightmap_step: 4,
         scenery: false,
         radius: FAR_RADIUS,
-        inner_exclude: CHUNK_RADIUS as f32 * CHUNK_SIZE,
+        inner_exclude: (CHUNK_RADIUS - 1) as f32 * CHUNK_SIZE,
         // A quarter far tile: wide enough to absorb ordinary
         // streaming-centre jitter, narrow enough that a tile dropped late is
         // still comfortably inside LOD0's own guaranteed coverage - see
@@ -196,19 +213,21 @@ impl ChunkSpec {
         // ruled out unconditional per-tile skirting rather than just this
         // one field.
         skirt: false,
-        // Comfortably past what floating-point noise or depth-buffer
-        // precision could plausibly close back up at this distance, on flat
-        // ground - see `height_bias_steepness_scale` for the far larger
-        // gap this alone leaves open on steep terrain.
-        height_bias: 2.0,
-        // Covers the worst measured coarse-vs-true divergence (~22 m once
-        // mountain massifs arrived - `world::WorldScale::GRAND`; ~12.8 m
-        // before, scanned across ten seeds - see that field's doc comment)
-        // with margin, scaled down to nothing on flat ground by steepness so it
-        // never shows up as a step where the flat `height_bias` above
-        // already had no problem.
-        height_bias_steepness_scale: 26.0,
+        // Small: the two rings are no longer drawn over each other (the
+        // world shader cuts each to fit the other - see
+        // `Renderer::draw_retained_ground`), so the bias only has to keep
+        // the far ring under the near one where a near tile is still on its
+        // way and the cut has drawn back. It used to carry the whole seam,
+        // at 2 m and 26 m per unit of steepness, which the near ring then
+        // had to sink by as it morphed into the far one.
+        height_bias: 0.5,
+        // On steep ground the coarse lattice strays furthest from the true
+        // surface (over 20 m at worst on a massif's cliffs), so the bias
+        // still grows there - enough for an ordinary hillside, not for the
+        // worst case, which the cut-out covers now.
+        height_bias_steepness_scale: 8.0,
         scenery_radius: 0.0,
+        tree_radius: 0.0,
         corridor_tessellation: false,
     };
 
@@ -219,12 +238,14 @@ impl ChunkSpec {
     /// rather than baked in at compile time.
     ///
     /// `near_reach` is the near ring's own *current* world-metre reach
-    /// (`near_view_radius` tiles × `CHUNK_SIZE`, live - not the compile-time
-    /// `CHUNK_RADIUS`), set directly as `inner_exclude`: the far ring's
-    /// exclusion boundary is *defined* to sit exactly at the near ring's own
-    /// edge, so the two can never drift apart into a gap no matter how
-    /// either radius is tuned - see
-    /// `the_far_ring_always_excludes_up_to_exactly_the_live_near_reach`.
+    /// (`near_view_radius` tiles x `CHUNK_SIZE`, live - not the compile-time
+    /// `CHUNK_RADIUS`), and `inner_exclude` is set from it directly, so the
+    /// two can never drift apart into a gap however either radius is tuned.
+    /// It sits one near tile *inside* that reach: the near ring is drawn no
+    /// further than its reach (see `Renderer::draw_retained_ground`), so a
+    /// far tile has to be on its way before the ground it covers comes out
+    /// from under the near ring, not as it does - see
+    /// `a_far_tile_is_wanted_before_the_near_ring_stops_covering_it`.
     /// Tessellation, tile size and `inner_exclude_drop_margin` stay fixed:
     /// those are geometry the rest of the far ring's invariants are checked
     /// against, not things a slider should be able to move.
@@ -234,11 +255,17 @@ impl ChunkSpec {
         height_bias_steepness_scale: f32,
         near_reach: f32,
     ) -> ChunkSpec {
+        // Never under the drop margin, which would leave nothing between
+        // building a tile and dropping it; a square that small holds no far
+        // tile anyway.
+        let inner_exclude = (near_reach - Self::LOD0.tile_size)
+            .max(Self::LOD1.inner_exclude_drop_margin)
+            .min(near_reach);
         ChunkSpec {
             radius,
             height_bias,
             height_bias_steepness_scale,
-            inner_exclude: near_reach,
+            inner_exclude,
             ..Self::LOD1
         }
     }
@@ -250,11 +277,26 @@ impl ChunkSpec {
     /// independent of it (see that field's doc comment) - typically shorter,
     /// so decoration density can be dialled back without also coarsening the
     /// terrain you are actually driving on.
+    ///
+    /// Scenery is kept inside the ring's reach whatever the slider says: a
+    /// prop has shrunk away by then (see `seams::scenery_fade`), so a tile
+    /// in a corner of the ring's square, further out than its side, would
+    /// carry trees nobody can see.
     pub(crate) fn lod0_tuned(radius: i32, scenery_radius: f32) -> ChunkSpec {
+        let reach = radius as f32 * Self::LOD0.tile_size;
         ChunkSpec {
             radius,
-            scenery_radius,
+            scenery_radius: scenery_radius.min(reach + Self::LOD0.tile_size * 0.65),
             ..Self::LOD0
+        }
+    }
+
+    /// This spec carrying trees out to `tree_radius` metres - see
+    /// [`Self::tree_radius`].
+    pub(crate) fn with_trees(self, tree_radius: f32) -> ChunkSpec {
+        ChunkSpec {
+            tree_radius,
+            ..self
         }
     }
 

@@ -23,6 +23,9 @@ pub(super) const LIGHTMAP_STEP: usize = 4;
 pub(super) struct Lattice {
     samples: Vec<f32>,
     stride: usize,
+    /// The lattice column and row `samples` starts at: `(0, 0)` for a whole
+    /// tile, further in for a [`Self::window`] of one.
+    first: (usize, usize),
 }
 
 impl Lattice {
@@ -33,27 +36,50 @@ impl Lattice {
         spec: ChunkSpec,
         origin_x: f32,
         origin_z: f32,
+        sample: impl FnMut(f32, f32) -> f32,
+    ) -> Self {
+        let last = spec.cells / spec.lightmap_step;
+        Self::window(spec, origin_x, origin_z, (0, 0), last + 1, sample)
+    }
+
+    /// [`Self::build`] for a square part of the tile only: `stride` lattice
+    /// points a side from lattice point `first`. Sampling it there gives
+    /// exactly what the whole tile's lattice would - for reading a corner of
+    /// a far tile's lighting without marching all of it.
+    pub(super) fn window(
+        spec: ChunkSpec,
+        origin_x: f32,
+        origin_z: f32,
+        first: (usize, usize),
+        stride: usize,
         mut sample: impl FnMut(f32, f32) -> f32,
     ) -> Self {
-        let stride = spec.cells / spec.lightmap_step + 1;
-        let spacing = spec.tile_size / (stride - 1) as f32;
+        let spacing = spec.tile_size / (spec.cells / spec.lightmap_step) as f32;
+        let stride = stride.max(2);
 
         let mut samples = Vec::with_capacity(stride * stride);
         for row in 0..stride {
             for column in 0..stride {
-                let x = origin_x + column as f32 * spacing;
-                let z = origin_z + row as f32 * spacing;
+                let x = origin_x + (first.0 + column) as f32 * spacing;
+                let z = origin_z + (first.1 + row) as f32 * spacing;
                 samples.push(sample(x, z));
             }
         }
 
-        Self { samples, stride }
+        Self {
+            samples,
+            stride,
+            first,
+        }
     }
 
     /// Bilinearly samples the lattice at a fractional cell position.
     pub(super) fn sample(&self, u: f32, v: f32) -> f32 {
         let last = (self.stride - 1) as f32;
-        let (u, v) = (u.clamp(0.0, last), v.clamp(0.0, last));
+        let (u, v) = (
+            (u - self.first.0 as f32).clamp(0.0, last),
+            (v - self.first.1 as f32).clamp(0.0, last),
+        );
         let (x0, z0) = (u.floor() as usize, v.floor() as usize);
         let (x1, z1) = (x0.min(self.stride - 2) + 1, z0.min(self.stride - 2) + 1);
         let (fx, fz) = (u - x0 as f32, v - z0 as f32);

@@ -149,33 +149,49 @@ that matters:
   covers, but its tiles are 512 m across, so one straddling that boundary
   reaches hundreds of metres in under the near ground. Its 16 m lattice
   knows nothing of a road cutting or a town's levelled pads, so there it
-  can stand metres above the real surface - drawn over the road, while the
-  buggy, which drives on the real surface, went straight through it. So the
-  far ring is cut away per pixel wherever the near ring has ground: the
-  world shader discards a far-ring fragment inside the square round the
-  streaming centre that the near ring has resident, gap-free tiles for
-  (`ChunkCache::covered_half_extent`, out to the geomorph band's end -
-  `Renderer::draw_retained_ground`). Only one level is ever drawn at a
-  point, and it is the fine one wherever there is one. The cover is counted
-  in whole rings of tiles out from the centre and stops at the first
-  missing one, so a tile still streaming in never leaves a hole to the sky:
-  the far ring shows through there until it arrives.
+  can stand metres off the real surface. So the two rings are cut to fit
+  each other per pixel, and only one is ever drawn at a point: the world
+  shader discards a far-ring fragment inside the square round the streaming
+  centre that the near ring has resident tiles for
+  (`ChunkCache::covered_half_extent`), and a near-ring fragment outside it
+  (`Renderer::draw_retained_ground`). The cover is measured to the nearest
+  tile that has not arrived yet, so a tile still streaming in never leaves a
+  hole to the sky - the far ring shows there until it lands - and the line
+  between the rings slides with the camera instead of jumping a tile at a
+  time.
 
-  Outside that square the two levels still meet in a thin band. A
-  per-vertex height bias (also tunable: `far_height_bias`,
-  `far_height_bias_steep`) pushes the far ring's surface down to settle
-  that tie in the near ring's favour: flat on level ground, scaled up
-  sharply by local steepness on mountains, where the far ring's much
-  coarser 16 m lattice can otherwise sit metres above the true heightfield
-  and poke through the near ring's finer one. On top of that,
-  near-ring vertices within a thin band of the near ring's own outer edge
-  blend towards the far ring's rendered height there, so a straight run
-  towards the boundary sees a smooth ramp rather than a pop the instant a
-  tile streams out. Each near-ring vertex is built with its delta to the
-  far surface (`chunks::morph_deltas`, a second vertex stream), and the
-  vertex shader applies it by how deep into the band the vertex lies
-  relative to the camera. Only the weight depends on the camera, so the
-  meshes themselves never change after they are built.
+  That line cannot be seen, because by the time the near ring reaches it,
+  it has turned into the far ring. Over a band at its outer edge - the
+  last 30% of its reach, 134 m at the default 448 m (`chunks::geomorph_band`)
+  - every near-ring ground vertex blends into what the far ring draws at
+  that spot: its height, and its colour, normal and baked light too. Each
+  near chunk is built with those targets in a second vertex stream
+  (`chunks::morph_targets`, `gpu::MorphVertex`): the far ring's own vertices
+  under the tile are made the way its mesher makes them and interpolated
+  across the same two triangles each of its cells is drawn as, so a vertex
+  morphed all the way lies exactly in the far ring's surface, with its
+  shading (a test checks the two agree where they share a point). Only the
+  weight depends on the camera, and the vertex shader works that out, so
+  the meshes never change after they are built. The fine ground's small
+  humps and sharp shadows thin out over that band rather than ending at a
+  line. The race track's vertices carry data rather than paint in their
+  colour, so they follow the far ring's height only.
+
+  The far ring is made to look as much like the near one as its 16 m cells
+  allow. Its baked light lattice is 64 m (it was 128 m, which lost a
+  ridge's shadow altogether). It carries the near ring's trees on (below),
+  and its ground under them takes their colour by how thickly they stand
+  (`chunks::impostors::canopy`), so a forest's floor is not bright grass
+  from above - and the near ground morphs into that. Past the reach of the
+  close-up detail textures the ground shader adds a broad, soft bump about
+  the size of the humps the coarse cells cannot hold, out to where they
+  would be too small to see. And the height bias that used to sink the far
+  ring metres under the near one (`far_height_bias`,
+  `far_height_bias_steep`, still on the `F2` panel) is now small: it only
+  matters for the moment a near tile is still on its way, and the near
+  ring has to sink by it as it morphs. A bridge's deck and a tunnel's road
+  do not follow the far ring's height at all - it draws the natural ground
+  there - and go with their tile, as their piers and rails do.
 
   Chunks are built on a pool of worker threads (`ChunkCache::update_streaming`)
   and uploaded once into immutable GPU buffers (`gpu::GpuMesh`), then drawn
@@ -200,6 +216,30 @@ that matters:
   baked scenery as the streaming centre moves relative to the cutoff, so
   driving towards a tile that was built without scenery still grows trees
   on it once close enough, without needing a full near-ring rebuild.
+
+  Scenery never pops in or out, though it is baked a whole tile at a time:
+  each prop shrinks into its own foot over the last fifth of its range
+  (`chunks::scenery_fade`), and is gone before its tile can be rebuilt bare
+  or leave the ring. Every scenery vertex carries where it sits from its
+  prop's foot in the same second vertex stream the ground morphs by, and
+  the vertex shader scales the prop down by its foot's distance from the
+  streaming centre. The foot rides the ground's own morph, so a tree in
+  the band does not float. Rocks, shrubs and grass reach no further than
+  the near ring does, whatever the slider says.
+
+  Trees go on much further - `far_tree_radius`, 2.2 km - because the far
+  ring carries them: each far tile within that distance has a stand-in for
+  every tree the scatter would stand on the 64 near tiles it covers
+  (`chunks::impostors`). The same rolls are run again, so a stand-in is
+  where its tree is, as tall and the same green: a three-sided cone for a
+  conifer, a cone on a thin trunk for a broadleaf, lit by the far ground's
+  baked light at its foot. The near ring keeps its trees in every tile
+  while this is on, out to its corners, so where the rings are cut to fit
+  each other a tree ends and its stand-in begins, and a forest runs through
+  the line. Both shrink away at the end of the tree range instead, a few
+  hundred metres short of it (`chunks::tree_fade`). Under 700 m the setting
+  counts as off - there is no room on tiles 512 m across - and trees stop
+  with the rest of the scenery; a handheld has it off.
 - **Fog** - distance fog range is tunable from the panel too, clamped to stay
   inside the far ring's own live streaming radius (`far_view_radius`) so a
   tile arriving at the edge of the world is already hidden in haze rather
@@ -245,6 +285,16 @@ that matters:
   Under all of it, `Terrain::surface_color` still tints any vertex below
   `WATER_LEVEL` towards the same shallow/deep palette, ramping in over the
   first 1.5 m of depth, so the shore reads as a wet edge from any distance.
+- **Depth** - the scene target's depth buffer is 24-bit on desktop
+  (`gfx::targets::deepen_scene_depth`). macroquad makes a 16-bit one, which
+  between a 1 m near plane and a far plane kilometres out resolves only
+  about 4 m at 500 m and 60 m at 2 km: the lit and unlit sides of a distant
+  tree or ridge landed on the same depth and swapped as the camera moved,
+  which read as shadows crawling over everything far away. macroquad offers
+  no choice of format, so the multisampled depth renderbuffer's storage is
+  redone right after the target is made. A handheld (no multisampling, so a
+  different kind of attachment) still has 16 bits, at its shorter distances;
+  so does the reflection buffer.
 - **Post** - the scene renders with 4x MSAA (it used to be 1.5x oversampled
   as well; with mipmapped detail textures only edges needed antialiasing, and
   MSAA covers those), then goes through

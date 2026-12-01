@@ -57,6 +57,7 @@ fn only_the_draw_distances_change_on_a_handheld() {
         [
             "near_view_radius",
             "scenery_view_radius",
+            "far_tree_radius",
             "far_view_radius",
             "shadow_distance"
         ]

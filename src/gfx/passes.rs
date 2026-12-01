@@ -237,7 +237,7 @@ impl Renderer {
         world.set_texture("rock_tex", self.detail.rock.clone());
         world.set_uniform("track_start", self.track_start);
         world.set_uniform("track_grid", self.track_grid);
-        world.set_uniform("far_cut", Vec3::ZERO);
+        world.set_uniform("far_cut", Vec4::ZERO);
         world.set_uniform("facade", 0.0f32);
         gl_use_material(world);
     }

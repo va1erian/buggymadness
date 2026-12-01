@@ -9,19 +9,75 @@
 //! vertices go up once into an immutable buffer, and all of a pass's
 //! retained meshes are drawn inside a single render pass.
 //!
-//! Each mesh carries a second vertex stream next to macroquad's own `Vertex`
-//! layout: a geomorph height delta per vertex. See [`morph_band`] in the
-//! world shader for what it does.
+//! Each mesh has a second vertex stream next to macroquad's own `Vertex`
+//! layout: a [`MorphVertex`] per vertex, saying what it turns into towards
+//! the edge of the near terrain ring. Meshes that never morph share one
+//! buffer of zeroes.
 
 use macroquad::models::Mesh;
 use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
+/// What one vertex becomes at the outer edge of the near terrain ring - the
+/// second vertex stream, read by `shaders::world_vertex_retained`. All zero
+/// for a vertex that never changes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MorphVertex {
+    /// `w` is the kind of vertex, one of the constants below. For ground:
+    /// how far up the far ring's surface is (`x`), and the far ring's baked
+    /// sky openness and sun visibility there (`y`, `z`). For scenery: where
+    /// the vertex sits from its prop's foot (`xyz`).
+    pub offset: [f32; 4],
+    /// Ground: the far ring's normal. Scenery: in `x`, how far up the far
+    /// ring's surface is at the prop's foot.
+    pub normal: [f32; 3],
+    /// Ground: the far ring's albedo.
+    pub color: [u8; 4],
+}
+
+impl MorphVertex {
+    /// Ground, taking the far ring's height, colour, normal and light.
+    pub const GROUND: f32 = 1.0;
+    /// Ground whose colour and texture coordinate are not paint and light
+    /// (the race track's): only its height follows the far ring.
+    pub const HEIGHT_ONLY: f32 = 2.0;
+    /// Scenery: shrinks into its foot as it nears the end of its range.
+    pub const PROP: f32 = 3.0;
+    /// A tree the far ring carries on with a stand-in for (or the stand-in):
+    /// scenery with a range of its own, far past the rest.
+    pub const TREE: f32 = 4.0;
+}
+
+/// Most vertices a mesh can hold, its indices being `u16`.
+const MAX_VERTICES: usize = 1 << 16;
+
+thread_local! {
+    /// The stream of zeroes shared by every mesh that does not morph.
+    static NO_MORPH: std::cell::Cell<Option<BufferId>> = const { std::cell::Cell::new(None) };
+}
+
+fn no_morph(ctx: &mut dyn RenderingBackend) -> BufferId {
+    NO_MORPH.with(|cell| {
+        cell.get().unwrap_or_else(|| {
+            let zeroes = vec![MorphVertex::default(); MAX_VERTICES];
+            let buffer = ctx.new_buffer(
+                BufferType::VertexBuffer,
+                BufferUsage::Immutable,
+                BufferSource::slice(&zeroes),
+            );
+            cell.set(Some(buffer));
+            buffer
+        })
+    })
+}
+
 /// One mesh living on the GPU. Dropping it frees its buffers, so it must
 /// only ever be created and dropped on the main thread.
 pub struct GpuMesh {
     vertices: BufferId,
-    morph: BufferId,
+    /// Its own morph stream, or `None` to use the shared zeroes.
+    morph: Option<BufferId>,
     indices: BufferId,
     count: i32,
 }
@@ -32,17 +88,12 @@ impl GpuMesh {
         meshes.map(|m| m.count as f64 / 3.0).sum::<f64>() / 1000.0
     }
 
-    /// Uploads `mesh`, with an optional per-vertex geomorph delta (zero
-    /// where `morph` is `None` or shorter than the vertex list). `None` for
-    /// an empty mesh, which there is nothing to draw of.
-    pub fn upload(mesh: &Mesh, morph: Option<&[f32]>) -> Option<Self> {
+    /// Uploads `mesh`, with what each vertex morphs into if anything
+    /// (nothing where `morph` is `None` or shorter than the vertex list).
+    /// `None` for an empty mesh, which there is nothing to draw of.
+    pub fn upload(mesh: &Mesh, morph: Option<&[MorphVertex]>) -> Option<Self> {
         if mesh.indices.is_empty() || mesh.vertices.is_empty() {
             return None;
-        }
-        let mut deltas = vec![0.0f32; mesh.vertices.len()];
-        if let Some(morph) = morph {
-            let n = morph.len().min(deltas.len());
-            deltas[..n].copy_from_slice(&morph[..n]);
         }
         let ctx = unsafe { get_internal_gl() }.quad_context;
         let vertices = ctx.new_buffer(
@@ -50,11 +101,16 @@ impl GpuMesh {
             BufferUsage::Immutable,
             BufferSource::slice(&mesh.vertices),
         );
-        let morph = ctx.new_buffer(
-            BufferType::VertexBuffer,
-            BufferUsage::Immutable,
-            BufferSource::slice(&deltas),
-        );
+        let morph = morph.filter(|m| !m.is_empty()).map(|morph| {
+            let mut targets = vec![MorphVertex::default(); mesh.vertices.len()];
+            let n = morph.len().min(targets.len());
+            targets[..n].copy_from_slice(&morph[..n]);
+            ctx.new_buffer(
+                BufferType::VertexBuffer,
+                BufferUsage::Immutable,
+                BufferSource::slice(&targets),
+            )
+        });
         let indices = ctx.new_buffer(
             BufferType::IndexBuffer,
             BufferUsage::Immutable,
@@ -73,14 +129,16 @@ impl Drop for GpuMesh {
     fn drop(&mut self) {
         let ctx = unsafe { get_internal_gl() }.quad_context;
         ctx.delete_buffer(self.vertices);
-        ctx.delete_buffer(self.morph);
+        if let Some(morph) = self.morph {
+            ctx.delete_buffer(morph);
+        }
         ctx.delete_buffer(self.indices);
     }
 }
 
 /// The vertex layout every retained pipeline shares: macroquad's own
-/// `Vertex` in buffer 0, the geomorph delta in buffer 1.
-fn layout() -> ([BufferLayout; 2], [VertexAttribute; 5]) {
+/// `Vertex` in buffer 0, its [`MorphVertex`] in buffer 1.
+fn layout() -> ([BufferLayout; 2], [VertexAttribute; 7]) {
     (
         [BufferLayout::default(), BufferLayout::default()],
         [
@@ -88,7 +146,9 @@ fn layout() -> ([BufferLayout; 2], [VertexAttribute; 5]) {
             VertexAttribute::with_buffer("texcoord", VertexFormat::Float2, 0),
             VertexAttribute::with_buffer("color0", VertexFormat::Byte4, 0),
             VertexAttribute::with_buffer("normal", VertexFormat::Float4, 0),
-            VertexAttribute::with_buffer("morph", VertexFormat::Float1, 1),
+            VertexAttribute::with_buffer("morph", VertexFormat::Float4, 1),
+            VertexAttribute::with_buffer("morph_normal", VertexFormat::Float3, 1),
+            VertexAttribute::with_buffer("morph_color", VertexFormat::Byte4, 1),
         ],
     )
 }
@@ -152,7 +212,8 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("light_matrix", UniformType::Mat4),
     ("shadow_normal_offset", UniformType::Float1),
     ("morph_centre", UniformType::Float2),
-    ("morph_band", UniformType::Float2),
+    ("morph_band", UniformType::Float4),
+    ("tree_fade", UniformType::Float2),
     ("track_start", UniformType::Float1),
     ("track_grid", UniformType::Float3),
     ("sun_direction", UniformType::Float3),
@@ -166,7 +227,7 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("specular_strength", UniformType::Float1),
     ("detail_strength", UniformType::Float1),
     ("clip_height", UniformType::Float1),
-    ("far_cut", UniformType::Float3),
+    ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),
 ];
 
@@ -352,6 +413,7 @@ impl Retained {
         // order of the frame is kept: the sky before the ground, say.
         gl.flush();
         let ctx = gl.quad_context;
+        let no_morph = no_morph(ctx);
         let (width, height) = match pass {
             Some(pass) => ctx.texture_size(ctx.render_pass_texture(pass)),
             None => {
@@ -368,7 +430,7 @@ impl Retained {
             let mut uniforms_applied = false;
             for (mesh, model) in meshes {
                 ctx.apply_bindings(&Bindings {
-                    vertex_buffers: vec![mesh.vertices, mesh.morph],
+                    vertex_buffers: vec![mesh.vertices, mesh.morph.unwrap_or(no_morph)],
                     index_buffer: mesh.indices,
                     images: images.clone(),
                 });
