@@ -43,13 +43,15 @@ pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache
     let near_spec = ChunkSpec::lod0_tuned(
         tuning.near_view_radius.round() as i32,
         tuning.scenery_view_radius,
-    );
+    )
+    .with_trees(tuning.tree_radius());
     let far_spec = ChunkSpec::lod1_tuned(
         tuning.far_view_radius.round() as i32,
         tuning.far_height_bias,
         tuning.far_height_bias_steep,
         near_spec.radius as f32 * near_spec.tile_size,
-    );
+    )
+    .with_trees(tuning.tree_radius());
     let mut near = ChunkCache::with_spec(seed, sun, near_spec);
     near.set_morph_target(Some(far_spec));
     (near, ChunkCache::with_spec(seed, sun, far_spec))
@@ -221,6 +223,8 @@ impl Game {
             start,
             self.chunks.half_extent(),
             self.chunks.covered_half_extent(),
+            self.chunks.scenery_fade(),
+            self.chunks.tree_fade(config::FAR_TILE_SIZE),
         );
     }
 

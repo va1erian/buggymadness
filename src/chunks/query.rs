@@ -54,6 +54,32 @@ impl ChunkCache {
             .collect()
     }
 
+    /// [`Self::gpu_visible`] in two parts: the chunks wholly inside the
+    /// square of half-width `inside` round the last streaming centre, and
+    /// the rest - the ones a cut at that distance runs through, or leaves
+    /// out (`Renderer::draw_retained_ground`).
+    pub(crate) fn gpu_visible_split(
+        &self,
+        eye: Vec3,
+        view: View,
+        inside: f32,
+    ) -> (Vec<&GpuMesh>, Vec<&GpuMesh>) {
+        let Some(gpu) = &self.gpu else {
+            return (Vec::new(), Vec::new());
+        };
+        let (mut within, mut rest) = (Vec::new(), Vec::new());
+        for id in self.visible_ids(eye, view) {
+            if let Some(mesh) = gpu.get(&id).and_then(|m| m.as_ref()) {
+                if self.spec.excludes_within(self.centre, id, inside) {
+                    within.push(mesh);
+                } else {
+                    rest.push(mesh);
+                }
+            }
+        }
+        (within, rest)
+    }
+
     /// The GPU copies of the chunks that can cast a shadow into the shadow map:
     /// those overlapping the square of half-width `extent` round `focus`, or
     /// lying within `reach` metres of it towards the sun (`toward_sun`, a
@@ -87,48 +113,63 @@ impl ChunkCache {
     }
 
     /// Half the side of this ring's square of tiles - where the geomorph
-    /// band (see [`morph_deltas`]) has reached the far ring's surface.
+    /// band (see [`geomorph_band`]) has reached the far ring's surface.
     pub(crate) fn half_extent(&self) -> f32 {
         self.spec.radius as f32 * self.spec.tile_size
     }
 
+    /// Where this ring's scenery shrinks away - see [`scenery_fade`].
+    pub(crate) fn scenery_fade(&self) -> (f32, f32) {
+        scenery_fade(self.spec, self.half_extent())
+    }
+
+    /// Where trees shrink away on this ring and the far one, whose tiles are
+    /// `far_tile_size` across - see [`tree_fade`].
+    pub(crate) fn tree_fade(&self, far_tile_size: f32) -> (f32, f32) {
+        tree_fade(self.spec.tree_radius, far_tile_size)
+    }
+
     /// Half-width of the largest square round the last streaming centre
-    /// that this ring has ground drawn for without a gap: rings of tiles are
-    /// counted out from the centre tile until one has a tile missing (on the
-    /// GPU, when it keeps GPU copies, and with something to draw). `0` when
-    /// not even the centre tile is there. The far ring is cut away inside
-    /// this square, so it must never claim ground that is not actually
-    /// drawn - a hole would show the sky.
+    /// that this ring has ground drawn for without a gap: as far as the
+    /// nearest tile in range that is missing (from the GPU, when it keeps
+    /// GPU copies, and with something to draw), or the edge of the range.
+    /// `0` when the tile under the centre is not there. The far ring is cut
+    /// away inside this square, so it must never claim ground that is not
+    /// actually drawn - a hole would show the sky.
+    ///
+    /// Measured to the missing tile itself rather than in whole rings of
+    /// tiles: as the centre crosses into a new tile a whole row comes into
+    /// range at once, a ring's width away, and the cover should not fall
+    /// back by that ring for the few frames the row takes to arrive.
     pub(crate) fn covered_half_extent(&self) -> f32 {
         let size = self.spec.tile_size;
         let (cx, cz) = world_to_chunk(size, self.centre);
+        let radius = self.spec.radius;
         let resident = |id: &ChunkId| match &self.gpu {
             Some(gpu) => gpu.get(id).is_some_and(Option::is_some),
             None => self.chunks.contains_key(id),
         };
-        let mut rings = None;
-        'grow: for k in 0..=self.spec.radius {
-            for d in -k..=k {
-                let edge = [
-                    (cx + d, cz - k),
-                    (cx + d, cz + k),
-                    (cx - k, cz + d),
-                    (cx + k, cz + d),
-                ];
-                if !edge.iter().all(resident) {
-                    break 'grow;
+        let (x, z) = (self.centre.x, self.centre.z);
+        // How far the centre is from a tile, along the axis it is furthest.
+        let to_tile = |(tx, tz): ChunkId| {
+            let apart = |at: f32, tile: i32| {
+                let low = tile as f32 * size;
+                (low - at).max(at - (low + size)).max(0.0)
+            };
+            apart(x, tx).max(apart(z, tz))
+        };
+        let mut cover = (x - (cx - radius) as f32 * size)
+            .min((cx + radius + 1) as f32 * size - x)
+            .min(z - (cz - radius) as f32 * size)
+            .min((cz + radius + 1) as f32 * size - z);
+        for tz in cz - radius..=cz + radius {
+            for tx in cx - radius..=cx + radius {
+                if !resident(&(tx, tz)) {
+                    cover = cover.min(to_tile((tx, tz)));
                 }
             }
-            rings = Some(k);
         }
-        let Some(k) = rings else { return 0.0 };
-        let (x, z) = (self.centre.x, self.centre.z);
-        let low = |c: i32| (c - k) as f32 * size;
-        let high = |c: i32| (c + k + 1) as f32 * size;
-        (x - low(cx))
-            .min(high(cx) - x)
-            .min(z - low(cz))
-            .min(high(cz) - z)
+        cover.max(0.0)
     }
 
     pub fn meshes(&self) -> impl Iterator<Item = &Mesh> {

@@ -136,7 +136,7 @@ fn a_vertex_deep_inside_lod0_keeps_its_pure_fine_height() {
     let (x, z) = (vertex.position.x, vertex.position.z);
     let placed = morphed(
         vertex.position.y,
-        morph[0],
+        morph[0].offset[0],
         x,
         z,
         Vec3::ZERO,
@@ -177,7 +177,14 @@ fn a_vertex_at_lod0s_outer_edge_matches_the_far_rings_rendered_height() {
                 continue;
             };
             checked += 1;
-            let placed = morphed(vertex.position.y, delta, x, z, Vec3::ZERO, half_extent);
+            let placed = morphed(
+                vertex.position.y,
+                delta.offset[0],
+                x,
+                z,
+                Vec3::ZERO,
+                half_extent,
+            );
             assert!(
                 (placed - far_y).abs() < 0.5,
                 "edge vertex at ({x}, {z}) sits at {placed} against the far ring's \
@@ -186,24 +193,6 @@ fn a_vertex_at_lod0s_outer_edge_matches_the_far_rings_rendered_height() {
         }
     }
     assert!(checked > 0, "no edge vertex was actually found to check");
-}
-
-/// Scenery - appended after the ground's vertices - never morphs:
-/// blending a boulder or a tree's own local geometry vertex-by-vertex
-/// independently of its neighbours would tear the model apart.
-#[test]
-fn scenery_vertices_carry_no_geomorph() {
-    let terrain = Terrain::new(7);
-    let near = morphing_near(&terrain, Vec3::ZERO);
-    let mut with_scenery = 0;
-    for (id, mesh) in &near.chunks {
-        let morph = &near.morphs[id];
-        assert!(morph.len() <= mesh.vertices.len());
-        if morph.len() < mesh.vertices.len() {
-            with_scenery += 1;
-        }
-    }
-    assert!(with_scenery > 0, "no chunk had any scenery to check");
 }
 
 /// Two adjacent tiles share their edge vertices' `(x, z)` exactly, so
@@ -223,7 +212,7 @@ fn morphed_tiles_agree_with_their_neighbours_at_shared_edges() {
         let v = &near.chunks[id].vertices[index];
         morphed(
             v.position.y,
-            near.morphs[id][index],
+            near.morphs[id][index].offset[0],
             v.position.x,
             v.position.z,
             eye,

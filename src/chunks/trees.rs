@@ -94,6 +94,14 @@ pub(super) fn dominant_archetype(terrain: &Terrain, x: f32, z: f32) -> usize {
     biome.get_at(ix, iz)[0] as usize
 }
 
+/// The canopy colour and the range of heights of archetype `archetype`'s
+/// trees, if it has any.
+pub(super) fn tree_look(archetype: usize) -> Option<(Vec3, (f32, f32))> {
+    TREE_SPECIES[archetype]
+        .as_ref()
+        .map(|s| (s.canopy_color, s.height))
+}
+
 /// One tapered limb of a tree's recursive branch structure - see [`branch`].
 pub(super) struct Limb {
     origin: Vec3,

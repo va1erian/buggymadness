@@ -40,6 +40,7 @@ mod post;
 mod sky;
 mod water;
 mod world;
+mod world_retained;
 
 pub use depth::{depth_fragment, DEPTH_VERTEX};
 pub use display::{to_display, DIRECT};
@@ -47,7 +48,8 @@ use facade::FACADE;
 pub use post::{BLUR_FRAGMENT, BRIGHT_FRAGMENT, COMPOSITE_FRAGMENT, POST_VERTEX};
 pub use sky::{SKY_FRAGMENT, SKY_VERTEX};
 pub use water::{water_fragment, water_vertex};
-pub use world::{world_fragment, world_fragment_solid, world_vertex_retained, WORLD_VERTEX};
+pub use world::{world_fragment, world_fragment_solid, WORLD_VERTEX};
+pub use world_retained::world_vertex_retained;
 
 // ---------------------------------------------------------------------------
 // Shared snippets

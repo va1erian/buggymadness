@@ -261,66 +261,6 @@ fn a_road_corridor_leaves_no_t_junctions_in_the_real_mesh() {
     );
 }
 
-/// `height_bias_steepness_scale` exists because a flat `height_bias`
-/// alone was measured to leave a real, large gap: the far ring's coarse
-/// bilinear surface can sit more than ten metres *above* the true
-/// heightfield on steep ground - see that field's doc comment for the
-/// full reasoning. This pins that measurement down as a regression
-/// test: if a future terrain change (a wider amplitude range, a new
-/// archetype's ridge term) pushes the worst-case divergence past what
-/// LOD1's bias budget (`height_bias` at zero steepness up to
-/// `height_bias + height_bias_steepness_scale` at a vertical wall)
-/// actually covers, the far ring would start poking through the near
-/// ring again exactly like it did before this fix - silently, since
-/// nothing else here would catch it.
-#[test]
-fn lod1s_height_bias_budget_covers_the_worst_measured_terrain_divergence() {
-    let cell = ChunkSpec::LOD1.tile_size / ChunkSpec::LOD1.cells as f32;
-    let lod1 = ChunkSpec::LOD1;
-    let mut overall_max = 0.0f32;
-    for seed in [1000u64, 7, 42, 99, 12345, 8675309, 2, 500000, 777, 55555] {
-        let terrain = Terrain::new(seed);
-        let extent = 900.0f32;
-        let step = 3.0f32;
-        let mut x = -extent;
-        while x <= extent {
-            let mut z = -extent;
-            while z <= extent {
-                let gx0 = (x / cell).floor() * cell;
-                let gz0 = (z / cell).floor() * cell;
-                let h00 = terrain.height(gx0, gz0);
-                let h10 = terrain.height(gx0 + cell, gz0);
-                let h01 = terrain.height(gx0, gz0 + cell);
-                let h11 = terrain.height(gx0 + cell, gz0 + cell);
-                let tx = (x - gx0) / cell;
-                let tz = (z - gz0) / cell;
-                let interp = h00 * (1.0 - tx) * (1.0 - tz)
-                    + h10 * tx * (1.0 - tz)
-                    + h01 * (1.0 - tx) * tz
-                    + h11 * tx * tz;
-                // Positive: the far ring's coarse surface sits above the
-                // true ground, which is the only direction that can
-                // poke through LOD0.
-                let dev = interp - terrain.height(x, z);
-                if dev > overall_max {
-                    overall_max = dev;
-                }
-                z += step;
-            }
-            x += step;
-        }
-    }
-    let bias_budget = lod1.height_bias + lod1.height_bias_steepness_scale;
-    assert!(
-        overall_max < bias_budget,
-        "far ring's coarse surface diverged {overall_max}m above true ground, past LOD1's \
-         {bias_budget}m bias budget (height_bias {} + height_bias_steepness_scale {}) - \
-         it will poke through the near ring again",
-        lod1.height_bias,
-        lod1.height_bias_steepness_scale
-    );
-}
-
 /// A whole chunk's scenery - terrain grid plus boulders, shrubs and any
 /// trees rolled into it - must stay within the `u16` index space
 /// `MeshBuilder` and `append` both rely on; see `mesh.rs`'s doc comment

@@ -11,7 +11,8 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("light_matrix", UniformType::Mat4),
     ("shadow_normal_offset", UniformType::Float1),
     ("morph_centre", UniformType::Float2),
-    ("morph_band", UniformType::Float2),
+    ("morph_band", UniformType::Float4),
+    ("tree_fade", UniformType::Float2),
     ("track_start", UniformType::Float1),
     ("track_grid", UniformType::Float3),
     ("sun_direction", UniformType::Float3),
@@ -25,7 +26,7 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("specular_strength", UniformType::Float1),
     ("detail_strength", UniformType::Float1),
     ("clip_height", UniformType::Float1),
-    ("far_cut", UniformType::Float3),
+    ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),
 ];
 

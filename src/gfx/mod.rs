@@ -222,7 +222,11 @@ pub struct Renderer {
     /// Centre and inner edge of the near ring's geomorph band - see
     /// [`Renderer::set_morph`].
     morph_centre: Vec2,
-    morph_start: f32,
+    /// The band's start and width, then scenery's fade start and width:
+    /// `morph_band` in `shaders::world_vertex_retained`.
+    morph_band: Vec4,
+    /// Where trees shrink away, start and width: `tree_fade` there.
+    tree_fade: Vec2,
     /// Half-width of the square round `morph_centre` the near ring has
     /// resident ground for - see [`Renderer::set_morph`].
     near_cover: f32,
@@ -279,7 +283,8 @@ impl Renderer {
             pass: None,
             projection: Mat4::IDENTITY,
             morph_centre: Vec2::ZERO,
-            morph_start: 1.0e9,
+            morph_band: Vec4::new(1.0e9, 1.0, 1.0e9, 1.0),
+            tree_fade: Vec2::new(1.0e9, 1.0),
             near_cover: 0.0,
         }
     }

@@ -61,35 +61,9 @@ void main() {
     gl_Position = clip;
 }"#;
 
-/// [`WORLD_VERTEX`] for retained geometry (see [`crate::gpu`]), which adds a
-/// geomorph: each vertex carries in `morph` how far it would have to move to
-/// sit on the far ring's coarser surface, and is moved that far by how deep
-/// into the band at the near ring's outer edge it lies. The band is a square
-/// round `morph_centre`, starting `morph_band.x` metres out and `morph_band.y`
-/// wide - the same square the far ring's exclusion is cut by - so the near
-/// ring meets the far ring at the far ring's own height and nothing pops as
-/// tiles change hands.
-pub fn world_vertex_retained() -> String {
-    WORLD_VERTEX
-        .replace(
-            "attribute vec4 normal;\n",
-            "attribute vec4 normal;\n\
-             attribute float morph;\n\
-             uniform vec2 morph_centre;\n\
-             uniform vec2 morph_band;\n",
-        )
-        .replace(
-            "    highp vec4 world = Model * vec4(position, 1.0);",
-            "    highp vec3 placed = position;\n\
-             highp vec2 off = abs(position.xz - morph_centre);\n\
-             highp float blend = clamp((max(off.x, off.y) - morph_band.x) / morph_band.y, 0.0, 1.0);\n\
-             placed.y += morph * blend * blend * (3.0 - 2.0 * blend);\n\
-             highp vec4 world = Model * vec4(placed, 1.0);",
-        )
-}
-
-/// The two tests that throw a fragment away: under the waterline in the
-/// reflection pass, and under the near ring for the far one.
+/// The tests that throw a fragment away: under the waterline in the
+/// reflection pass, and where the two terrain rings are cut to fit each
+/// other - the far one under the near one, the near one past it.
 const DISCARDS: &str = r#"
     // Clip plane, used by the reflection pass: when the world is drawn from the
     // mirrored camera, anything below the water surface would fold up into the
@@ -100,14 +74,15 @@ const DISCARDS: &str = r#"
         discard;
     }
     vec2 from_cut = abs(v_world.xz - far_cut.xy);
-    if (max(from_cut.x, from_cut.y) < far_cut.z) {
+    float cut_distance = max(from_cut.x, from_cut.y);
+    if (cut_distance < far_cut.z || (far_cut.w > 0.0 && cut_distance > far_cut.w)) {
         discard;
     }
 "#;
 
 /// [`world_fragment`] without its `discard`s, for geometry that is neither
-/// clipped at the waterline nor cut away under the near ring: all of the
-/// main pass but the far ring. A shader that can discard cannot fill the
+/// clipped at the waterline nor cut to fit the other terrain ring: all of
+/// the main pass but the far ring and the near ring's outermost tiles. A shader that can discard cannot fill the
 /// GPU's coarse depth buffer, so nothing it draws hides what is behind it
 /// before that is shaded; this one can, and the terrain shader is most of
 /// what a handheld's frame costs.
@@ -153,9 +128,11 @@ uniform vec2 shadow_texel;
 uniform float specular_strength;
 uniform float detail_strength;
 uniform float clip_height;
-// The far terrain ring is cut away inside the square the near ring covers:
-// centre in `xy`, half-width in `z`, `0` everywhere else.
-uniform vec3 far_cut;
+// The terrain rings are cut to fit each other, round the centre in `xy`: the
+// far ring away inside the square of half-width `z` the near ring covers,
+// the near ring away outside the square of half-width `w` where the far ring
+// takes over. `0` for no cut.
+uniform vec4 far_cut;
 // `1` for the towns' buildings, whose vertex alpha is a facade material code
 // rather than a road one - see `facade_shade`.
 uniform float facade;
@@ -417,16 +394,28 @@ void main() {{{discards}
 
     // Far-field variation. Past the detail textures' reach a slope is one
     // flat vertex colour per 16 m far-ring cell, which on a mountainside
-    // kilometres long reads as plastic. Two very broad samples of the same
-    // stain texture break it into patches of lighter and darker ground,
-    // fading in exactly where the close-up detail has faded out.
+    // kilometres long reads as plastic. A very broad sample of the stain
+    // texture breaks it into patches of lighter and darker ground, fading in
+    // exactly where the close-up detail has faded out.
+    //
+    // The far ring's cells are also too coarse to hold the ground's small
+    // humps, which up close are what catch the light: where the near ring
+    // thins out into the far one the hillsides would go smooth. So the same
+    // distance brings in a broad, soft bump of about those humps' size, from
+    // two channels of one tap, on ground flat enough to have had them. It
+    // goes again further out, where the humps would be too small to see and
+    // the texture's coarsest mips would only smudge the hills.
     if (v_is_track < 0.5 && !on_road && detail_strength > 0.5) {{
         float far_t = clamp((v_depth - 150.0) / 500.0, 0.0, 1.0);
         if (far_t > 0.0) {{
             vec4 big = texture2D(rock_tex, v_world.xz * (1.0 / 730.0) + vec2(0.37, 0.11));
-            vec4 mid = texture2D(rock_tex, v_world.xz * (1.0 / 190.0) + vec2(0.61, 0.83));
-            float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, mid.g);
+            vec4 humps = texture2D(ground_tex, v_world.xz * (1.0 / 230.0) + vec2(0.61, 0.83));
+            float patches = mix(0.84, 1.16, big.a) * mix(0.9, 1.1, humps.r);
             albedo *= mix(1.0, patches, far_t);
+            float hump_t = clamp((v_depth - 220.0) / 240.0, 0.0, 1.0)
+                         * (1.0 - clamp((v_depth - 700.0) / 700.0, 0.0, 1.0))
+                         * smoothstep(0.80, 0.96, normal.y);
+            normal = normalize(normal + vec3(humps.r - 0.5, 0.0, humps.g - 0.5) * (0.4 * hump_t));
         }}
     }}
 

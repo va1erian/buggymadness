@@ -307,6 +307,7 @@ impl Game {
             self.tuning.near_view_radius.round() as i32,
             self.tuning.scenery_view_radius,
         )
+        .with_trees(self.tuning.tree_radius())
     }
 
     /// The far ring's spec, built fresh from the tuning panel's `far_*`
@@ -323,6 +324,7 @@ impl Game {
             self.tuning.far_height_bias_steep,
             near.radius as f32 * near.tile_size,
         )
+        .with_trees(self.tuning.tree_radius())
     }
 
     /// The camera's far clip plane, following the tuning panel's

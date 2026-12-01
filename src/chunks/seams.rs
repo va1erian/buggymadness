@@ -1,4 +1,4 @@
-//! LOD seam handling: the downward skirt and the geomorph towards the far ring.
+//! LOD seam handling: the downward skirt, and where the near ring and its scenery fade.
 
 use super::*;
 
@@ -84,94 +84,44 @@ pub(super) fn add_skirt(vertices: &mut Vec<Vertex>, indices: &mut Vec<u16>, stri
     }
 }
 
-/// Width, in world metres, of the strip just inside the near ring's own
-/// outer edge whose vertices blend towards the far ring instead of holding
-/// their pure fine height right up to the boundary - see [`morph_deltas`].
-pub(crate) const GEOMORPH_BAND: f32 = 16.0;
-
-/// The height the far ring `far` draws at its vertex-grid point `(gx, gz)`:
-/// the terrain's height, dipped by the ring's seam bias - see `build_chunk`.
-pub(super) fn far_grid_height(terrain: &Terrain, far: ChunkSpec, gx: i32, gz: i32) -> f32 {
-    let cell = far.tile_size / far.cells as f32;
-    let (px, pz) = (gx as f32 * cell, gz as f32 * cell);
-    let steepness = 1.0 - terrain.normal(px, pz).y.clamp(0.0, 1.0);
-    terrain.height(px, pz) - (far.height_bias + far.height_bias_steepness_scale * steepness)
+/// Width, in world metres, of the strip just inside the near ring's outer
+/// edge - a square of half-width `half_extent` - whose vertices blend into
+/// the far ring instead of holding their own fine shape right up to the
+/// boundary: see [`morph_targets`].
+///
+/// A share of the ring's reach rather than a fixed width, so the fine
+/// ground's detail thins out over a distance that looks the same whether
+/// the ring ends 250 m out (a handheld) or 640 m. It used to be 16 m, over
+/// which the near ring visibly grew out of the far one as it arrived.
+pub(crate) fn geomorph_band(half_extent: f32) -> f32 {
+    (half_extent * 0.3).clamp(16.0, 160.0)
 }
 
-/// Per-vertex geomorph deltas for a near-ring chunk: how far each ground
-/// vertex would have to move to sit on the far ring `far`'s surface. The
-/// world shader moves it that far by how deep into the [`GEOMORPH_BAND`] at
-/// the near ring's outer edge it lies (see `shaders::world_vertex_retained`),
-/// so a straight run towards the seam sees a smooth height ramp instead of
-/// the height popping the instant a tile drops from the near ring to the
-/// (height-biased-down) far one.
+/// Where scenery shrinks away, as `(start, width)` in metres from the
+/// streaming centre: a prop is whole up to `start` and gone `width` further.
 ///
-/// The delta is a property of the vertex alone - only the blend weight
-/// depends on where the camera is, and the shader works that out - so a
-/// chunk's deltas are computed once, when it is built, and two tiles that
-/// share an edge agree along it by construction. The far surface is read
-/// from the terrain at the far ring's own grid points rather than from its
-/// meshes, so a near chunk can be built without them. (An earlier version
-/// rewrote the vertex heights on the CPU every frame, which cost 3 ms and
-/// ruled out keeping the meshes on the GPU.)
-///
-/// Scenery, past the first `ground` vertices, gets no delta: blending a
-/// boulder's or a tree's own vertices independently would tear the model
-/// apart, and anything that far out is deep in the fog.
-pub(super) fn morph_deltas(
-    terrain: &Terrain,
-    far: ChunkSpec,
-    mesh: &Mesh,
-    ground: usize,
-) -> Vec<f32> {
-    if ground == 0 {
-        return Vec::new();
-    }
-    // The far grid points this tile spans, sampled once each rather than
-    // four times per vertex.
-    let cell = far.tile_size / far.cells as f32;
-    let (min, max) = mesh.vertices[..ground].iter().fold(
-        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
-        |(lo, hi), v| {
-            let p = Vec2::new(v.position.x, v.position.z);
-            (lo.min(p), hi.max(p))
-        },
-    );
-    let (gx0, gz0) = ((min.x / cell).floor() as i32, (min.y / cell).floor() as i32);
-    let (gx1, gz1) = (
-        (max.x / cell).floor() as i32 + 1,
-        (max.y / cell).floor() as i32 + 1,
-    );
-    let width = (gx1 - gx0 + 1) as usize;
-    let mut grid = Vec::with_capacity(width * (gz1 - gz0 + 1) as usize);
-    for gz in gz0..=gz1 {
-        for gx in gx0..=gx1 {
-            grid.push(far_grid_height(terrain, far, gx, gz));
-        }
-    }
-    let at = |gx: i32, gz: i32| grid[(gz - gz0) as usize * width + (gx - gx0) as usize];
-    mesh.vertices[..ground]
-        .iter()
-        .map(|v| {
-            let (fx, fz) = (v.position.x / cell, v.position.z / cell);
-            let (gx, gz) = (
-                (fx.floor() as i32).clamp(gx0, gx1 - 1),
-                (fz.floor() as i32).clamp(gz0, gz1 - 1),
-            );
-            let (tx, tz) = (fx - gx as f32, fz - gz as f32);
-            let top = at(gx, gz) * (1.0 - tx) + at(gx + 1, gz) * tx;
-            let bottom = at(gx, gz + 1) * (1.0 - tx) + at(gx + 1, gz + 1) * tx;
-            top * (1.0 - tz) + bottom * tz - v.position.y
-        })
-        .collect()
+/// It has to be gone before its tile can change under it. A tile carries
+/// scenery only while its centre is within `scenery_radius` (see
+/// [`scenery_here`]), so a prop may lose its tile's scenery from half a
+/// tile's diagonal inside that; and the ring's own tiles come and go at
+/// `half_extent`. The margins cover the few frames a rebuilt tile takes to
+/// arrive.
+pub(crate) fn scenery_fade(spec: ChunkSpec, half_extent: f32) -> (f32, f32) {
+    let diagonal = spec.tile_size * std::f32::consts::FRAC_1_SQRT_2;
+    let end = (spec.scenery_radius - diagonal - 12.0)
+        .min(half_extent - 16.0)
+        .max(1.0);
+    let width = (end * 0.22).clamp(1.0, 110.0);
+    (end - width, width)
 }
 
-/// Where the world shader puts a vertex of height `y` and geomorph delta
-/// `morph` at `(x, z)`, for a near ring of half-width `half_extent` round
-/// `centre` - the CPU twin of `shaders::world_vertex_retained`, for tests.
-#[cfg(test)]
-pub(super) fn morphed(y: f32, morph: f32, x: f32, z: f32, centre: Vec3, half_extent: f32) -> f32 {
-    let dist = (x - centre.x).abs().max((z - centre.z).abs());
-    let w = ((dist - (half_extent - GEOMORPH_BAND)) / GEOMORPH_BAND).clamp(0.0, 1.0);
-    y + morph * w * w * (3.0 - 2.0 * w)
+/// Where trees shrink away when the far ring carries them on, as
+/// [`scenery_fade`] gives it for the other props: both rings' trees are
+/// gone before a far tile `far_tile_size` across, `tree_radius` out, can
+/// lose its stand-ins.
+pub(crate) fn tree_fade(tree_radius: f32, far_tile_size: f32) -> (f32, f32) {
+    let diagonal = far_tile_size * std::f32::consts::FRAC_1_SQRT_2;
+    let end = (tree_radius - diagonal - 24.0).max(1.0);
+    let width = (end * 0.2).clamp(1.0, 300.0);
+    (end - width, width)
 }

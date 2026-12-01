@@ -9,27 +9,30 @@
 //! vertices go up once into an immutable buffer, and all of a pass's
 //! retained meshes are drawn inside a single render pass.
 //!
-//! Each mesh carries a second vertex stream next to macroquad's own `Vertex`
-//! layout: a geomorph height delta per vertex. See [`morph_band`] in the
-//! world shader for what it does.
+//! Each mesh has a second vertex stream next to macroquad's own `Vertex`
+//! layout: a [`MorphVertex`] per vertex, saying what it turns into towards
+//! the edge of the near terrain ring. Meshes that never morph share one
+//! buffer of zeroes.
 
 use macroquad::models::Mesh;
 use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
 mod block;
+mod morph;
 #[cfg(test)]
 mod tests;
 mod water;
 pub use block::{Block, WORLD_UNIFORMS};
 use block::{DEPTH_UNIFORMS, MODEL};
+pub use morph::MorphVertex;
 
 /// One mesh living on the GPU. Dropping it frees its buffers, so it must
 /// only ever be created and dropped on the main thread.
 pub struct GpuMesh {
     vertices: BufferId,
-    /// The geomorph deltas, for a mesh that has any: the rest share
-    /// [`Retained`]'s buffer of zeroes.
+    /// What its vertices morph into, for a mesh that has any that do: the
+    /// rest share [`Retained`]'s buffer of zeroes.
     morph: Option<BufferId>,
     indices: BufferId,
     count: i32,
@@ -54,28 +57,28 @@ impl GpuMesh {
         meshes.map(|m| m.count as f64 / 3.0).sum::<f64>() / 1000.0
     }
 
-    /// Uploads `mesh`, with an optional per-vertex geomorph delta (zero
-    /// where `morph` is `None` or shorter than the vertex list). `None` for
-    /// an empty mesh, which there is nothing to draw of.
+    /// Uploads `mesh`, with what each vertex morphs into if anything
+    /// (nothing where `morph` is `None` or shorter than the vertex list).
+    /// `None` for an empty mesh, which there is nothing to draw of.
     ///
     /// Cheap enough to do every frame for a mesh that changes every frame
     /// (the cars' suspension, the gates): two buffers of exactly the mesh's
     /// size, dropped with it. Drawing such a mesh through macroquad instead
     /// costs far more than its size - see `main.rs` on the batch capacity.
-    pub fn upload(mesh: &Mesh, morph: Option<&[f32]>) -> Option<Self> {
+    pub fn upload(mesh: &Mesh, morph: Option<&[MorphVertex]>) -> Option<Self> {
         if mesh.indices.is_empty() || mesh.vertices.is_empty() {
             return None;
         }
         debug_assert!(mesh.vertices.len() <= ZERO_MORPHS);
         let ctx = unsafe { get_internal_gl() }.quad_context;
-        let morph = morph.map(|morph| {
-            let mut deltas = vec![0.0f32; mesh.vertices.len()];
-            let n = morph.len().min(deltas.len());
-            deltas[..n].copy_from_slice(&morph[..n]);
+        let morph = morph.filter(|m| !m.is_empty()).map(|morph| {
+            let mut targets = vec![MorphVertex::default(); mesh.vertices.len()];
+            let n = morph.len().min(targets.len());
+            targets[..n].copy_from_slice(&morph[..n]);
             ctx.new_buffer(
                 BufferType::VertexBuffer,
                 BufferUsage::Immutable,
-                BufferSource::slice(&deltas),
+                BufferSource::slice(&targets),
             )
         });
         let vertices = ctx.new_buffer(
@@ -134,13 +137,13 @@ impl Drop for GpuMesh {
     }
 }
 
-/// Length of the shared buffer of zero geomorph deltas: as many vertices as
-/// a mesh's 16-bit indices can reach.
+/// Length of the shared buffer of vertices that do not morph: as many as a
+/// mesh's 16-bit indices can reach.
 const ZERO_MORPHS: usize = 1 << 16;
 
 /// The vertex layout every retained pipeline shares: macroquad's own
-/// `Vertex` in buffer 0, the geomorph delta in buffer 1.
-fn layout() -> ([BufferLayout; 2], [VertexAttribute; 5]) {
+/// `Vertex` in buffer 0, its [`MorphVertex`] in buffer 1.
+fn layout() -> ([BufferLayout; 2], [VertexAttribute; 7]) {
     (
         [BufferLayout::default(), BufferLayout::default()],
         [
@@ -148,7 +151,9 @@ fn layout() -> ([BufferLayout; 2], [VertexAttribute; 5]) {
             VertexAttribute::with_buffer("texcoord", VertexFormat::Float2, 0),
             VertexAttribute::with_buffer("color0", VertexFormat::Byte4, 0),
             VertexAttribute::with_buffer("normal", VertexFormat::Float4, 0),
-            VertexAttribute::with_buffer("morph", VertexFormat::Float1, 1),
+            VertexAttribute::with_buffer("morph", VertexFormat::Float4, 1),
+            VertexAttribute::with_buffer("morph_normal", VertexFormat::Float3, 1),
+            VertexAttribute::with_buffer("morph_color", VertexFormat::Byte4, 1),
         ],
     )
 }
@@ -222,7 +227,7 @@ pub struct Retained {
     depth: Option<Program>,
     water: Option<Program>,
     white: TextureId,
-    /// Geomorph deltas for every mesh that has none of its own.
+    /// The morph stream of every mesh that has none of its own.
     zero_morph: BufferId,
 }
 
@@ -282,7 +287,7 @@ impl Retained {
         let zero_morph = ctx.new_buffer(
             BufferType::VertexBuffer,
             BufferUsage::Immutable,
-            BufferSource::slice(&vec![0.0f32; ZERO_MORPHS]),
+            BufferSource::slice(&vec![MorphVertex::default(); ZERO_MORPHS]),
         );
         Self {
             world,
@@ -322,25 +327,24 @@ impl Retained {
     /// [`Self::draw_world_groups`] for ground drawn after ground it used to
     /// be drawn before: it passes the depth test only where it is strictly
     /// nearer, so a tie still goes to what was drawn first - as it did when
-    /// that was drawn second, over this.
+    /// that was drawn second, over this. It can discard, which what goes
+    /// through the solid pipeline cannot: the far ring, and the near ring's
+    /// outermost tiles, each cut to fit the other.
     pub fn draw_world_behind(
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
-        uniforms: Block,
-        meshes: Vec<&GpuMesh>,
+        groups: Vec<(Block, Vec<&GpuMesh>)>,
         textures: [TextureId; 3],
     ) {
         let Some(program) = self.world_behind.as_ref().or(self.world.as_ref()) else {
             return;
         };
         let images = vec![self.white, textures[0], textures[1], textures[2]];
-        self.draw(
-            program,
-            pass,
-            uniforms,
-            images,
-            meshes.into_iter().map(|m| (m, None)),
-        );
+        let groups = groups
+            .into_iter()
+            .map(|(block, meshes)| (block, meshes.into_iter().map(|m| (m, None)).collect()))
+            .collect();
+        self.draw_groups(program, pass, images, groups);
     }
 
     /// Draws `groups` lit: the opaque meshes first, through the solid

@@ -228,3 +228,41 @@ the 8-9 ms band (one 16 ms spike on a base run) - about 0.15 ms more than the
 outskirts alone, for the extra texture shading and a little more geometry
 (128 000 vertices). Interpreting a model per building costs 22-29 ms of
 world generation for every town's meshes together (seeds 2 and 5).
+
+## The seam between the terrain rings
+
+The near ring now morphs into the far ring over the last 30% of its reach
+(height, colour, normal and baked light), scenery shrinks away instead of
+popping, the rings are cut to fit each other, the far ring bakes its light
+on a 64 m lattice rather than 128 m, and it carries a stand-in for every
+tree within 2.2 km (see [Rendering](rendering.md)). Seed 1000, `VSYNC=0`,
+runs of each build alternated:
+
+| | before | after |
+|---|---|---|
+| `--render-bench`, overall mean frame | 1.56, 1.64, 1.64 ms | 1.67, 1.72, 1.70 ms |
+| `--road-flight`, mean frame | 1.37, 1.40 ms | 1.62, 1.66 ms |
+| `--road-flight`, `game.update` p99 | 0.35, 0.38 ms | 0.45, 0.61 ms |
+| far tile build, no trees in reach | 2.5 ms | 3.7 ms |
+| far tile build, with its trees | - | 7.2 ms (worst 10) |
+| `--geom-stats`, triangles in both rings | 2 309 045 | 2 435 816 |
+| `--geom-stats`, largest far tile | 1 089 vertices | 13 896 vertices |
+
+Nearly all of the frame cost is the far trees: without them (the same
+change before they went in) the bench read 1.52-1.67 ms against 1.56-1.65
+and the triangle count fell a little, to 2 303 381. A stand-in is three
+triangles; a far tile's are capped at half a mesh's vertices. Setting
+`far_tree_radius` to 0 gets that back, and is the handheld default.
+
+A near chunk's morph targets cost under 1 ms of its build, on a worker
+thread; they are 32 bytes a vertex on the GPU, where the old height-only
+morph was 4, and meshes that do not morph (the cars, the towns, a far tile
+with no trees) now share one buffer of zeroes instead of carrying their own.
+A 32 m far lattice was tried: 7.7 ms a far tile for shadows barely sharper
+than the 64 m one's.
+
+Found on the way: the chunk worker threads are started with the first chunk
+to stream, and in this build that frame's present stalled for 70 ms
+(`--road-flight` showed one frame of 75-95 ms; creating the pool earlier
+removed it). `ChunkCache::prime` starts them now, behind the loading screen.
+The build before showed no such frame in the same run.

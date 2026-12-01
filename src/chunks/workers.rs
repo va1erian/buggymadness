@@ -1,6 +1,7 @@
 //! The shared chunk-building thread pool and the work one worker does per chunk.
 
 use super::*;
+use crate::gpu::MorphVertex;
 
 pub(super) type Job = Box<dyn FnOnce() + Send>;
 
@@ -40,8 +41,10 @@ pub(crate) fn worker_count() -> usize {
         .clamp(2, 8)
 }
 
-/// Builds one chunk and, if the cache morphs towards a coarser ring, its
-/// geomorph deltas - everything a worker thread does for a chunk.
+/// Builds one chunk and what its vertices morph into: the ground into a
+/// coarser ring, if the cache has one to morph towards, and its props into
+/// nothing at the end of their range. Everything a worker thread does for a
+/// chunk.
 pub(super) fn build_full(
     terrain: &Terrain,
     spec: ChunkSpec,
@@ -49,8 +52,17 @@ pub(super) fn build_full(
     id: ChunkId,
     sun: Vec3,
     centre: Vec3,
-) -> (Mesh, Option<Vec<f32>>, bool) {
-    let (mesh, ground) = build_chunk_counted(terrain, spec, id, sun, centre);
-    let morph = morph_to.map(|far| morph_deltas(terrain, far, &mesh, ground));
-    (mesh, morph, scenery_here(spec, id, centre))
+) -> (Mesh, Option<Vec<MorphVertex>>, Scatter) {
+    let chunk = build_chunk_parts(terrain, spec, id, sun, centre);
+    let far_trees = spec.tree_radius > 0.0;
+    let morph = match morph_to {
+        Some(far) => Some(morph_targets(terrain, far, sun, &chunk, far_trees)),
+        None if chunk.props.is_empty() => None,
+        None => {
+            let mut targets = vec![MorphVertex::default(); chunk.mesh.vertices.len()];
+            prop_targets(&mut targets, &chunk, None, far_trees);
+            Some(targets)
+        }
+    };
+    (chunk.mesh, morph, scatter_here(spec, id, centre))
 }

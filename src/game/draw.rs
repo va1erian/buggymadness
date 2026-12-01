@@ -251,14 +251,18 @@ impl Game {
         let view = self.view(camera3d);
         if self.renderer.retained_available() {
             let far = self.chunks_far.gpu_visible(eye, view);
-            let near = self.chunks.gpu_visible(eye, view);
+            let (near, near_edge) =
+                self.chunks
+                    .gpu_visible_split(eye, view, self.renderer.near_cut());
             perf::add("k.far", || GpuMesh::thousand_triangles(far.iter()));
-            perf::add("k.near", || GpuMesh::thousand_triangles(near.iter()));
+            perf::add("k.near", || {
+                GpuMesh::thousand_triangles(near.iter().chain(&near_edge))
+            });
             perf::add("n.far", || far.len() as f64);
-            perf::add("n.near", || near.len() as f64);
+            perf::add("n.near", || (near.len() + near_edge.len()) as f64);
             perf::time("w.ground", || {
                 self.renderer
-                    .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near)
+                    .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near, near_edge)
             });
         } else {
             for mesh in self.chunks_far.meshes_visible(eye, view) {

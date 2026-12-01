@@ -91,13 +91,51 @@ fn the_far_ring_never_builds_inside_its_exclusion_square() {
 /// so the two structurally cannot drift apart into a gap no matter what
 /// either radius is tuned to, across the whole range the panel allows.
 #[test]
-fn the_far_ring_always_excludes_up_to_exactly_the_live_near_reach() {
+fn the_far_rings_exclusion_tracks_the_live_near_reach() {
     for near_reach in [2.0 * CHUNK_SIZE, 5.0 * CHUNK_SIZE, 10.0 * CHUNK_SIZE] {
         let far = ChunkSpec::lod1_tuned(12, 2.0, 20.0, near_reach);
-        assert_eq!(
-            far.inner_exclude, near_reach,
-            "lod1_tuned's inner_exclude did not track near_reach exactly"
+        assert!(
+            far.inner_exclude <= near_reach,
+            "the far ring skips ground past the near ring's reach of {near_reach}"
         );
+        assert!(far.inner_exclude >= near_reach - CHUNK_SIZE);
+    }
+}
+
+/// The near ring is drawn no further than its reach, so the far ring must
+/// already hold every tile that reaches past it - and must have wanted it
+/// while the centre was still some way off, since a tile takes a few frames
+/// to build and upload. Wherever the centre is, a far tile showing past the
+/// near ring's reach was already wanted from anywhere within most of a near
+/// tile of there.
+#[test]
+fn a_far_tile_is_wanted_before_the_near_ring_stops_covering_it() {
+    const LEAD: f32 = CHUNK_SIZE - 1.0;
+    for radius in [3, 4, 7, 10] {
+        let near_reach = radius as f32 * CHUNK_SIZE;
+        let far = ChunkSpec::lod1_tuned(12, 0.5, 8.0, near_reach);
+        let mut shown = 0;
+        for step in 0..200 {
+            let centre = Vec3::new(step as f32 * 7.3 - 400.0, 0.0, step as f32 * 3.1 + 55.0);
+            for tz in -3..=3 {
+                for tx in -3..=3 {
+                    // Not wholly under the near ring: some of it shows.
+                    if far.excludes_within(centre, (tx, tz), near_reach) {
+                        continue;
+                    }
+                    shown += 1;
+                    for (dx, dz) in [(-LEAD, 0.0), (LEAD, 0.0), (0.0, -LEAD), (0.0, LEAD)] {
+                        let earlier = centre + Vec3::new(dx, 0.0, dz);
+                        assert!(
+                            !far.excludes(earlier, (tx, tz)),
+                            "near radius {radius}: far tile ({tx}, {tz}) shows at {centre} \
+                             but was not wanted at {earlier}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(shown > 0);
     }
 }
 
@@ -205,7 +243,12 @@ fn the_near_rings_cover_stops_at_its_first_missing_tile() {
     near.prime(&terrain, centre, sun);
     assert_eq!(near.covered_half_extent(), 74.0);
 
-    // One tile of the outer ring missing: only the centre tile counts.
+    // One tile of the outer ring missing, 54 m east of the centre: the
+    // cover reaches it and no further.
     near.chunks.remove(&(1, 0));
-    assert_eq!(near.covered_half_extent(), 10.0);
+    assert_eq!(near.covered_half_extent(), 54.0);
+
+    // The tile under the centre missing: nothing is covered.
+    near.chunks.remove(&(0, 0));
+    assert_eq!(near.covered_half_extent(), 0.0);
 }

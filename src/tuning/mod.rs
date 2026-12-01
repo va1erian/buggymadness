@@ -22,11 +22,27 @@ mod panel;
 pub use panel::draw_panel;
 
 const FILE_NAME: &str = "tuning.txt";
-/// First line of a saved file. Bumped when a default changed for a reason
-/// an old saved value must not override - see [`RETUNED_FOR_WORLD_SCALE`].
-const HEADER: &str = "# buggymadness tuning v2";
-/// Fields whose saved values a file older than [`HEADER`] does not keep.
-const RETUNED_FOR_WORLD_SCALE: &[&str] = &["fog_near", "fog_far", "far_height_bias_steep"];
+/// The first lines a saved file has had, oldest first, each with the fields
+/// whose defaults changed with it for a reason an older file's saved value
+/// must not override: a file keeps its value for a field only if no later
+/// version retuned it.
+const VERSIONS: &[(&str, &[&str])] = &[
+    // The world grew to mountain scale: a 400 m fog hid every massif, and
+    // the seam bias was too small for their slopes.
+    (
+        "# buggymadness tuning v2",
+        &["fog_near", "fog_far", "far_height_bias_steep"],
+    ),
+    // The terrain rings stopped overlapping, so the far ring no longer has
+    // to sit metres under the near one - and what is left of that bias is
+    // how far the ground sinks as the near ring morphs into the far.
+    (
+        "# buggymadness tuning v3",
+        &["far_height_bias", "far_height_bias_steep"],
+    ),
+];
+/// First line of a file saved now.
+const HEADER: &str = VERSIONS[VERSIONS.len() - 1].0;
 
 /// One editable value: everything the panel and the save file need.
 pub struct TuningField<'a> {
@@ -283,6 +299,13 @@ tuning! {
         /// Changes are picked up gradually, a handful of tiles a frame, not
         /// a full rebuild.
         scenery_view_radius = 500.0, 0.0, 640.0, "scenery dist m";
+        /// How far trees are still drawn, in metres - past the near ring as
+        /// stand-ins of a few triangles each on the far ring's tiles, where
+        /// the same scatter would stand the real ones (see
+        /// `chunks::ChunkSpec::tree_radius`). Too short to reach past the
+        /// near ring it counts as off - see `Tuning::tree_radius` - and
+        /// trees then stop with the rest of the scenery.
+        far_tree_radius = 2_200.0, 0.0, 4_000.0, "tree dist m";
         /// Far-ring tiles kept loaded in every direction, in `FAR_TILE_SIZE`
         /// (512 m) units - this is what "view distance" actually means past
         /// LOD0's own short radius. Doubled from the far ring's original
@@ -293,18 +316,17 @@ tuning! {
         far_view_radius = 12.0, 3.0, 24.0, "view dist (tiles)";
         /// Flat metres the far ring's coarse mesh sits below its true
         /// height, before the steepness scaling below - see
-        /// `chunks::ChunkSpec::height_bias`. Governs the size of the visible
-        /// step at the far ring's own outer edge on flat ground; too low and
-        /// the near/far seam can fight for a depth tie again.
-        far_height_bias = 2.0, 0.0, 10.0, "seam bias m";
+        /// `chunks::ChunkSpec::height_bias`. The rings are cut to fit each
+        /// other rather than overlapped, so this only matters where a near
+        /// tile has not arrived yet; the near ring sinks by it as it morphs
+        /// into the far one, so it is kept small.
+        far_height_bias = 0.5, 0.0, 10.0, "seam bias m";
         /// Extra bias on top of the flat one above, scaled by local
         /// steepness (0 flat, full value at a vertical wall) - see
-        /// `chunks::ChunkSpec::height_bias_steepness_scale`. This is what
-        /// actually stops the far ring's coarse geometry from poking through
-        /// the near ring on mountains; too low and it can happen again,
-        /// visible as low-res geometry flickering in and out of steep
-        /// terrain right at the seam.
-        far_height_bias_steep = 26.0, 0.0, 60.0, "seam bias (steep)";
+        /// `chunks::ChunkSpec::height_bias_steepness_scale`. Too low and the
+        /// far ring's coarse geometry can show through a steep slope for
+        /// the moment a near tile is still streaming in.
+        far_height_bias_steep = 8.0, 0.0, 60.0, "seam bias (steep)";
     }
 
     "Shadows" {
@@ -356,6 +378,25 @@ impl Tuning {
         )
     }
 
+    /// How far trees are carried on the far ring, or `0` for not at all -
+    /// see `far_tree_radius`.
+    ///
+    /// Trees shrink away some way short of that distance (a far tile's
+    /// half-diagonal and a margin: `chunks::tree_fade`). Unless that still
+    /// leaves them standing a near tile past the near ring's reach, no
+    /// stand-in would ever show, and the near ring's own trees would only
+    /// stop sooner than its rocks: it counts as off.
+    pub fn tree_radius(&self) -> f32 {
+        use crate::config::{CHUNK_SIZE, FAR_TILE_SIZE};
+        let near_reach = self.near_view_radius.round() * CHUNK_SIZE;
+        let (start, width) = crate::chunks::tree_fade(self.far_tree_radius, FAR_TILE_SIZE);
+        if start + width < near_reach + CHUNK_SIZE {
+            0.0
+        } else {
+            self.far_tree_radius
+        }
+    }
+
     /// The defaults on this platform. A handheld's GPU pays for every pass, so
     /// there far fewer tiles are drawn, scenery stops sooner and the shadow
     /// volume is tighter. Saved settings and the panel's reset both use these.
@@ -372,6 +413,7 @@ impl Tuning {
         self.near_view_radius = 4.0;
         self.scenery_view_radius = 230.0;
         self.far_view_radius = 8.0;
+        self.far_tree_radius = 0.0;
         self.shadow_distance = 55.0;
     }
 
@@ -392,14 +434,22 @@ impl Tuning {
             })
             .collect();
 
-        // A file from before the world grew to mountain scale holds the old
-        // defaults for these - a 400 m fog that hides every massif, and a
-        // seam bias too small for their slopes - and would pin them there
-        // for good. Such a file's values for them are dropped, once; the
-        // next save writes the current header, so later edits stick.
-        let current = text.lines().next() == Some(HEADER);
+        // An older file holds the old defaults for whatever has been
+        // retuned since, and would pin them there for good. Its values for
+        // those are dropped, once; the next save writes the current header,
+        // so later edits stick.
+        let first_line = text.lines().next();
+        let version = VERSIONS
+            .iter()
+            .position(|(header, _)| Some(*header) == first_line)
+            .map_or(0, |index| index + 1);
+        let retuned_since = |name: &str| {
+            VERSIONS[version..]
+                .iter()
+                .any(|(_, fields)| fields.contains(&name))
+        };
         for field in tuning.fields() {
-            if !current && RETUNED_FOR_WORLD_SCALE.contains(&field.name) {
+            if retuned_since(field.name) {
                 continue;
             }
             if let Some((_, value)) = saved.iter().find(|(name, _)| name == field.name) {

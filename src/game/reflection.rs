@@ -103,8 +103,17 @@ impl Game {
             crate::perf::add("k.refl", || {
                 GpuMesh::thousand_triangles(far.iter().chain(&near))
             });
-            self.renderer
-                .draw_retained_ground(eye, 0.15, 0.0, sun, sky, fog_range, far, near);
+            self.renderer.draw_retained_ground(
+                eye,
+                0.15,
+                0.0,
+                sun,
+                sky,
+                fog_range,
+                far,
+                near,
+                Vec::new(),
+            );
         } else {
             for mesh in self.chunks.meshes_visible(eye, view) {
                 draw_mesh(mesh);

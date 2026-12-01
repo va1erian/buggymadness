@@ -20,30 +20,61 @@ impl Renderer {
         self.retained.water_available()
     }
 
-    /// Where the near ring blends into the far one: a square of half-width
-    /// `half_extent` round `centre` - see `chunks::morph_deltas`. `covered`
-    /// is the half-width of the square the near ring actually has ground
-    /// drawn for right now (`ChunkCache::covered_half_extent`): the far ring
-    /// is cut away inside it, see [`Renderer::draw_retained_ground`].
-    pub fn set_morph(&mut self, centre: Vec3, half_extent: f32, covered: f32) {
+    /// Where the near ring blends into the far one: over the band at the
+    /// edge of a square of half-width `half_extent` round `centre` - see
+    /// `chunks::geomorph_band`. `scenery` is where the near ring's props
+    /// shrink away, as `chunks::scenery_fade` gives it, and `trees` where
+    /// both rings' trees do (`chunks::tree_fade`). `covered` is the
+    /// half-width of the square the near ring actually has ground drawn for
+    /// right now (`ChunkCache::covered_half_extent`): the far ring is cut
+    /// away inside it, see [`Renderer::draw_retained_ground`].
+    pub fn set_morph(
+        &mut self,
+        centre: Vec3,
+        half_extent: f32,
+        covered: f32,
+        scenery: (f32, f32),
+        trees: (f32, f32),
+    ) {
+        self.tree_fade = Vec2::new(trees.0, trees.1);
+        let band = crate::chunks::geomorph_band(half_extent);
         self.morph_centre = Vec2::new(centre.x, centre.z);
-        self.morph_start = half_extent - crate::chunks::GEOMORPH_BAND;
-        self.near_cover = covered.min(half_extent);
+        self.morph_band = Vec4::new(half_extent - band, band, scenery.0, scenery.1);
+        self.near_cover = covered;
     }
 
-    /// Draws both terrain rings, far first.
+    /// Half-width of the square round the streaming centre the near ring is
+    /// drawn in when the far ring takes over outside it: as far as the near
+    /// ring has ground, or to the end of its morph band if that is further,
+    /// since up to there it is not yet the far ring's shape. A little past
+    /// that, so that no pixel on the line itself is dropped by both rings.
+    pub fn near_cut(&self) -> f32 {
+        /// How far the rings overlap at the cut, in metres.
+        const OVERLAP: f32 = 0.5;
+        let morph_end = self.morph_band.x + self.morph_band.y;
+        self.near_cover.max(morph_end) + OVERLAP
+    }
+
+    /// Draws both terrain rings.
     ///
-    /// The far ring's tiles are 512 m across and only dropped once wholly
-    /// inside the near ring, so one straddling its edge reaches hundreds of
-    /// metres in under the near ground. Its coarse lattice knows nothing of
-    /// a road cutting or a town's levelled pads, so there it stands metres
-    /// above the true surface, and a height bias big enough to hide that
-    /// everywhere would open a step on every hillside. So the far ring is
-    /// cut away per pixel wherever the near ring has ground: only one level
-    /// is ever drawn at any point, and it is always the fine one when there
-    /// is one - the one the physics drives on.
+    /// Only one ring is ever drawn at any point. The far ring's tiles are
+    /// 512 m across and only dropped once wholly inside the near ring, so one
+    /// straddling its edge reaches hundreds of metres in under the near
+    /// ground, where its coarse lattice knows nothing of a road cutting or a
+    /// town's levelled pads and stands metres off the true surface. So the
+    /// far ring is cut away per pixel wherever the near ring has ground, and
+    /// the near ring is cut away past [`Self::near_cut`]. Where they meet,
+    /// the near ring has morphed into exactly what the far ring draws (see
+    /// `shaders::world_vertex_retained`), so the line between them cannot be
+    /// seen, and it slides with the camera rather than jumping a tile at a
+    /// time.
+    ///
+    /// `near` is the near ring's tiles wholly inside that cut and `near_edge`
+    /// the ones it runs through (`ChunkCache::gpu_visible_split`): in the
+    /// main pass the first go through the pipeline that cannot discard, and
+    /// so can hide what is behind them before it is shaded.
     // The same per-pass lighting inputs `draw_retained_placed` takes, plus
-    // the two rings: bundling them for one call would only move the list.
+    // the rings: bundling them for one call would only move the list.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_retained_ground(
         &self,
@@ -55,15 +86,23 @@ impl Renderer {
         fog_range: Vec2,
         far: Vec<&crate::gpu::GpuMesh>,
         near: Vec<&crate::gpu::GpuMesh>,
+        near_edge: Vec<&crate::gpu::GpuMesh>,
     ) {
-        let block = |cut: f32| {
+        let block = |inside: f32, outside: f32| {
             self.world_block(camera_position, specular, detail, sun, palette, fog_range)
-                .f3(self.morph_centre.extend(cut))
+                .f4(self.morph_centre.extend(inside).extend(outside))
                 .f1(0.0)
         };
+        // With no far ring to take over (a handheld's reflection), the near
+        // ring is drawn to the end of its tiles.
+        let near_end = if far.is_empty() { 0.0 } else { self.near_cut() };
         let textures = self.world_textures();
         if !self.whole_pass() {
-            let groups = vec![(block(self.near_cover), far), (block(0.0), near)];
+            let near = near.into_iter().chain(near_edge).collect();
+            let groups = vec![
+                (block(self.near_cover, 0.0), far),
+                (block(0.0, near_end), near),
+            ];
             self.retained
                 .draw_world_groups(self.pass, groups, textures, false);
             return;
@@ -71,9 +110,12 @@ impl Renderer {
         // The near ring first, through the pipeline that can hide what is
         // behind it: most of the far ring, which then costs next to nothing.
         self.retained
-            .draw_world_groups(self.pass, vec![(block(0.0), near)], textures, true);
-        self.retained
-            .draw_world_behind(self.pass, block(self.near_cover), far, textures);
+            .draw_world_groups(self.pass, vec![(block(0.0, 0.0), near)], textures, true);
+        let cut = vec![
+            (block(0.0, near_end), near_edge),
+            (block(self.near_cover, 0.0), far),
+        ];
+        self.retained.draw_world_behind(self.pass, cut, textures);
     }
 
     /// Draws retained world-space meshes lit - the trackside furniture and the
@@ -95,7 +137,7 @@ impl Renderer {
         }
         let block = self
             .world_block(camera_position, specular, detail, sun, palette, fog_range)
-            .f3(Vec3::ZERO)
+            .f4(Vec4::ZERO)
             .f1(if facade { 1.0 } else { 0.0 });
         self.retained.draw_world_groups(
             self.pass,
@@ -155,7 +197,7 @@ impl Renderer {
         }
         let block = self
             .world_block(camera_position, specular, detail, sun, palette, fog_range)
-            .f3(Vec3::ZERO)
+            .f4(Vec4::ZERO)
             .f1(0.0);
         self.retained.draw_world_placed(
             self.pass,
@@ -233,7 +275,8 @@ impl Renderer {
             .mat4(self.light_matrix)
             .f1(2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5)
             .f2(self.morph_centre)
-            .f2(Vec2::new(self.morph_start, crate::chunks::GEOMORPH_BAND))
+            .f4(self.morph_band)
+            .f2(self.tree_fade)
             .f1(self.track_start)
             .f3(self.track_grid)
             .f3(sun)

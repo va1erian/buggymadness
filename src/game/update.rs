@@ -107,6 +107,8 @@ impl Game {
             centre,
             self.chunks.half_extent(),
             self.chunks.covered_half_extent(),
+            self.chunks.scenery_fade(),
+            self.chunks.tree_fade(config::FAR_TILE_SIZE),
         );
     }
 

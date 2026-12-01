@@ -112,7 +112,7 @@ impl ChunkCache {
                             indices: Vec::new(),
                             texture: None,
                         };
-                        (empty, None, false)
+                        (empty, None, Scatter::Nothing)
                     });
                 let _ = sender.send(Built {
                     generation,
@@ -149,6 +149,10 @@ impl ChunkCache {
     ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         self.settle(terrain.seed, centre, sun);
+        // Start the streaming threads now, behind the loading screen: started
+        // with the first chunk to stream, eight threads attaching to the
+        // graphics driver held up that frame's present for 70 ms here.
+        let _ = pool();
         // Everything missing - including tiles a worker is still building,
         // which may not land in time - and every resident chunk whose
         // scenery no longer matches where the centre now is.
@@ -157,9 +161,7 @@ impl ChunkCache {
         wanted.extend(
             self.chunks
                 .keys()
-                .filter(|&&id| {
-                    scenery_here(spec, id, centre) != self.scenery_included.contains(&id)
-                })
+                .filter(|&&id| scatter_here(spec, id, centre) != self.scattered(id))
                 .copied(),
         );
         let total = wanted.len().max(1);
@@ -169,7 +171,7 @@ impl ChunkCache {
             .map(|n| n.get())
             .unwrap_or(4)
             .clamp(1, 16);
-        type Piece = (ChunkId, Mesh, Option<Vec<f32>>, bool);
+        type Piece = (ChunkId, Mesh, Option<Vec<MorphVertex>>, Scatter);
         let built: Vec<Piece> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..threads)
                 .map(|_| {

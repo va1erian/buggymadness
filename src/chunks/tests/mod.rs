@@ -2,10 +2,13 @@
 
 use super::*;
 use crate::gfx::sun_direction;
+use crate::gpu::MorphVertex;
 
 mod corridor;
 mod far_ring;
+mod impostors;
 mod mesh;
+mod morph;
 mod scenery;
 mod streaming;
 mod tunnel;
