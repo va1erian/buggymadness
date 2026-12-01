@@ -1,0 +1,66 @@
+//! Uniform blocks of the retained pipelines: their layouts, and a builder.
+
+use macroquad::prelude::*;
+use macroquad::window::miniquad::UniformType;
+
+/// Uniforms of the retained world pipeline, in block order. The vertex
+/// stage's come first; see `shaders::world_vertex_retained`.
+pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
+    ("Projection", UniformType::Mat4),
+    ("Model", UniformType::Mat4),
+    ("light_matrix", UniformType::Mat4),
+    ("shadow_normal_offset", UniformType::Float1),
+    ("morph_centre", UniformType::Float2),
+    ("morph_band", UniformType::Float2),
+    ("track_start", UniformType::Float1),
+    ("track_grid", UniformType::Float3),
+    ("sun_direction", UniformType::Float3),
+    ("sun_color", UniformType::Float3),
+    ("sky_ambient", UniformType::Float3),
+    ("ground_ambient", UniformType::Float3),
+    ("camera_position", UniformType::Float3),
+    ("fog_color", UniformType::Float4),
+    ("fog_range", UniformType::Float2),
+    ("shadow_texel", UniformType::Float2),
+    ("specular_strength", UniformType::Float1),
+    ("detail_strength", UniformType::Float1),
+    ("clip_height", UniformType::Float1),
+    ("far_cut", UniformType::Float3),
+    ("facade", UniformType::Float1),
+];
+
+/// Where `Model` sits in both blocks, in floats: straight after `Projection`.
+pub(super) const MODEL: usize = 16;
+
+pub(super) const DEPTH_UNIFORMS: &[(&str, UniformType)] = &[
+    ("Projection", UniformType::Mat4),
+    ("Model", UniformType::Mat4),
+];
+
+/// Builds a uniform block float by float, in the order of the layout it is
+/// for.
+#[derive(Default)]
+pub struct Block(pub(super) Vec<f32>);
+
+impl Block {
+    pub fn mat4(mut self, m: Mat4) -> Self {
+        self.0.extend_from_slice(&m.to_cols_array());
+        self
+    }
+    pub fn f1(mut self, v: f32) -> Self {
+        self.0.push(v);
+        self
+    }
+    pub fn f2(mut self, v: Vec2) -> Self {
+        self.0.extend_from_slice(&[v.x, v.y]);
+        self
+    }
+    pub fn f3(mut self, v: Vec3) -> Self {
+        self.0.extend_from_slice(&[v.x, v.y, v.z]);
+        self
+    }
+    pub fn f4(mut self, v: Vec4) -> Self {
+        self.0.extend_from_slice(&[v.x, v.y, v.z, v.w]);
+        self
+    }
+}

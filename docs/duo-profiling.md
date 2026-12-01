@@ -63,6 +63,28 @@ the run and read right after, or you lose the start-of-race frames.
 Fix the seed (1000 by convention) and let the car settle before reading;
 water, towns and scenery in view change the cost more than most tweaks.
 
+## A CPU profile (simpleperf)
+
+The section timers say where the game thread was when time passed, not what
+it was doing. For that, record a profile. The Duo is a `user` build, so the
+app has to allow it: add `<profileable android:shell="true" />` inside
+`<application>` in `android/AndroidManifest.xml` for the profiling build (do
+not commit it), install, start an autopilot run, and after it has settled:
+
+```bash
+export MSYS_NO_PATHCONV=1
+adb shell simpleperf record --app com.buggymadness.game -g --duration 15 -f 2000 -o /data/local/tmp/perf.data
+adb shell simpleperf report -i /data/local/tmp/perf.data --comms com.buggymadness.game --sort dso
+adb shell simpleperf report -i /data/local/tmp/perf.data --comms com.buggymadness.game --children --sort symbol --percent-limit 1.5
+```
+
+The library is not stripped (`android/Cargo.toml`), so the game's own symbols
+resolve on the device; the Adreno driver's do not, but the frames above and
+below them (`buffer_update`, `memcpy`, `ioctl`) say enough. To tell a GPU-bound
+frame from a CPU-bound one, read the GPU's load and clock during the run:
+`adb shell cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage /sys/class/kgsl/kgsl-3d0/devfreq/cur_freq`
+(`max_pwrlevel` is the index of the fastest clock the power mode allows).
+
 ## Numbers (seed 1000, preview/race start)
 
 These were taken before the optimizations; the current table is in

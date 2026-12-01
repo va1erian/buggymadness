@@ -9,6 +9,17 @@ impl Renderer {
         self.retained.available()
     }
 
+    /// Whether this pass draws the world whole - not clipped at the
+    /// waterline, as the reflection pass is.
+    fn whole_pass(&self) -> bool {
+        self.clip_height <= NO_CLIP
+    }
+
+    /// Whether the water is drawn retained too.
+    pub fn water_retained(&self) -> bool {
+        self.retained.water_available()
+    }
+
     /// Where the near ring blends into the far one: a square of half-width
     /// `half_extent` round `centre` - see `chunks::morph_deltas`. `covered`
     /// is the half-width of the square the near ring actually has ground
@@ -50,9 +61,19 @@ impl Renderer {
                 .f3(self.morph_centre.extend(cut))
                 .f1(0.0)
         };
-        let groups = vec![(block(self.near_cover), far), (block(0.0), near)];
+        let textures = self.world_textures();
+        if !self.whole_pass() {
+            let groups = vec![(block(self.near_cover), far), (block(0.0), near)];
+            self.retained
+                .draw_world_groups(self.pass, groups, textures, false);
+            return;
+        }
+        // The near ring first, through the pipeline that can hide what is
+        // behind it: most of the far ring, which then costs next to nothing.
         self.retained
-            .draw_world_groups(self.pass, groups, self.world_textures());
+            .draw_world_groups(self.pass, vec![(block(0.0), near)], textures, true);
+        self.retained
+            .draw_world_behind(self.pass, block(self.near_cover), far, textures);
     }
 
     /// Draws retained world-space meshes lit - the trackside furniture and the
@@ -76,8 +97,44 @@ impl Renderer {
             .world_block(camera_position, specular, detail, sun, palette, fog_range)
             .f3(Vec3::ZERO)
             .f1(if facade { 1.0 } else { 0.0 });
-        self.retained
-            .draw_world_groups(self.pass, vec![(block, meshes)], self.world_textures());
+        self.retained.draw_world_groups(
+            self.pass,
+            vec![(block, meshes)],
+            self.world_textures(),
+            self.whole_pass(),
+        );
+    }
+
+    /// Draws a mesh that was built this frame, lit: uploaded at its own size
+    /// and drawn retained when that is possible, and through macroquad's
+    /// batch - with whatever material the caller has bound - when it is not.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_lit_mesh(
+        &self,
+        mesh: &Mesh,
+        camera_position: Vec3,
+        specular: f32,
+        detail: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+        facade: bool,
+    ) {
+        if !self.retained_available() {
+            draw_mesh(mesh);
+        } else if let Some(gpu) = crate::gpu::GpuMesh::upload(mesh, None) {
+            let meshes = vec![&gpu];
+            self.draw_retained_static(
+                camera_position,
+                specular,
+                detail,
+                sun,
+                palette,
+                fog_range,
+                meshes,
+                facade,
+            );
+        }
     }
 
     /// Draws retained rigid templates lit, each at its own model matrix -
@@ -105,7 +162,48 @@ impl Renderer {
             block,
             self.world_textures(),
             placed.iter().copied(),
+            self.whole_pass(),
         );
+    }
+
+    /// A water sheet on the GPU, if the retained water pipeline is there to
+    /// draw it.
+    pub(super) fn upload_water(&self, mesh: Option<&Mesh>) -> Option<crate::gpu::GpuMesh> {
+        if !self.retained.water_available() {
+            return None;
+        }
+        crate::gpu::GpuMesh::upload(mesh?, None)
+    }
+
+    /// The retained water pipeline's uniforms - see
+    /// `gpu::water::WATER_UNIFORMS` - all but the last, `far_sheet`, which
+    /// the caller appends.
+    pub(super) fn water_block(
+        &self,
+        camera: &Camera3D,
+        time: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+    ) -> crate::gpu::Block {
+        crate::gpu::Block::default()
+            .mat4(self.projection)
+            .mat4(Mat4::IDENTITY)
+            .f1(time)
+            .f3(sun)
+            .f3(palette.sun_color)
+            .f3(palette.zenith)
+            .f4(palette.haze.extend(1.0))
+            .f2(fog_range)
+            .f3(camera.position)
+            .f3(SHALLOW_WATER)
+            .f3(DEEP_WATER)
+            .f1(if self.reflection_ready { 1.0 } else { 0.0 })
+            .f1(REFLECTION_REACH)
+            // The mirrored camera reuses the main camera's projection, so
+            // this is the matrix the reflection buffer was drawn with as well.
+            .mat4(camera.matrix())
+            .f3(self.water_box)
     }
 
     /// The shadow map and detail textures the retained world shader samples.
