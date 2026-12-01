@@ -45,24 +45,43 @@ impl ChunkCache {
     }
 
     /// The GPU copies of the chunks [`Self::meshes_visible`] would return.
-    pub(crate) fn gpu_visible(&self, eye: Vec3, forward: Vec2) -> Vec<&GpuMesh> {
+    pub(crate) fn gpu_visible(&self, eye: Vec3, view: View) -> Vec<&GpuMesh> {
         let Some(gpu) = &self.gpu else {
             return Vec::new();
         };
-        self.visible_ids(eye, forward)
+        self.visible_ids(eye, view)
             .filter_map(|id| gpu.get(&id).and_then(|m| m.as_ref()))
             .collect()
     }
 
-    /// The GPU copies of the chunks [`Self::meshes_near`] would return.
-    pub(crate) fn gpu_near(&self, centre: Vec3, radius: f32) -> Vec<&GpuMesh> {
+    /// The GPU copies of the chunks that can cast a shadow into the shadow map:
+    /// those overlapping the square of half-width `extent` round `focus`, or
+    /// lying within `reach` metres of it towards the sun (`toward_sun`, a
+    /// horizontal direction), since a shadow falls away from the sun and so
+    /// comes from that side only. Every other tile is wasted work in a pass
+    /// that costs a handheld dear.
+    pub(crate) fn gpu_shadow(
+        &self,
+        focus: Vec3,
+        extent: f32,
+        toward_sun: Vec2,
+        reach: f32,
+    ) -> Vec<&GpuMesh> {
         let Some(gpu) = &self.gpu else {
             return Vec::new();
         };
-        let (cx, cz) = world_to_chunk(self.spec.tile_size, centre);
-        let reach = (radius / self.spec.tile_size).ceil() as i32 + 1;
+        let tile = self.spec.tile_size;
+        let sweep = toward_sun.normalize_or_zero() * reach;
         gpu.iter()
-            .filter(move |((x, z), _)| (x - cx).abs() <= reach && (z - cz).abs() <= reach)
+            .filter(|((x, z), _)| {
+                let centre = Vec2::new((*x as f32 + 0.5) * tile, (*z as f32 + 0.5) * tile);
+                casts_into(
+                    centre - Vec2::new(focus.x, focus.z),
+                    tile * 0.5,
+                    extent,
+                    sweep,
+                )
+            })
             .filter_map(|(_, mesh)| mesh.as_ref())
             .collect()
     }
@@ -135,17 +154,13 @@ impl ChunkCache {
     /// [`Self::meshes`] is still what everything else (including tests, and
     /// the reflection pass, which looks a different direction this cull was
     /// not built to reason about) uses.
-    pub fn meshes_visible(&self, eye: Vec3, forward: Vec2) -> impl Iterator<Item = &Mesh> {
-        self.visible_ids(eye, forward)
+    pub fn meshes_visible(&self, eye: Vec3, view: View) -> impl Iterator<Item = &Mesh> {
+        self.visible_ids(eye, view)
             .filter_map(move |id| self.chunks.get(&id))
     }
 
-    pub(super) fn visible_ids(
-        &self,
-        eye: Vec3,
-        forward: Vec2,
-    ) -> impl Iterator<Item = ChunkId> + '_ {
-        let forward = forward.normalize_or(Vec2::X);
+    pub(super) fn visible_ids(&self, eye: Vec3, view: View) -> impl Iterator<Item = ChunkId> + '_ {
+        let forward = view.forward.normalize_or(Vec2::X);
         let tile_size = self.spec.tile_size;
         // Half the tile's diagonal: the radius of a circle guaranteed to
         // contain the whole tile, so the angular test below only ever
@@ -161,7 +176,14 @@ impl ChunkCache {
             if dist <= bounding_radius {
                 return true;
             }
-            let half_angle = FAR_RING_CULL_HALF_ANGLE + (bounding_radius / dist).atan();
+            // Wholly past where the fog has swallowed everything, or past the
+            // pass's own reach: nothing of the tile can show.
+            if to_tile.dot(forward) - bounding_radius > view.fog_depth
+                || dist - bounding_radius > view.max_distance
+            {
+                return false;
+            }
+            let half_angle = view.half_angle + (bounding_radius / dist).atan();
             to_tile.normalize_or(forward).dot(forward) >= half_angle.cos()
         })
     }
@@ -220,5 +242,121 @@ impl ChunkCache {
                 + h01 * (1.0 - fx) * fz
                 + h11 * fx * fz,
         )
+    }
+}
+
+/// What a pass can see, for dropping whole tiles it could not show.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct View {
+    /// The horizontal direction the camera looks.
+    pub forward: Vec2,
+    /// Half-angle of the cone in front of it, before a tile's own width is
+    /// added.
+    pub half_angle: f32,
+    /// Tiles wholly deeper than this along `forward` are fogged out.
+    pub fog_depth: f32,
+    /// Tiles wholly farther than this from the eye are not drawn.
+    pub max_distance: f32,
+}
+
+/// Slack, in radians, beyond the camera's own horizontal half-field of view:
+/// for the pitch of the view, which the horizontal test ignores.
+const VIEW_MARGIN: f32 = 8.0 * std::f32::consts::PI / 180.0;
+
+/// Slack, in metres, past the fog's end, for the height of the ground the
+/// depth test ignores.
+const FOG_MARGIN: f32 = 300.0;
+
+impl View {
+    /// The view of `camera`, whose window is `aspect` wide for its height, with
+    /// the fog ending `fog_end` metres out.
+    pub fn of(camera: &macroquad::camera::Camera3D, aspect: f32, fog_end: f32) -> View {
+        let forward = camera.target - camera.position;
+        let half = ((camera.fovy * 0.5).tan() * aspect).atan() + VIEW_MARGIN;
+        View {
+            forward: Vec2::new(forward.x, forward.z),
+            half_angle: half.min(FAR_RING_CULL_HALF_ANGLE),
+            fog_depth: fog_end + FOG_MARGIN,
+            max_distance: f32::INFINITY,
+        }
+    }
+
+    /// The same view, but only as far as `distance` metres from the eye.
+    pub fn within(mut self, distance: f32) -> View {
+        self.max_distance = distance;
+        self
+    }
+}
+
+/// Whether a square tile of half-width `half`, `offset` from the shadow focus,
+/// overlaps the square of half-width `extent` round the focus swept `sweep`
+/// metres towards the sun.
+fn casts_into(offset: Vec2, half: f32, extent: f32, sweep: Vec2) -> bool {
+    // The nearest point of the swept path, in the max-norm: sampled finely
+    // enough (a step well under a tile) that no tile slips between samples.
+    let steps = ((sweep.length() / (half + extent).max(1.0)).ceil() as usize).max(1) * 4;
+    (0..=steps).any(|i| {
+        let at = sweep * (i as f32 / steps as f32);
+        let d = (offset - at).abs();
+        d.x.max(d.y) <= extent + half
+    })
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use macroquad::camera::Camera3D;
+
+    fn camera() -> Camera3D {
+        Camera3D {
+            position: Vec3::ZERO,
+            target: Vec3::new(0.0, 0.0, -10.0),
+            fovy: 0.95,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_cone_follows_the_cameras_own_field_of_view() {
+        let wide = View::of(&camera(), 2.2, 4000.0).half_angle;
+        let narrow = View::of(&camera(), 1.0, 4000.0).half_angle;
+        assert!(narrow < wide);
+        // 16:9 at this FOV is about 42.5 degrees to the screen edge, plus the margin.
+        let hd = View::of(&camera(), 16.0 / 9.0, 4000.0)
+            .half_angle
+            .to_degrees();
+        assert!((49.0..52.0).contains(&hd), "{hd}");
+    }
+
+    #[test]
+    fn the_cone_never_exceeds_the_old_fixed_one() {
+        let v = View::of(&camera(), 10.0, 4000.0);
+        assert!(v.half_angle <= FAR_RING_CULL_HALF_ANGLE);
+    }
+
+    #[test]
+    fn only_tiles_that_can_shadow_the_volume_are_chosen() {
+        let (half, extent, reach) = (32.0, 45.0, 120.0);
+        let sun = Vec2::new(1.0, 0.0) * reach;
+        // Under the focus, and next to the volume.
+        assert!(casts_into(Vec2::ZERO, half, extent, sun));
+        assert!(casts_into(Vec2::new(60.0, 0.0), half, extent, sun));
+        // Sunward, within reach: a shadow from there can fall on the volume.
+        assert!(casts_into(Vec2::new(150.0, 0.0), half, extent, sun));
+        // Sunward past reach, or on the far side, or off to one side: it cannot.
+        assert!(!casts_into(Vec2::new(300.0, 0.0), half, extent, sun));
+        assert!(!casts_into(Vec2::new(-200.0, 0.0), half, extent, sun));
+        assert!(!casts_into(Vec2::new(0.0, 200.0), half, extent, sun));
+        // No sweep: just the square.
+        assert!(!casts_into(Vec2::new(150.0, 0.0), half, extent, Vec2::ZERO));
+    }
+
+    #[test]
+    fn within_caps_the_distance_only() {
+        let v = View::of(&camera(), 1.8, 4000.0);
+        assert!(v.max_distance.is_infinite());
+        let w = v.within(200.0);
+        assert_eq!(w.max_distance, 200.0);
+        assert_eq!(w.fog_depth, v.fog_depth);
     }
 }

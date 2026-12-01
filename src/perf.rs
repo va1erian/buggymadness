@@ -2,8 +2,8 @@
 //! main thread, reported once a second (average and worst) and on any frame
 //! that runs long. Enabled with `PERF_LOG=1`; otherwise every call is a
 //! cheap no-op. On Android, where there is no environment to set at run
-//! time, build the APK with `PERF_LOG=1` in the environment: it is read at
-//! compile time and reports to logcat (`adb logcat -s SAPP`).
+//! time, `adb shell setprop debug.bm.perf 1` (or build with `PERF_LOG=1`) turns it
+//! on and it reports to logcat (`adb logcat -s SAPP`). See [`crate::devprops`].
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -22,6 +22,8 @@ struct State {
     window_frames: u32,
     window_worst_frame: f64,
     window_start: Option<Instant>,
+    /// The thread's CPU time at the last frame boundary.
+    last_cpu: f64,
 }
 
 thread_local! {
@@ -33,7 +35,8 @@ thread_local! {
 
 fn enabled() -> bool {
     std::env::var("PERF_LOG").is_ok()
-        || (cfg!(target_os = "android") && option_env!("PERF_LOG").is_some())
+        || (cfg!(target_os = "android")
+            && (option_env!("PERF_LOG").is_some() || crate::devprops::flag("perf")))
 }
 
 /// Reports a line: to stderr, or to logcat on Android where stderr goes nowhere.
@@ -57,12 +60,36 @@ extern "C" {
 /// It slows the frame down: use it to compare sections, not for the fps.
 fn gpu_sync() {
     #[cfg(target_os = "android")]
-    if option_env!("PERF_SYNC").is_some() {
+    static SYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(target_os = "android")]
+    if *SYNC.get_or_init(|| option_env!("PERF_SYNC").is_some() || crate::devprops::flag("sync")) {
         unsafe {
             macroquad::prelude::get_internal_gl().flush();
             glFinish();
         }
     }
+}
+
+/// The calling thread's CPU time so far, in milliseconds - not the same as wall
+/// time when the thread waits on the driver or the GPU.
+fn thread_cpu_ms() -> f64 {
+    #[cfg(target_os = "android")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            sec: i64,
+            nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clock: i32, out: *mut Timespec) -> i32;
+        }
+        let mut t = Timespec { sec: 0, nsec: 0 };
+        // CLOCK_THREAD_CPUTIME_ID.
+        if unsafe { clock_gettime(3, &mut t) } == 0 {
+            return t.sec as f64 * 1000.0 + t.nsec as f64 / 1.0e6;
+        }
+    }
+    0.0
 }
 
 /// Times `f` as the section `name` of the current frame.
@@ -85,6 +112,24 @@ pub fn time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Adds `value()` to the counter `name` of the current frame, reported beside
+/// the sections - a triangle count, say, to set against their times. `value` is
+/// only worked out when the profiler is on.
+pub fn add(name: &'static str, value: impl FnOnce() -> f64) {
+    let enabled = STATE.with(|s| s.borrow().enabled);
+    if !enabled {
+        return;
+    }
+    let value = value();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.frame.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 += value,
+            None => s.frame.push((name, value)),
+        }
+    });
+}
+
 /// Marks a frame boundary: closes the frame just finished and opens the next.
 pub fn frame() {
     STATE.with(|s| {
@@ -105,6 +150,11 @@ pub fn frame() {
                     "perf: slow frame {total:.1} ms: {}",
                     parts.join(", ")
                 ));
+            }
+            let cpu = thread_cpu_ms();
+            let last = std::mem::replace(&mut s.last_cpu, cpu);
+            if last > 0.0 {
+                s.frame.push(("cpu", cpu - last));
             }
             let frame = std::mem::take(&mut s.frame);
             for (name, ms) in frame {

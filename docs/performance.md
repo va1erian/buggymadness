@@ -59,6 +59,33 @@ Seed 1000, 1920x1080, the race start, real fps and the worst frame:
 | No MSAA on the scene target | 44 | 24 ms |
 | No far ring in the reflection pass | 45 | 23 ms |
 
+The race-start numbers above are a standing car. Real driving is the better
+test, and it is repeatable: `adb shell setprop debug.bm.demo 1` starts the
+autopilot straight away, `debug.bm.seed N` picks the seed and `debug.bm.perf 1`
+turns the profiler on, all at run time with no rebuild (`debug.bm.sync 1` adds
+`PERF_SYNC`). Over a minute of autopilot driving, mean fps and the worst frame:
+
+| Change | seed 1000 | seed 7 |
+| --- | --- | --- |
+| After the table above (45 fps standing) | 43 fps, 29 ms | 43 fps, 31 ms |
+| Tile culling by the camera's real field of view, fogged-out tiles dropped, reflection limited to 190 m | 44 fps | 44 fps |
+| No bloom on Android | ~48 fps | |
+| Reflection every other frame, player car only | **58 fps, 22 ms** | **58 fps, 22 ms** |
+
+**The Duo's frame is bound by render passes, not by triangles.** The profiler's
+thread CPU time (`cpu` in its line) was 22.5 ms of a 22.8 ms frame: the game
+thread is busy the whole time, mostly inside the driver, and a render pass
+switch costs it milliseconds whatever is drawn in it. Dropping the whole far
+terrain ring (90 draws, 180k triangles) gained 1.4 fps; dropping the reflection
+pass gained 11 and dropping the bloom passes 7. So the Android build skips the
+bloom (three passes, a faint glow nobody noticed) and redraws the water
+reflection every other frame with only the player's car. The frame is now about
+7 passes lighter.
+
+In the Duo's silent power mode (lower clocks) the same build runs about 49 fps
+and is GPU-bound; the table in `docs/duo-optimization-handoff.md` has the
+silent-mode numbers (49.4 to 53.0 fps) and what each toggle was worth.
+
 What did not help: a 0.75 render scale (45 to 46 fps, and a softer image), and
 the live sky view, which hitched every fourth frame (about 40 ms to read its
 pixels back) and is replaced by a CPU-drawn course map with no GPU cost. With a trivial fragment shader the terrain still cost about

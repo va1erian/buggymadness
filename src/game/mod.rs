@@ -25,6 +25,7 @@ mod help;
 mod options;
 mod pause;
 mod preview;
+mod reflection;
 mod secondscreen;
 mod static_geometry;
 mod title;

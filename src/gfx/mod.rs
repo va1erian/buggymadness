@@ -40,11 +40,11 @@ use targets::{blit, build_scene_targets, screen_size};
 /// rather than growing the texture.
 ///
 /// A handheld's GPU is bound by fill and memory bandwidth, and 4096 squared is
-/// sixteen million texels cleared and written every frame: it gets a quarter of
-/// that, which still leaves the volume (55 m there, 85 m on a desktop) 5-8 cm a
-/// texel.
+/// sixteen million texels cleared and written every frame: it gets 1536
+/// squared, a seventh of that, which still leaves the volume (55 m there, 85 m
+/// on a desktop) 4-7 cm a texel.
 const SHADOW_RESOLUTION: u32 = if cfg!(target_os = "android") {
-    2048
+    1536
 } else {
     4096
 };
@@ -133,6 +133,10 @@ const NO_CLIP: f32 = -1.0e9;
 /// the way to the screen. Supersampling costs fill rate and nothing else, and it
 /// is the cheapest way to clean up the hard edges a low-poly world is full of.
 const SUPERSAMPLE: f32 = 1.0;
+
+/// Whether the bloom chain runs at all: not on a handheld, where each of its
+/// three render passes is expensive - see [`Renderer::present`].
+const BLOOM: bool = !cfg!(target_os = "android");
 
 /// The bloom chain runs at a fraction of the screen size. Blurring at reduced
 /// resolution is both cheaper and wider for the same tap count.
@@ -341,39 +345,44 @@ impl Renderer {
             self.bloom[0].texture.height(),
         );
 
-        // Bright pass: scene into bloom[0], at reduced resolution. Not
-        // displayed on its own, so no flip - see blit's doc comment.
-        bright.set_uniform("threshold", 0.72f32);
-        blit(
-            &self.scene.texture,
-            Some(&self.bloom[0]),
-            bright,
-            bloom_size,
-            false,
-        );
+        // Bloom is three render passes, and on a handheld's driver every pass
+        // switch costs milliseconds of CPU time: it is a faint glow on the
+        // brightest highlights there, so it is left out.
+        if BLOOM {
+            // Bright pass: scene into bloom[0], at reduced resolution. Not
+            // displayed on its own, so no flip - see blit's doc comment.
+            bright.set_uniform("threshold", 0.72f32);
+            blit(
+                &self.scene.texture,
+                Some(&self.bloom[0]),
+                bright,
+                bloom_size,
+                false,
+            );
 
-        // Two separable blur passes, ping-ponging between the bloom targets.
-        // Also unflipped - the Gaussian blur is orientation-agnostic, and
-        // these are still offscreen intermediates.
-        blur.set_uniform("direction", Vec2::new(1.0 / bloom_size.x, 0.0));
-        blit(
-            &self.bloom[0].texture,
-            Some(&self.bloom[1]),
-            blur,
-            bloom_size,
-            false,
-        );
-        blur.set_uniform("direction", Vec2::new(0.0, 1.0 / bloom_size.y));
-        blit(
-            &self.bloom[1].texture,
-            Some(&self.bloom[0]),
-            blur,
-            bloom_size,
-            false,
-        );
+            // Two separable blur passes, ping-ponging between the bloom targets.
+            // Also unflipped - the Gaussian blur is orientation-agnostic, and
+            // these are still offscreen intermediates.
+            blur.set_uniform("direction", Vec2::new(1.0 / bloom_size.x, 0.0));
+            blit(
+                &self.bloom[0].texture,
+                Some(&self.bloom[1]),
+                blur,
+                bloom_size,
+                false,
+            );
+            blur.set_uniform("direction", Vec2::new(0.0, 1.0 / bloom_size.y));
+            blit(
+                &self.bloom[1].texture,
+                Some(&self.bloom[0]),
+                blur,
+                bloom_size,
+                false,
+            );
+        }
 
         // Composite onto the screen.
-        composite.set_uniform("bloom_strength", 0.55f32);
+        composite.set_uniform("bloom_strength", if BLOOM { 0.55f32 } else { 0.0 });
         composite.set_uniform("speed_blur", speed.clamp(0.0, 1.0).powf(1.5) * 1.2);
         composite.set_uniform("vignette_strength", 0.38f32);
         composite.set_uniform("exposure", 1.30f32);
@@ -393,6 +402,9 @@ impl Renderer {
     /// Whether the whole post chain compiled. If any part of it is missing, the
     /// world is drawn straight to the screen instead.
     fn post_enabled(&self) -> bool {
+        if crate::shaders::DIRECT {
+            return false;
+        }
         self.bright.is_some() && self.blur.is_some() && self.composite.is_some()
     }
 }

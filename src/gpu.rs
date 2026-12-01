@@ -27,6 +27,11 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
+    /// How many thousand triangles `meshes` hold together, for the profiler.
+    pub fn thousand_triangles<'a>(meshes: impl Iterator<Item = &'a &'a GpuMesh>) -> f64 {
+        meshes.map(|m| m.count as f64 / 3.0).sum::<f64>() / 1000.0
+    }
+
     /// Uploads `mesh`, with an optional per-vertex geomorph delta (zero
     /// where `morph` is `None` or shorter than the vertex list). `None` for
     /// an empty mesh, which there is nothing to draw of.
@@ -121,6 +126,8 @@ fn build(
         },
         images: images.iter().map(|s| s.to_string()).collect(),
     };
+    let (vertex, fragment) = crate::shaders::to_display(name, vertex, fragment);
+    let (vertex, fragment) = (vertex.as_str(), fragment.as_str());
     let shader = match ctx.new_shader(ShaderSource::Glsl { vertex, fragment }, meta) {
         Ok(shader) => shader,
         Err(error) => {

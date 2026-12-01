@@ -1,14 +1,22 @@
 //! Drawing the game: shadow and reflection passes, the world and the HUD.
 
 use super::*;
+use crate::chunks;
+use crate::gpu::GpuMesh;
 use crate::hud::HudInfo;
-use crate::{camera, config, debugview, gfx, hud, loading, perf, render, tuning};
+use crate::{camera, debugview, gfx, hud, loading, perf, render, tuning};
 
 /// This frame's cars - see [`Game::buggies`].
 pub(super) struct Buggies {
     player: render::Buggy,
     fleet: Vec<render::Buggy>,
 }
+
+/// How far towards the sun from the shadow volume, in metres, ground and
+/// scenery can still cast a shadow into it. Tall things in a low sun cast
+/// long shadows; this is a few trees' worth and the shade of a bank, and the
+/// big hills' shadows are baked.
+const SHADOW_SUN_REACH: f32 = 120.0;
 
 impl Buggies {
     pub(super) fn cars(&self, with_player: bool) -> impl Iterator<Item = &render::Buggy> {
@@ -24,10 +32,21 @@ impl Buggies {
         models: Option<&'a render::BuggyModels>,
         with_player: bool,
     ) -> Vec<(&'a crate::gpu::GpuMesh, Mat4)> {
+        self.placed_first(models, with_player, usize::MAX)
+    }
+
+    /// [`Self::placed`] for the first `cars` cars only - the player's, first.
+    pub(super) fn placed_first<'a>(
+        &'a self,
+        models: Option<&'a render::BuggyModels>,
+        with_player: bool,
+        cars: usize,
+    ) -> Vec<(&'a crate::gpu::GpuMesh, Mat4)> {
         let Some(models) = models else {
             return Vec::new();
         };
         self.cars(with_player)
+            .take(cars)
             .flat_map(|car| car.placed(models))
             .collect()
     }
@@ -148,109 +167,23 @@ impl Game {
             .flatten()
             .chain(statics.into_iter().flatten())
             .chain(buggies.cars(true).map(|car| &car.mesh));
-        let mut retained_ground = self.chunks.gpu_near(focus, extent);
+        let mut retained_ground =
+            self.chunks
+                .gpu_shadow(focus, extent, Vec2::new(sun.x, sun.z), SHADOW_SUN_REACH);
         retained_ground.extend(self.trackside.gpu_within(focus, extent * 2.0));
         retained_ground.extend(self.townscape.gpu_within(focus, extent));
+        perf::add("k.shadow", || {
+            GpuMesh::thousand_triangles(retained_ground.iter())
+        });
         let placed = buggies.placed(self.buggy_models.as_ref(), true);
         self.renderer
             .shadow_pass(focus, casters, &retained_ground, &placed, sun, extent);
     }
 
-    /// Draws the world into the reflection buffer, from underneath the lake.
-    ///
-    /// This is the same scene as [`Game::draw_world`] minus the things that
-    /// would not survive being seen upside down through a rippling surface: the
-    /// water itself, the dust, and the procedural ground detail, which is fine
-    /// grain the ripples throw away anyway. The renderer clips everything below
-    /// the waterline for the duration of the pass, so the lake bed does not fold
-    /// up into the sky.
-    /// Whether any water lies within reach of `eye` - if not, nothing on
-    /// screen samples the reflection, and that whole pass (the world drawn a
-    /// second time) can be skipped. Sampled coarsely and cached until the
-    /// camera moves into another 64 m cell.
-    fn water_in_view(&mut self, eye: Vec3) -> bool {
-        const REACH: f32 = 1200.0;
-        const SAMPLES: i32 = 24;
-        let cell = ((eye.x / 64.0).floor() as i32, (eye.z / 64.0).floor() as i32);
-        if let Some((cached, seed, wet)) = self.water_near {
-            if cached == cell && seed == self.seed {
-                return wet;
-            }
-        }
-        let step = 2.0 * REACH / SAMPLES as f32;
-        let wet = (0..=SAMPLES).any(|i| {
-            (0..=SAMPLES).any(|j| {
-                let x = eye.x - REACH + i as f32 * step;
-                let z = eye.z - REACH + j as f32 * step;
-                self.terrain.height(x, z) < config::WATER_LEVEL
-            })
-        });
-        self.water_near = Some((cell, self.seed, wet));
-        wet
-    }
-
-    fn reflection_pass(
-        &mut self,
-        camera3d: &Camera3D,
-        time: f32,
-        sun: Vec3,
-        sky: &gfx::SkyPalette,
-        buggies: &Buggies,
-    ) {
-        if !self.water_in_view(camera3d.position) {
-            self.renderer.skip_reflection();
-            return;
-        }
-        let Some(eye) = self.renderer.begin_reflection(camera3d, sky) else {
-            return;
-        };
-        let look = camera3d.target - camera3d.position;
-        let forward = Vec2::new(look.x, look.z);
-        let fog_range = self.fog_range();
-
-        self.renderer.draw_sky(eye, sun, sky);
-
-        self.renderer
-            .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
-        // Only what is in front of the camera: the mirror flips height, not
-        // heading, so the same cone the main pass draws covers it.
-        if self.renderer.retained_available() {
-            // The far ring too, so a distant lake mirrors the hills behind
-            // it rather than empty haze.
-            // A handheld skips the far ring here: a mirrored distant range is
-            // the least noticed part of the reflection and a real share of its
-            // cost.
-            let far = if cfg!(target_os = "android") {
-                Vec::new()
-            } else {
-                self.chunks_far.gpu_visible(eye, forward)
-            };
-            let near = self.chunks.gpu_visible(eye, forward);
-            self.renderer
-                .draw_retained_ground(eye, 0.15, 0.0, sun, sky, fog_range, far, near);
-        } else {
-            for mesh in self.chunks.meshes_visible(eye, forward) {
-                draw_mesh(mesh);
-            }
-        }
-        draw_mesh(&render::gates_mesh(&self.course, &self.terrain, time));
-        self.draw_towns_reflected(eye, sun, sky, fog_range);
-
-        self.renderer
-            .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
-        for car in buggies.cars(true) {
-            draw_mesh(&car.mesh);
-        }
-        let placed = buggies.placed(self.buggy_models.as_ref(), true);
-        self.renderer
-            .draw_retained_placed(eye, 0.85, 0.0, sun, sky, fog_range, &placed);
-
-        self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
-        if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
-            draw_mesh(&mesh);
-        }
-
-        self.renderer.end_reflection();
+    /// What `camera` sees of the tile rings: see [`chunks::View`].
+    pub(super) fn view(&self, camera: &Camera3D) -> chunks::View {
+        let aspect = camera.aspect.unwrap_or(screen_width() / screen_height());
+        chunks::View::of(camera, aspect, self.fog_range().y)
     }
 
     fn draw_world(
@@ -272,20 +205,23 @@ impl Game {
         // stands through the real one the buggy drives on.
         self.renderer
             .bind_world(eye, 0.15, 1.0, sun, sky, fog_range);
-        let forward = camera3d.target - camera3d.position;
-        let forward = Vec2::new(forward.x, forward.z);
+        let view = self.view(camera3d);
         if self.renderer.retained_available() {
-            let far = self.chunks_far.gpu_visible(eye, forward);
-            let near = self.chunks.gpu_visible(eye, forward);
+            let far = self.chunks_far.gpu_visible(eye, view);
+            let near = self.chunks.gpu_visible(eye, view);
+            perf::add("k.far", || GpuMesh::thousand_triangles(far.iter()));
+            perf::add("k.near", || GpuMesh::thousand_triangles(near.iter()));
+            perf::add("n.far", || far.len() as f64);
+            perf::add("n.near", || near.len() as f64);
             perf::time("w.ground", || {
                 self.renderer
                     .draw_retained_ground(eye, 0.15, 1.0, sun, sky, fog_range, far, near)
             });
         } else {
-            for mesh in self.chunks_far.meshes_visible(eye, forward) {
+            for mesh in self.chunks_far.meshes_visible(eye, view) {
                 draw_mesh(mesh);
             }
-            for mesh in self.chunks.meshes_visible(eye, forward) {
+            for mesh in self.chunks.meshes_visible(eye, view) {
                 draw_mesh(mesh);
             }
         }

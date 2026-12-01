@@ -38,6 +38,8 @@ fn compile(name: &str, vertex: &str, fragment: &str, params: MaterialParams) -> 
     ) {
         return None;
     }
+    let (vertex, fragment) = crate::shaders::to_display(name, vertex, fragment);
+    let (vertex, fragment) = (vertex.as_str(), fragment.as_str());
     match load_material(ShaderSource::Glsl { vertex, fragment }, params) {
         Ok(material) => Some(material),
         Err(error) => {
@@ -108,7 +110,13 @@ pub(super) fn build_sky_material() -> Option<Material> {
                 UniformDesc::new("zenith_color", UniformType::Float3),
                 UniformDesc::new("fog_color", UniformType::Float4),
                 UniformDesc::new("camera_position", UniformType::Float3),
-            ],
+            ]
+            .into_iter()
+            // The dome finishes its own colour only in the main pass.
+            .chain(
+                crate::shaders::DIRECT.then(|| UniformDesc::new("display_on", UniformType::Float1)),
+            )
+            .collect(),
             ..Default::default()
         },
     )
