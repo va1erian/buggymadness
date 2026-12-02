@@ -58,14 +58,19 @@ pub(super) fn emit_corridor(
                     .field()
                     .overlay()
                     .sample(origin_x + v.pos.x, origin_z + v.pos.y);
-                // Only the earthwork matters to how a road vertex is drawn.
-                let surface =
+                // Only the earthwork, and whether it is a town street (drawn
+                // as asphalt), matter to how a road vertex is drawn.
+                let earthwork =
                     if road_geometry::earthwork(under.surface) == road_geometry::ROAD_BRIDGE {
                         road_geometry::ROAD_BRIDGE
                     } else {
                         road_geometry::ROAD_FLAT
                     };
-                (surface, 1.0)
+                let pavement = match road_geometry::pavement(under.surface) {
+                    Some(road_geometry::Pavement::Street) => road_geometry::Pavement::Street,
+                    _ => road_geometry::Pavement::Tarmac,
+                };
+                (road_geometry::road_class(earthwork, pavement), 1.0)
             });
             if let (Kind::Track(second_half), Some(race)) = (v.kind, race) {
                 let mut vertex = vertex_at(column, row, Some((road_geometry::ROAD_FLAT, 1.0)));

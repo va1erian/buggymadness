@@ -142,6 +142,21 @@ uniform float facade;
 {AERIAL}
 {FACADE}
 
+/// Asphalt's aggregate at `p`, as a factor on its tone, and the bump it
+/// gives where `bumps` - the circuit's surface, and the towns' streets'.
+float asphalt_grain(highp vec2 p, bool bumps, out vec2 bump) {{
+    float te = 1.0 / 256.0;
+    vec2 au = p * (1.0 / 2.4);
+    vec4 agg = texture2D(rock_tex, au);
+    bump = vec2(0.0);
+    if (bumps) {{
+        vec4 aggx = texture2D(rock_tex, au + vec2(te, 0.0));
+        vec4 aggz = texture2D(rock_tex, au + vec2(0.0, te));
+        bump = vec2(aggx.g - agg.g, aggz.g - agg.g) * (256.0 / 2.4) * 0.05;
+    }}
+    return 0.78 + 0.5 * agg.g;
+}}
+
 /// Percentage-closer filtering over a widely spaced 3x3 grid of taps.
 ///
 /// A 3x3 kernel on a shadow map this size still shows the texel grid on the
@@ -204,11 +219,16 @@ void main() {{{discards}
     // range's own `0.0..=0.78`.
     float material = v_color.a;
     bool on_road = material < 0.9;
-    float road_class = floor(material / 0.2);
+    // Eight bands: flat, flat street, cut, fill, deck, then the street's own
+    // cut, fill and deck - see `material_code`. Nudged up so a band's bottom,
+    // rounded a hair under it, is not read as the band below at full weight.
+    float band = floor(material / 0.1 + 0.02);
+    float street = (abs(band - 1.0) < 0.5 || band > 4.5) ? 1.0 : 0.0;
+    float road_class = band < 1.5 ? 0.0 : (band < 4.5 ? band - 1.0 : band - 4.0);
     // `0.9` undoes `material_code`'s own `weight * 0.9` scale - see that
     // function's doc comment on why the band is not used in full, and
     // `0.0`/`1.0` off-road this never reads regardless.
-    float road_weight = clamp(fract(material / 0.2) / 0.9, 0.0, 1.0);
+    float road_weight = clamp((material / 0.1 - band) / 0.9, 0.0, 1.0);
 
     // Surface detail from the baked textures (see `texgen`): mipmapped, so
     // it holds up at a distance without shimmering, and only the bump - which
@@ -246,15 +266,9 @@ void main() {{{discards}
             float lat = v_track.x;
             float s = v_track.y;
             float alat = abs(lat);
-            vec2 au = p * (1.0 / 2.4);
-            vec4 agg = texture2D(rock_tex, au);
-            vec4 aggx = agg;
-            vec4 aggz = agg;
-            if (bump_fade > 0.0) {{
-                aggx = texture2D(rock_tex, au + vec2(te, 0.0));
-                aggz = texture2D(rock_tex, au + vec2(0.0, te));
-            }}
-            vec3 c = vec3(0.17, 0.17, 0.18) * (0.78 + 0.5 * agg.g) * macro;
+            vec2 asphalt_bump;
+            float grain = asphalt_grain(p, bump_fade > 0.0, asphalt_bump);
+            vec3 c = vec3(0.17, 0.17, 0.18) * grain * macro;
             // Rubber laid down along the racing line, dust towards the edges.
             c *= 1.0 - 0.14 * (1.0 - smoothstep(1.5, 6.0, alat));
             c = mix(c, c * vec3(1.25, 1.2, 1.1), smoothstep(6.0, 8.8, alat) * 0.5);
@@ -307,7 +321,6 @@ void main() {{{discards}
                 c = mix(c, vec3(0.85), max(bar, sides));
             }}
             albedo = c;
-            vec2 asphalt_bump = vec2(aggx.g - agg.g, aggz.g - agg.g) * (256.0 / 2.4) * 0.05;
             vec4 w = vec4(0.35, 0.0, 0.65, 0.0);
             vec2 dirt_bump = vec2(dot(gx - g, w), dot(gz - g, w)) * (256.0 / 3.2) * 0.08;
             bump = mix(asphalt_bump, dirt_bump, dirt);
@@ -334,6 +347,16 @@ void main() {{{discards}
             }}
             vec4 w = vec4(0.35, 0.0, 0.65, 0.0);
             bump = vec2(dot(gx - g, w), dot(gz - g, w)) * (256.0 / 3.2) * 0.05;
+            if (street > 0.5) {{
+                // A town street: the circuit's asphalt, a shade lighter (its
+                // vertex colour, `road_geometry::STREET_ASPHALT`), out to the
+                // kerbs, the gravelled verge beyond.
+                vec2 street_bump;
+                float grain = asphalt_grain(p, bump_fade > 0.0, street_bump);
+                float carriageway = smoothstep(0.82, 0.98, road_weight);
+                albedo = mix(albedo, base * grain * macro, carriageway);
+                bump = mix(bump, street_bump, carriageway);
+            }}
         }} else {{
             vec2 gu = p * (1.0 / 6.0);
             vec4 g = texture2D(ground_tex, gu);

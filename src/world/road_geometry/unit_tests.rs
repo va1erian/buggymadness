@@ -82,16 +82,72 @@ fn decode_material(material: f32) -> Option<(u8, f32)> {
         return None;
     }
     let class_f = material / MATERIAL_BAND;
-    let class = class_f.floor();
+    // A nudge up, so a band's own bottom (weight `0`) rounded a hair under
+    // it is not read as the band below at full weight.
+    let class = (class_f + 0.02).floor();
     let surface = match class as i32 {
         0 => ROAD_FLAT,
-        1 => ROAD_CUT,
-        2 => ROAD_FILL,
-        3 => ROAD_BRIDGE,
+        1 => STREET_FLAT,
+        2 => ROAD_CUT,
+        3 => ROAD_FILL,
+        4 => ROAD_BRIDGE,
+        5 => road_class(ROAD_CUT, Pavement::Street),
+        6 => road_class(ROAD_FILL, Pavement::Street),
+        7 => STREET_BRIDGE,
         _ => return None,
     };
     let weight = ((class_f - class) / 0.9).clamp(0.0, 1.0);
     Some((surface, weight))
+}
+
+/// Every surface class the material code tells apart: the four earthworks,
+/// and the same four as a town street.
+const PACKED_CLASSES: [u8; 8] = [
+    ROAD_FLAT,
+    ROAD_CUT,
+    ROAD_FILL,
+    ROAD_BRIDGE,
+    STREET_FLAT,
+    STREET_FLAT + 1,
+    STREET_FLAT + 2,
+    STREET_BRIDGE,
+];
+
+/// Where a street runs into the circuit, the code blended between a flat
+/// street vertex and a flat tarmac one never reads as cut, fill or deck.
+#[test]
+fn a_street_blends_into_the_circuit_through_no_other_band() {
+    let (street, circuit) = (
+        material_code(STREET_FLAT, 1.0),
+        material_code(ROAD_FLAT, 1.0),
+    );
+    for i in 0..=50 {
+        let blended = circuit + (street - circuit) * i as f32 / 50.0;
+        let (surface, _) = decode_material(blended).expect("a road");
+        assert!(
+            surface == ROAD_FLAT || surface == STREET_FLAT,
+            "{blended} reads as class {surface}"
+        );
+    }
+}
+
+/// The vertex colour's alpha is a byte: the code must survive being rounded
+/// to one, every class landing in its own band.
+#[test]
+fn material_code_survives_a_byte() {
+    for surface in PACKED_CLASSES {
+        for i in 0..=20 {
+            let weight = i as f32 / 20.0;
+            let byte = (material_code(surface, weight) * 255.0).round() / 255.0;
+            let (decoded, decoded_weight) =
+                decode_material(byte).unwrap_or_else(|| panic!("{byte} decoded as not-road"));
+            assert_eq!(decoded, surface, "class {surface} at weight {weight}");
+            assert!(
+                (decoded_weight - weight).abs() < 0.06,
+                "{decoded_weight} for {weight}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -101,7 +157,7 @@ fn not_road_material_decodes_to_no_override() {
 
 #[test]
 fn material_code_round_trips_through_its_own_decode() {
-    for &surface in &[ROAD_FLAT, ROAD_CUT, ROAD_FILL, ROAD_BRIDGE] {
+    for surface in PACKED_CLASSES {
         for i in 0..=10 {
             let weight = i as f32 / 10.0;
             let packed = material_code(surface, weight);
@@ -121,7 +177,7 @@ fn material_code_round_trips_through_its_own_decode() {
 
 #[test]
 fn road_material_bands_never_cross_into_not_road_or_each_other() {
-    for &surface in &[ROAD_FLAT, ROAD_CUT, ROAD_FILL, ROAD_BRIDGE] {
+    for surface in PACKED_CLASSES {
         for i in 0..=100 {
             let weight = i as f32 / 100.0;
             let packed = material_code(surface, weight);

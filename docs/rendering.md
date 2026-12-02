@@ -40,7 +40,8 @@ that matters:
   ripples, stains) - uploaded mipmapped with repeat wrapping. The world shader
   mixes channels per material: grass, bare earth, sand (the dune archetype's
   weight rides in the vertex's material code), rock strata projected from the
-  side on steep faces, gravel on network roads, and broad stains everywhere so
+  side on steep faces, gravel on network roads, the circuit's asphalt grain
+  (lighter) on town streets, and broad stains everywhere so
   no tile reads as a repeat. The bump comes from the same texels (two extra
   taps for the gradient) and fades out close in; the albedo detail, being
   mipmapped, holds to a few hundred metres. `--textures` writes every channel
