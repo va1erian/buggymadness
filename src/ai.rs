@@ -33,6 +33,10 @@ fn path_is_dry(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> bool 
     clear_distance(terrain, pos, dir, lookahead) >= lookahead
 }
 
+/// How far before a jump's lip the autopilot stops braking and goes flat
+/// out, in metres.
+const JUMP_COMMIT: f32 = 45.0;
+
 /// How far the ray from `pos` towards `dir` gets before hitting water, capped
 /// at `lookahead`. Equal to `lookahead` itself when the whole ray is dry.
 fn clear_distance(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> f32 {
@@ -40,7 +44,7 @@ fn clear_distance(terrain: &Terrain, pos: Vec2, dir: Vec2, lookahead: f32) -> f3
     for step in 1..=steps {
         let distance = (step as f32 * AVOIDANCE_STEP).min(lookahead);
         let probe = pos + dir * distance;
-        if terrain.is_underwater(probe.x, probe.y) {
+        if terrain.is_deep_water(probe.x, probe.y) {
             return distance - AVOIDANCE_STEP;
         }
     }
@@ -365,15 +369,22 @@ pub fn autopilot_towards(
         .atan2(facing.x * desired.x + facing.y * desired.y);
     let steer = (error * 2.0).clamp(-1.0, 1.0);
 
+    // On a jump's run-up, commit: flat out, whatever the bend past it, or
+    // the car drops short into the river.
+    let committed = terrain.structures().before_jump(pos, JUMP_COMMIT);
+
     // On the road, brake for a bend ahead until the car is at a speed it can
     // take it at.
-    let too_fast = guide
-        .as_ref()
-        .is_some_and(|guide| vehicle.speed() > safe_speed(&guide.turns, pace));
+    let too_fast = !committed
+        && guide
+            .as_ref()
+            .is_some_and(|guide| vehicle.speed() > safe_speed(&guide.turns, pace));
 
     // Back off the power when pointing well away from the flag, so the car can
     // actually turn instead of understeering past it.
-    let throttle = if too_fast {
+    let throttle = if committed {
+        1.0
+    } else if too_fast {
         -0.6
     } else if error.abs() > 1.2 && vehicle.speed() > 14.0 {
         -0.4
@@ -393,6 +404,6 @@ pub fn autopilot_towards(
         steer: if airborne { 0.0 } else { steer },
         handbrake: false,
         air_pitch: 0.0,
-        boost: !airborne && !too_fast && error.abs() < 0.4 && lift >= 1.0,
+        boost: !airborne && (committed || (!too_fast && error.abs() < 0.4 && lift >= 1.0)),
     }
 }

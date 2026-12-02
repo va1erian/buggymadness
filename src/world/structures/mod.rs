@@ -21,8 +21,15 @@
 //!   is drawn at its natural height, and the deck's slab, parapets, piers and
 //!   abutments are built by [`crate::civil`].
 //!
-//! A span becomes one only clear of the towns and the start, and only past a
-//! minimum length (a short hump is left as a cut or a fill). Its walls - the
+//! - A **jump** where it crosses a river narrow enough to clear: a kicker
+//!   ramp up to a lip on the near bank, an open gap over the water and a
+//!   landing ramp on the far bank. Nothing is stamped over the gap, so the
+//!   river runs on under the flying car; [`crate::civil`] faces each ramp's
+//!   end.
+//!
+//! A span over dry ground becomes one only clear of the towns and the start,
+//! and only past a minimum length (a short hump is left as a cut or a fill).
+//! A crossing of water is always one or the other - a fill would dam it. Its walls - the
 //! lining, the parapets - are solid ([`Walls`]), so the field stays on the
 //! deck and in the bore.
 //!
@@ -40,6 +47,8 @@ use crate::terrain::Terrain;
 
 pub(crate) mod forks;
 mod plan;
+#[cfg(test)]
+mod river_tests;
 pub(crate) mod street_closures;
 mod structure;
 #[cfg(test)]
@@ -47,7 +56,7 @@ mod tests;
 mod walls;
 
 pub(crate) use forks::Fork;
-pub(crate) use plan::plan;
+pub(crate) use plan::{plan, JUMP_MAX_GAP};
 pub(crate) use structure::Structure;
 pub(crate) use walls::{Wall, Walls};
 
@@ -78,6 +87,8 @@ pub(crate) enum Kind {
     Bridge {
         over_water: bool,
     },
+    /// Over a narrow river: ramps either side of an open gap.
+    Jump,
 }
 
 /// Everything built along the circuit besides the road itself.
@@ -103,6 +114,11 @@ impl Structures {
     pub(crate) fn build_walls(&mut self) {
         let mut walls = Walls::default();
         for structure in &self.list {
+            if structure.is_jump() {
+                // Open to the air either side: the ramps' faces stop
+                // nothing that is not already falling into the river.
+                continue;
+            }
             let (rise, below) = if structure.is_tunnel() {
                 (TUNNEL_CLEAR, 1.0)
             } else {
@@ -171,7 +187,31 @@ impl Structures {
     }
 
     pub(crate) fn bridges(&self) -> impl Iterator<Item = &Structure> {
-        self.list.iter().filter(|s| !s.is_tunnel())
+        self.list.iter().filter(|s| s.is_bridge())
+    }
+
+    pub(crate) fn jumps(&self) -> impl Iterator<Item = &Structure> {
+        self.list.iter().filter(|s| s.is_jump())
+    }
+
+    /// Whether `p` is on a jump's gap or the `run_up` metres of road before
+    /// its lip - where a car at rest could not reach the speed to clear it.
+    pub(crate) fn before_jump(&self, p: Vec2, run_up: f32) -> bool {
+        self.jumps().any(|jump| {
+            let on_gap = jump.locate(p).is_some_and(|at| {
+                at.s >= 0.0 && at.s < jump.length() + 2.0 && at.lateral.abs() < at.extent + 2.0
+            });
+            // The road leading up to it, as it bends: the carriageway and a
+            // little either side, where a car would be put down.
+            let reach = HALF_WIDTH + 3.0;
+            on_gap
+                || jump.run_up.windows(2).any(|pair| {
+                    let ((a, back), (b, _)) = (pair[0], pair[1]);
+                    let d = b - a;
+                    let t = ((p - a).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    back + d.length() * t < run_up && p.distance(a + d * t) < reach
+                })
+        })
     }
 
     /// How much of the daylight a point of the circuit at arc length `s`
@@ -257,7 +297,13 @@ pub(crate) fn ground_across(terrain: &Terrain, section: &CrossSection) -> [f32; 
     [h(section.pos - side), h(section.pos), h(section.pos + side)]
 }
 
-/// Whether the natural ground at `p` is under the water plane.
+/// Whether the natural ground at `p` is under water: the lake plane, or a
+/// river's surface.
 pub(crate) fn wet(terrain: &Terrain, p: Vec2) -> bool {
+    terrain.natural_height(p.x, p.y) < terrain.water_surface(p.x, p.y) - 0.2
+}
+
+/// Whether the natural ground at `p` is under the lake plane.
+pub(crate) fn in_lake(terrain: &Terrain, p: Vec2) -> bool {
     terrain.natural_height(p.x, p.y) < WATER_LEVEL - 0.2
 }

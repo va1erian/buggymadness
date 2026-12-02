@@ -243,6 +243,11 @@ pub(crate) fn circuit_stations(
     // profile does, and blurs and both envelopes never undershoot it.
     heights = smooth_cyclic(&heights, 2, 2);
     relax_grade_closed(&mut heights, &xz, &grades);
+    // Over a river the road keeps its height on a cone of its own, put on
+    // last: a crossing is a few stations wide, and the blurs would have
+    // taken it down.
+    let crossings = river_crossings(terrain, &xz);
+    hold_over_rivers(&mut heights, &crossings);
 
     // Start on the straightest stretch well clear of every set piece and
     // town.
@@ -257,7 +262,12 @@ pub(crate) fn circuit_stations(
     let straightest = |candidates: &mut dyn Iterator<Item = usize>| {
         candidates.min_by(|&a, &b| bend(a).total_cmp(&bend(b)).then(a.cmp(&b)))
     };
-    let clear = |i: usize| zones.iter().all(|z| !z.contains(xz[i], START_CLEAR));
+    let clear = |i: usize| {
+        zones.iter().all(|z| !z.contains(xz[i], START_CLEAR))
+            && crossings
+                .iter()
+                .all(|c| xz[c.first].distance(xz[i]) > START_CLEAR)
+    };
     // Failing that, at least outside them all: a town straddling the start
     // would have its main street split across the seam.
     let start = straightest(&mut (0..n).filter(|&i| clear(i)))
@@ -382,7 +392,27 @@ pub(crate) fn stamp_circuit(
     let mut towns = keep_paved(&sections);
     // The set pieces are paved and carry no tunnel or bridge either.
     towns.extend(zone_spans(&sections, &along, zones));
-    let planned = crate::world::structures::plan(terrain, &sections, &towns);
+    // The crossings the stations were held over as jumps, not bridges.
+    let ring: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
+    let jump_sites: Vec<Vec2> = river_crossings(terrain, &ring)
+        .iter()
+        .filter(|c| c.jumpable)
+        .map(|c| ring[c.first])
+        .collect();
+    let planned = crate::world::structures::plan(terrain, &sections, &towns, &jump_sites);
+    let jumps: Vec<(usize, usize)> = planned
+        .iter()
+        .filter(|(kind, _, _)| *kind == StructureKind::Jump)
+        .map(|&(_, first, last)| (first, last))
+        .collect();
+    let river_bridges: Vec<(usize, usize)> = planned
+        .iter()
+        .filter(|(kind, _, _)| matches!(kind, StructureKind::Bridge { .. }))
+        .map(|&(_, first, last)| (first, last))
+        .collect();
+    let mut sections = sections;
+    hold_bridges_over_rivers(terrain, &mut sections, &river_bridges);
+    build_ramps(&mut sections, &jumps);
     // A structure is paved, with a little approach either side.
     let mut paved = towns;
     let mut held: Vec<Option<u8>> = vec![None; sections.len()];
@@ -391,6 +421,7 @@ pub(crate) fn stamp_circuit(
         let earthwork = match kind {
             StructureKind::Tunnel => ROAD_CUT,
             StructureKind::Bridge { .. } => ROAD_BRIDGE,
+            StructureKind::Jump => ROAD_GAP,
         };
         for slot in &mut held[first..=last] {
             *slot = Some(earthwork);

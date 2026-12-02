@@ -90,6 +90,21 @@ fn fits(terrain: &Terrain, building: &Building, roads: &[Road], placed: &[Buildi
     {
         return false;
     }
+    // A river can run between the corners: look over the whole footprint,
+    // every few metres, for one.
+    let steps = |half: f32| (half / 3.0).ceil().max(1.0) as usize;
+    let (across, along) = (steps(building.half.x), steps(building.half.y));
+    for i in 0..=across {
+        for j in 0..=along {
+            let (u, v) = (i as f32 / across as f32, j as f32 / along as f32);
+            let p = corners[0]
+                .lerp(corners[1], u)
+                .lerp(corners[3].lerp(corners[2], u), v);
+            if terrain.near_river(p, 2.0) {
+                return false;
+            }
+        }
+    }
     let mut lowest = f32::MAX;
     let mut highest = f32::MIN;
     for p in &points {

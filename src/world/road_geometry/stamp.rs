@@ -81,6 +81,11 @@ pub(super) fn stamp_edge(
 /// bridge's deck - with the earthwork class each is recorded as: those are
 /// stamped across the carriageway alone, with only
 /// [`crate::world::structures::NARROW_MARGIN`] of embankment.
+/// The earthwork a `held` section is given in [`stamp_sections`] where it
+/// spans a jump's gap: nothing is stamped there at all, so the ground stays
+/// as it was and the river runs on through it.
+pub(crate) const ROAD_GAP: u8 = u8::MAX;
+
 pub(crate) fn stamp_sections(
     terrain: &Terrain,
     mut sections: Vec<CrossSection>,
@@ -112,9 +117,11 @@ pub(crate) fn stamp_sections(
         let original = terrain.height(section.pos.x, section.pos.y);
         let cutfill = section.height - original;
         margins.push(embankment_margin_for(cutfill));
-        let earthwork = if let Some(earthwork) = held_at(i) {
+        let earthwork = if let Some(earthwork) = held_at(i).filter(|&e| e != ROAD_GAP) {
             earthwork
-        } else if terrain.is_underwater(section.pos.x, section.pos.y) {
+        } else if held_at(i) == Some(ROAD_GAP) {
+            ROAD_FLAT
+        } else if terrain.is_under_lake(section.pos.x, section.pos.y) {
             ROAD_BRIDGE
         } else if cutfill > CUT_FILL_THRESHOLD {
             ROAD_FILL
@@ -146,7 +153,7 @@ pub(crate) fn stamp_sections(
         .into_iter()
         .enumerate()
         .map(|(i, margin)| {
-            if held_at(i).is_some() {
+            if held_at(i).is_some_and(|e| e != ROAD_GAP) {
                 crate::world::structures::NARROW_MARGIN
             } else {
                 margin
@@ -211,6 +218,9 @@ pub(crate) fn stamp_sections(
 
     for (i, pair) in sections.windows(2).enumerate() {
         let (a, b) = (&pair[0], &pair[1]);
+        if held_at(i) == Some(ROAD_GAP) && held_at(i + 1) == Some(ROAD_GAP) {
+            continue;
+        }
         for pos in cells_around(a.pos.min(b.pos), a.pos.max(b.pos)) {
             let Some((t, lateral)) = strip_coordinates(pos, a, b) else {
                 continue;

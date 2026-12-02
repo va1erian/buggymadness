@@ -12,7 +12,7 @@ use super::*;
 /// testing altogether. So there is no "test but do not write" pass available
 /// here - transparent surfaces write depth like everything else and are simply
 /// drawn last.
-fn pipeline(depth: bool) -> PipelineParams {
+pub(super) fn pipeline(depth: bool) -> PipelineParams {
     PipelineParams {
         depth_test: if depth {
             Comparison::LessOrEqual
@@ -31,7 +31,12 @@ fn pipeline(depth: bool) -> PipelineParams {
 
 /// Compiles a material, reporting rather than panicking on failure so a driver
 /// that dislikes one shader does not take the whole game down.
-fn compile(name: &str, vertex: &str, fragment: &str, params: MaterialParams) -> Option<Material> {
+pub(super) fn compile(
+    name: &str,
+    vertex: &str,
+    fragment: &str,
+    params: MaterialParams,
+) -> Option<Material> {
     if !matches!(
         unsafe { get_internal_gl() }.quad_context.info().backend,
         Backend::OpenGl

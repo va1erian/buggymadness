@@ -75,8 +75,9 @@ impl Vehicle {
         // How deep the hull is: 0 as it touches the surface, 1 once it is a full
         // body height under.
         let hull = self.pos.y + CHASSIS_CENTRE.y;
+        let water = terrain.water_surface(self.pos.x, self.pos.z);
         self.submersion = if terrain.is_underwater(self.pos.x, self.pos.z) {
-            ((WATER_LEVEL - hull) / (CHASSIS_HALF.y * 2.0) + 0.5).clamp(0.0, 1.0)
+            ((water - hull) / (CHASSIS_HALF.y * 2.0) + 0.5).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -90,8 +91,13 @@ impl Vehicle {
         *force +=
             Vec3::Y * (tuning.mass * tuning.gravity * tuning.water_buoyancy * self.submersion);
         *force -= Vec3::Y * (self.vel.y * tuning.water_heave_damping * self.submersion);
-        *force -= self.vel
-            * ((speed * tuning.water_drag_quadratic + tuning.water_drag_linear) * self.submersion);
+        // Drag is against the water, which in a river is running: a buggy
+        // stalled mid-stream is carried along with it.
+        let current = terrain.current(self.pos.x, self.pos.z);
+        let relative = self.vel - Vec3::new(current.x, 0.0, current.y);
+        let flow = relative.length();
+        *force -= relative
+            * ((flow * tuning.water_drag_quadratic + tuning.water_drag_linear) * self.submersion);
     }
 
     /// Mid-air attitude control, the Motocross Madness trick: with no wheels on

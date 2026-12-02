@@ -123,6 +123,10 @@ pub struct Ribbon {
     /// [`Kind::Cover`], at the natural ground's height, and the terrain under
     /// it is cut away as usual.
     covered: Vec<bool>,
+    /// Per strip, whether it is a jump's gap: covered, and with no
+    /// carriageway drawn over it at all - the ground under it is all there
+    /// is.
+    gaps: Vec<bool>,
 }
 
 /// Where a point sits on a race ribbon: see [`Ribbon::locate`].

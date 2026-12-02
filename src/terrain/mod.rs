@@ -259,6 +259,9 @@ pub struct Terrain {
     /// The race circuit's tunnels and bridges, the forks where side roads
     /// leave it, and their walls. Empty without a circuit.
     structures: Structures,
+    /// The rivers with water in them, carved into the field - see
+    /// [`crate::world::watercourses`].
+    watercourses: crate::world::watercourses::Watercourses,
 }
 
 impl Terrain {
@@ -311,6 +314,11 @@ impl Terrain {
     /// The circuit's tunnels, bridges and forks.
     pub(crate) fn structures(&self) -> &Structures {
         &self.structures
+    }
+
+    /// The rivers with water in them.
+    pub(crate) fn watercourses(&self) -> &crate::world::watercourses::Watercourses {
+        &self.watercourses
     }
 
     /// How big this world's natural features are.

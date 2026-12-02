@@ -61,6 +61,10 @@ impl Vehicle {
             return;
         }
         if terrain.ground(self.pos.x, self.pos.z, self.pos.y) < WATER_LEVEL + SAFE_GROUND_CLEARANCE
+            || terrain.near_river(Vec2::new(self.pos.x, self.pos.z), 4.0)
+            || terrain
+                .structures()
+                .before_jump(Vec2::new(self.pos.x, self.pos.z), JUMP_RUN_UP)
         {
             return;
         }

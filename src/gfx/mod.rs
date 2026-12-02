@@ -22,6 +22,7 @@ mod materials;
 mod meshes;
 mod passes;
 mod retained;
+mod rivers;
 mod targets;
 
 use lighting::to_color;
@@ -151,6 +152,9 @@ pub struct Renderer {
     depth: Option<Material>,
     sky: Option<Material>,
     water: Option<Material>,
+    river: Option<Material>,
+    /// The rivers' strips - see [`rivers`] - built for one world's seed.
+    rivers: Option<rivers::RiverMeshes>,
     /// Sun's-eye depth buffer, written each frame by [`Renderer::shadow_pass`].
     shadow_map: RenderTarget,
     /// The world seen from the camera mirrored in the water plane, written by
@@ -253,6 +257,8 @@ impl Renderer {
             depth: build_depth_material(),
             sky: build_sky_material(),
             water: build_water_material(),
+            river: rivers::build_river_material(),
+            rivers: None,
             shadow_map,
             reflection,
             reflection_ready: false,

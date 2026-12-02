@@ -20,19 +20,37 @@ const GAP_BRIDGE_DROP: f32 = 2.0;
 const START_CLEAR: f32 = 160.0;
 /// Clear road kept between a structure and a town's main street, in metres.
 const TOWN_CLEAR: f32 = 70.0;
-/// Most of each kind one lap gets, the longest kept.
+/// Most of each kind one lap gets, the longest kept. A crossing of water is
+/// built whatever the count.
 const MAX_TUNNELS: usize = 3;
 const MAX_BRIDGES: usize = 4;
+/// Longest gap over a river, bank to bank along the road, that the circuit
+/// jumps rather than bridges, in metres. At the field's pace (well over
+/// 20 m/s on the circuit) the kicker throws a car twice as far.
+pub(crate) const JUMP_MAX_GAP: f32 = 15.0;
+/// How far past a river's water its banks reach, for a jump's gap to clear
+/// them, in metres.
+const BANK_REACH: f32 = 1.5;
+/// How near a crossing's water must come to a jump site to be that jump,
+/// in metres.
+const JUMP_SITE_REACH: f32 = 10.0;
+/// Sections of road either side of a jump its ramps take up - about the
+/// longer ramp's length.
+const JUMP_ROOM: usize = 9;
 
 /// The tunnels and bridges for a closed loop of circuit cross-sections (the
 /// last a copy of the first), kept clear of the start and of the arc-length
 /// spans in `avoid` (the towns' main streets): each as its kind and its
 /// first and last section index. Read against the natural ground - call it
-/// before the circuit is stamped.
+/// before the circuit is stamped. `jump_sites` are where the road was laid
+/// to jump a river rather than bridge it (see
+/// `road_geometry::river_crossings`): a crossing there is a jump if it is
+/// narrow enough, a bridge anywhere else.
 pub(crate) fn plan(
     terrain: &Terrain,
     sections: &[CrossSection],
     avoid: &[(f32, f32)],
+    jump_sites: &[Vec2],
 ) -> Vec<(Kind, usize, usize)> {
     let n = sections.len();
     if n < 8 {
@@ -43,6 +61,7 @@ pub(crate) fn plan(
     let mut cover = Vec::with_capacity(n);
     let mut drop = Vec::with_capacity(n);
     let mut water = Vec::with_capacity(n);
+    let mut lake = Vec::with_capacity(n);
     for section in sections {
         let ground = ground_across(terrain, section);
         let lowest = ground.iter().cloned().fold(f32::INFINITY, f32::min);
@@ -50,12 +69,13 @@ pub(crate) fn plan(
         cover.push(lowest - section.height);
         drop.push(section.height - highest);
         water.push(wet(terrain, section.pos));
+        lake.push(in_lake(terrain, section.pos));
     }
 
+    let off_start = |a: f32, b: f32| a > START_CLEAR && b < length - START_CLEAR;
     let clear = |first: usize, last: usize| {
         let (a, b) = (along[first], along[last]);
-        a > START_CLEAR
-            && b < length - START_CLEAR
+        off_start(a, b)
             && avoid
                 .iter()
                 .all(|&(lo, hi)| b < lo - TOWN_CLEAR || a > hi + TOWN_CLEAR)
@@ -67,45 +87,119 @@ pub(crate) fn plan(
         |i| cover[i] >= GAP_TUNNEL_COVER,
         MIN_TUNNEL,
     );
-    let bridges = runs(
+    type Runs = Vec<(usize, usize)>;
+    let (wet_runs, dry_runs): (Runs, Runs) = runs(
         &along,
         |i| drop[i] >= BRIDGE_DROP || water[i],
         |i| drop[i] >= GAP_BRIDGE_DROP || water[i],
-        MIN_BRIDGE,
-    );
-    let mut out: Vec<(Kind, usize, usize)> = Vec::new();
+        0.0,
+    )
+    .into_iter()
+    .partition(|&(a, b)| (a..=b).any(|i| water[i] && !lake[i]));
+    // Over dry ground or a lake (whose level a causeway does not change),
+    // only a long enough span clear of the start and the towns.
+    let dry_runs: Vec<(usize, usize)> = dry_runs
+        .into_iter()
+        .filter(|&(a, b)| along[b] - along[a] >= MIN_BRIDGE)
+        .collect();
+    // Each entry: its kind, first and last section, and whether it must be
+    // built - a crossing of water, which a fill would dam.
+    let mut out: Vec<(Kind, usize, usize, bool)> = Vec::new();
     let mut keep = |found: Vec<(usize, usize)>, kind: &dyn Fn(usize, usize) -> Kind, most| {
         let mut found: Vec<(usize, usize)> =
             found.into_iter().filter(|&(a, b)| clear(a, b)).collect();
         found.sort_by(|x, y| (along[y.1] - along[y.0]).total_cmp(&(along[x.1] - along[x.0])));
         found.truncate(most);
-        out.extend(found.into_iter().map(|(a, b)| (kind(a, b), a, b)));
+        out.extend(found.into_iter().map(|(a, b)| (kind(a, b), a, b, false)));
     };
     keep(tunnels, &|_, _| Kind::Tunnel, MAX_TUNNELS);
     keep(
-        bridges,
+        dry_runs,
         &|a, b| Kind::Bridge {
             over_water: water[a..=b].iter().any(|&w| w),
         },
         MAX_BRIDGES,
     );
-    out.sort_by_key(|&(_, a, _)| a);
+    // Over a river, always - a fill would dam it.
+    for (a, b) in wet_runs {
+        let river = |i: usize| water[i] && !lake[i];
+        let wa = (a..=b).find(|&i| river(i)).unwrap_or(a);
+        let wb = (a..=b).rev().find(|&i| river(i)).unwrap_or(b);
+        // A jump spans bank to bank: out to where the river's banks end,
+        // and a section on.
+        let banked = |i: usize| {
+            let p = sections[i].pos;
+            terrain.watercourses().at(p, BANK_REACH).is_some()
+        };
+        let mut ja = wa.saturating_sub(1);
+        while ja > 0 && banked(ja) {
+            ja -= 1;
+        }
+        let mut jb = (wb + 1).min(n - 1);
+        while jb + 1 < n && banked(jb) {
+            jb += 1;
+        }
+        let jump = !lake[a..=b].iter().any(|&l| l)
+            && along[jb] - along[ja] <= JUMP_MAX_GAP
+            && along[b] - along[a] <= JUMP_MAX_GAP + 6.0
+            && (wa..=wb).any(|i| {
+                jump_sites
+                    .iter()
+                    .any(|j| j.distance(sections[i].pos) < JUMP_SITE_REACH)
+            })
+            && clear(ja.saturating_sub(JUMP_ROOM), (jb + JUMP_ROOM).min(n - 1));
+        if jump {
+            out.push((Kind::Jump, ja, jb, true));
+            continue;
+        }
+        // A long viaduct the river is only part of is held to the river
+        // where it would reach the start or a town.
+        let (mut a, mut b) = if clear(a, b) { (a, b) } else { (ja, jb) };
+        while along[b] - along[a] < MIN_BRIDGE && (a > 0 || b + 1 < n) {
+            a = a.saturating_sub(1);
+            b = (b + 1).min(n - 1);
+        }
+        out.push((Kind::Bridge { over_water: true }, a, b, true));
+    }
+    out.sort_by_key(|&(_, a, _, _)| a);
     // A bridge straight out of a tunnel mouth (or into one) would need the
-    // portal to stand on the deck: keep whichever is longer.
-    let mut kept: Vec<(Kind, usize, usize)> = Vec::new();
+    // portal to stand on the deck: keep whichever must be built, or else the
+    // longer. Two crossings of water that meet become one bridge.
+    let mut kept: Vec<(Kind, usize, usize, bool)> = Vec::new();
     for item in out {
-        if let Some(last) = kept.last() {
+        if let Some(last) = kept.last_mut() {
             if along[item.1] - along[last.2] < 30.0 {
-                if along[item.2] - along[item.1] > along[last.2] - along[last.1] {
-                    kept.pop();
-                } else {
-                    continue;
+                match (last.3, item.3) {
+                    (true, true) => {
+                        if item.1 <= last.2 + JUMP_ROOM {
+                            *last = (
+                                Kind::Bridge { over_water: true },
+                                last.1,
+                                last.2.max(item.2),
+                                true,
+                            );
+                            continue;
+                        }
+                    }
+                    (true, false) => continue,
+                    (false, true) => {
+                        kept.pop();
+                    }
+                    (false, false) => {
+                        if along[item.2] - along[item.1] > along[last.2] - along[last.1] {
+                            kept.pop();
+                        } else {
+                            continue;
+                        }
+                    }
                 }
             }
         }
         kept.push(item);
     }
-    kept
+    kept.into_iter()
+        .map(|(kind, a, b, _)| (kind, a, b))
+        .collect()
 }
 
 /// Maximal runs of sections where `qualifies` holds, with gaps shorter than

@@ -268,12 +268,27 @@ impl Renderer {
 
     /// Draws the lake surface: a camera-following grid displaced by travelling
     /// waves, shaded with a Fresnel mix of the water body and the planar
-    /// reflection filled in by [`Renderer::begin_reflection`].
+    /// reflection filled in by [`Renderer::begin_reflection`] - and then the
+    /// rivers' running water (see [`super::rivers`]).
     ///
     /// The camera is needed whole, not just its position: the shader projects
     /// bent reflection rays back onto the reflection buffer, which means it
     /// needs the matrix that buffer was rendered with.
     pub fn draw_water(
+        &mut self,
+        terrain: &Terrain,
+        camera: &Camera3D,
+        time: f32,
+        sun: Vec3,
+        palette: &SkyPalette,
+        fog_range: Vec2,
+    ) {
+        self.draw_lake(terrain, camera, time, sun, palette, fog_range);
+        self.draw_rivers(terrain, camera, time, sun, palette, fog_range);
+    }
+
+    /// The lake half of [`Self::draw_water`].
+    fn draw_lake(
         &mut self,
         terrain: &Terrain,
         camera: &Camera3D,

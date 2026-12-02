@@ -113,6 +113,7 @@ fn course_over(route: Route) -> Course {
         start_heading: 0.0,
         route,
         start_s: GRID_DEPTH,
+        jumps: Vec::new(),
     }
 }
 

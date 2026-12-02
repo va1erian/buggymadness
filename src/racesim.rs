@@ -34,11 +34,23 @@ pub struct LapReport {
 /// The steepest the stamped road climbs or falls over any `span` metres of
 /// centreline, and where: what the driver actually feels, after the profile
 /// has been relaxed, splined, stamped and read back through the overlay.
+/// Over a jump - its gap, and the ramps' drops into it - the car is in the
+/// air, so nothing there counts.
 pub fn steepest(terrain: &Terrain, route: &crate::route::Route, span: f32) -> (f32, Vec2) {
     let mut worst = (0.0f32, Vec2::ZERO);
     let mut s = 0.0;
+    let airborne = |p: Vec2| {
+        terrain.structures().jumps().any(|j| {
+            j.locate(p)
+                .is_some_and(|at| at.s > -span && at.s < j.length() + span)
+        })
+    };
     while s < route.length() {
         let (a, b) = (route.at(s).0, route.at(s + span).0);
+        if airborne(a) || airborne(b) {
+            s += 2.0;
+            continue;
+        }
         let grade =
             (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs() / a.distance(b).max(1e-3);
         if grade > worst.0 {

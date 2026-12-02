@@ -136,7 +136,10 @@ pub(super) fn canopy(
     /// How much of the ground a full roll of trees hides, seen at a
     /// distance and from the side: far more than their footprint.
     const HIDES: f32 = 0.7;
-    if height < WATER_LEVEL + 0.6 || steepness > TREE_STEEPNESS {
+    if height < WATER_LEVEL + 0.6
+        || steepness > TREE_STEEPNESS
+        || terrain.near_river(Vec2::new(x, z), 1.5)
+    {
         return None;
     }
     let biome = terrain.field().biome();

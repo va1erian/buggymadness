@@ -41,23 +41,51 @@ fn approach(terrain: &Terrain, from: Vec2, at: Vec3, back: f32) -> String {
 pub(crate) fn structure_stats(seed: u64, count: u64) {
     let (mut tunnels, mut bridges, mut forks, mut joined) = (0, 0, 0, 0);
     let mut closed_streets = 0;
+    let mut jumps = 0;
     let mut seeds_with = [0; 3];
     let mut features = 0;
     for seed in seed..seed + count.max(1) {
         let terrain = Terrain::new(seed);
         let structures = terrain.structures();
         println!(
-            "seed {seed}: {} tunnels, {} bridges, {} forks, {} closed town streets",
+            "seed {seed}: {} tunnels, {} bridges, {} jumps, {} forks, {} closed town streets",
             structures.tunnels().count(),
             structures.bridges().count(),
+            structures.jumps().count(),
             structures.forks.len(),
             structures.closed_streets.len()
         );
+        let rivers = terrain.watercourses();
+        let widest = rivers
+            .rivers
+            .iter()
+            .flat_map(|r| &r.points)
+            .map(|p| p.half_width * 2.0)
+            .fold(0.0, f32::max);
+        println!(
+            "  {} rivers, {:.1} km of running water, up to {widest:.0} m wide",
+            rivers.rivers.len(),
+            rivers.total_length() / 1000.0
+        );
+        if let Some(mouth) = rivers
+            .rivers
+            .iter()
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+        {
+            let p = mouth.points[mouth.points.len() / 2];
+            println!(
+                "    longest, from above: --seed {seed} --spawn-at {:.0},{:.0},{:.0},-135,-30",
+                p.pos.x + 40.0,
+                p.surface + 45.0,
+                p.pos.y + 40.0
+            );
+        }
         for structure in &structures.list {
             let label = match structure.kind {
                 Kind::Tunnel => "tunnel",
                 Kind::Bridge { over_water: true } => "bridge over water",
                 Kind::Bridge { over_water: false } => "bridge",
+                Kind::Jump => "jump",
             };
             let first = &structure.sections[0];
             let mid = &structure.sections[structure.sections.len() / 2];
@@ -76,6 +104,13 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 "    drive in: --seed {seed} {}",
                 approach(&terrain, first.pos, target, 60.0)
             );
+            if structure.is_jump() {
+                let lip = Vec3::new(first.pos.x, first.height + 1.0, first.pos.y);
+                println!(
+                    "    up to the lip: --seed {seed} {}",
+                    approach(&terrain, first.pos, lip, 22.0)
+                );
+            }
             if structure.is_tunnel() {
                 let n = structure.sections.len();
                 let (from, to) = (&structure.sections[n / 3], &structure.sections[n - 1]);
@@ -162,6 +197,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
         }
         tunnels += structures.tunnels().count();
         bridges += structures.bridges().count();
+        jumps += structures.jumps().count();
         forks += structures.forks.len();
         closed_streets += structures.closed_streets.len();
         seeds_with[0] += usize::from(structures.tunnels().count() > 0);
@@ -170,7 +206,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
     }
     if count > 1 {
         println!(
-            "{count} seeds: {tunnels} tunnels (on {} seeds), {bridges} bridges (on {}), {forks} forks (on {}, {joined} joining a road)",
+            "{count} seeds: {tunnels} tunnels (on {} seeds), {bridges} bridges (on {}), {jumps} jumps, {forks} forks (on {}, {joined} joining a road)",
             seeds_with[0], seeds_with[1], seeds_with[2]
         );
         println!("{features} set pieces, {closed_streets} closed town streets");

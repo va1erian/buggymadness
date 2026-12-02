@@ -262,7 +262,7 @@ pub(super) fn scatter(
             continue;
         }
         let height = terrain.height(x, z);
-        if height < WATER_LEVEL + 0.6 {
+        if height < WATER_LEVEL + 0.6 || terrain.near_river(Vec2::new(x, z), 1.5) {
             continue;
         }
         let steepness = terrain.steepness(x, z);
@@ -278,7 +278,10 @@ pub(super) fn scatter(
         if steepness > TREE_STEEPNESS {
             prop = Prop::Boulder;
         }
-        if matches!(prop, Prop::Reeds) && height > WATER_LEVEL + 4.0 {
+        if matches!(prop, Prop::Reeds)
+            && height > WATER_LEVEL + 4.0
+            && !terrain.near_river(Vec2::new(x, z), 5.0)
+        {
             prop = Prop::GrassClump;
         }
         let is_tree = matches!(prop, Prop::Tree | Prop::Conifer);

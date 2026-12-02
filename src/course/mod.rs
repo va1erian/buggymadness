@@ -8,7 +8,7 @@
 
 use macroquad::math::{Vec2, Vec3};
 
-use crate::config::{FLAG_PICKUP_HEIGHT, FLAG_PICKUP_RADIUS};
+use crate::config::{FLAG_PICKUP_HEIGHT, FLAG_PICKUP_RADIUS, JUMP_RUN_UP};
 use crate::route::{self, Route};
 use crate::terrain::Terrain;
 
@@ -76,6 +76,35 @@ pub struct Course {
     pub route: Route,
     /// Where the start line sits along `route`, in metres.
     pub start_s: f32,
+    /// The stretches along `route` taken up by a jump - its gap and the run
+    /// up to it - in metres, on two laps' worth of arc length: a car is never
+    /// put back down in one, where it could not reach the speed to clear it.
+    jumps: Vec<(f32, f32)>,
+}
+
+/// How far past a jump's landing a checkpoint is kept, in metres: over the
+/// gap a car flies too high to take one.
+const JUMP_FLAG_CLEAR: f32 = 12.0;
+
+/// The stretches of `route` a jump takes up, from [`JUMP_RUN_UP`] before its
+/// lip to just past its landing - see [`Course`]'s `jumps`.
+fn jump_spans(route: &Route, terrain: &Terrain) -> Vec<(f32, f32)> {
+    let length = route.length();
+    let mut spans = Vec::new();
+    for jump in terrain.structures().jumps() {
+        let ends = jump.sections_ends();
+        let lip = route.nearest(ends[0].pos, 0.0, length);
+        // A race run on the road network rather than the circuit never
+        // comes to the circuit's jumps.
+        if route.at(lip).0.distance(ends[0].pos) > 4.0 {
+            continue;
+        }
+        let landing = route.nearest(ends[1].pos, lip, lip + 60.0);
+        for lap in [0.0, length] {
+            spans.push((lap + lip - JUMP_RUN_UP, lap + landing + 2.0));
+        }
+    }
+    spans
 }
 
 /// Arc lengths along `route` of every checkpoint, in order, for a race that
@@ -129,9 +158,17 @@ impl Course {
     /// The race laid out along `route`.
     fn on_route(route: Route, terrain: &Terrain) -> Self {
         let start_s = GRID_DEPTH;
+        let jumps = jump_spans(&route, terrain);
         let flags = checkpoint_stops(&route, start_s)
             .into_iter()
             .map(|s| {
+                // Not on a jump's ramps or over its gap, where a flying car
+                // would pass over it: just past the landing instead.
+                let s = jumps
+                    .iter()
+                    .map(|&(from, to)| (from + JUMP_RUN_UP - 16.0, to + JUMP_FLAG_CLEAR))
+                    .find(|&(from, to)| s > from && s < to)
+                    .map_or(s, |(_, to)| to);
                 let at = route.at(s).0;
                 Flag {
                     pos: Vec3::new(at.x, terrain.height(at.x, at.y), at.y),
@@ -153,6 +190,7 @@ impl Course {
             start_heading: crate::vehicle::heading_towards(forward.x, forward.y),
             route,
             start_s,
+            jumps,
         }
     }
 
@@ -235,8 +273,14 @@ impl Course {
         } else {
             self.flags[next - 1].route_s
         };
-        let s = route.nearest(pos, lo, self.flags.get(next)?.route_s) - 6.0;
-        let (at, dir) = route.at(s.max(lo));
+        let s = (route.nearest(pos, lo, self.flags.get(next)?.route_s) - 6.0).max(lo);
+        // Never on a jump's run-up: from there it cannot be cleared.
+        let s = self
+            .jumps
+            .iter()
+            .find(|&&(from, to)| s > from && s < to)
+            .map_or(s, |&(from, _)| from);
+        let (at, dir) = route.at(s);
         Some((at, crate::vehicle::heading_towards(dir.x, dir.y)))
     }
 

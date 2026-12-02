@@ -239,8 +239,10 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
                 } else {
                     Kind::Road
                 };
-                for piece in subtract(&cell, &earlier_road) {
-                    soup.add(kind, clip::clip_to_rect(&piece, tile_min, tile_max));
+                if !ribbon.is_gap(row) {
+                    for piece in subtract(&cell, &earlier_road) {
+                        soup.add(kind, clip::clip_to_rect(&piece, tile_min, tile_max));
+                    }
                 }
                 // The ground over (or under) the carriageway, too.
                 if covered {
