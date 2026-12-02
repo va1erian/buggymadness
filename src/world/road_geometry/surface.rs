@@ -78,6 +78,9 @@ pub(crate) const ROAD_BRIDGE: u8 = 13;
 pub(crate) enum Pavement {
     Tarmac,
     Dirt,
+    /// A town's street: tarmac to the tyres, and drawn as asphalt like the
+    /// circuit's own, only lighter (see `world_fragment`).
+    Street,
 }
 
 /// How far a dirt road's surface classes sit above their tarmac
@@ -86,8 +89,15 @@ pub(crate) enum Pavement {
 const DIRT_OFFSET: u8 = 4;
 /// [`ROAD_FLAT`], on dirt.
 pub(crate) const DIRT_FLAT: u8 = ROAD_FLAT + DIRT_OFFSET;
-/// [`ROAD_BRIDGE`], on dirt - the last road class.
+/// [`ROAD_BRIDGE`], on dirt.
 pub(crate) const DIRT_BRIDGE: u8 = ROAD_BRIDGE + DIRT_OFFSET;
+/// How far a town street's surface classes sit above their tarmac
+/// counterparts: `STREET_FLAT`..=`STREET_BRIDGE` (`18..=21`).
+const STREET_OFFSET: u8 = 8;
+/// [`ROAD_FLAT`], as a town street.
+pub(crate) const STREET_FLAT: u8 = ROAD_FLAT + STREET_OFFSET;
+/// [`ROAD_BRIDGE`], as a town street - the last road class.
+pub(crate) const STREET_BRIDGE: u8 = ROAD_BRIDGE + STREET_OFFSET;
 
 /// The surface class for a road station of earthwork class `earthwork`
 /// (one of the `ROAD_*` constants) paved with `pavement`.
@@ -95,6 +105,7 @@ pub(crate) fn road_class(earthwork: u8, pavement: Pavement) -> u8 {
     match pavement {
         Pavement::Tarmac => earthwork,
         Pavement::Dirt => earthwork + DIRT_OFFSET,
+        Pavement::Street => earthwork + STREET_OFFSET,
     }
 }
 
@@ -103,6 +114,7 @@ pub(crate) fn pavement(surface_class: u8) -> Option<Pavement> {
     match surface_class {
         ROAD_FLAT..=ROAD_BRIDGE => Some(Pavement::Tarmac),
         DIRT_FLAT..=DIRT_BRIDGE => Some(Pavement::Dirt),
+        STREET_FLAT..=STREET_BRIDGE => Some(Pavement::Street),
         _ => None,
     }
 }
@@ -112,9 +124,13 @@ pub(crate) fn pavement(surface_class: u8) -> Option<Pavement> {
 pub(crate) fn earthwork(surface_class: u8) -> u8 {
     match surface_class {
         DIRT_FLAT..=DIRT_BRIDGE => surface_class - DIRT_OFFSET,
+        STREET_FLAT..=STREET_BRIDGE => surface_class - STREET_OFFSET,
         other => other,
     }
 }
+
+/// A town street's plain colour: the circuit's asphalt, a shade lighter.
+pub(crate) const STREET_ASPHALT: Vec3 = Vec3::new(0.25, 0.25, 0.26);
 
 /// The chunk mesher's albedo override for a road surface class, or `None`
 /// for anything that isn't one - see `chunks::build_chunk`, the only
@@ -127,6 +143,11 @@ pub(crate) fn earthwork(surface_class: u8) -> u8 {
 /// that ask deliverable without a fragment-shader rewrite, not the whole
 /// thing.
 pub(crate) fn albedo_tint(surface_class: u8) -> Option<Vec3> {
+    if pavement(surface_class) == Some(Pavement::Street) {
+        // The circuit's asphalt (`world_fragment`'s `track_base`), lighter:
+        // the shader's street grain is laid over this.
+        return Some(STREET_ASPHALT);
+    }
     match earthwork(surface_class) {
         ROAD_FLAT => Some(Vec3::new(0.42, 0.40, 0.36)), // packed gravel
         ROAD_CUT => Some(Vec3::new(0.34, 0.33, 0.32)),  // exposed rock face
@@ -181,11 +202,20 @@ pub(crate) fn albedo_tint(surface_class: u8) -> Option<Vec3> {
 ///   albedo over, rather than having the grain snap at a hard edge the eye
 ///   would catch before the tyres ever did.
 ///
-/// Each class gets its own `0.2`-wide band (`class * 0.2 ..= class * 0.2 +
-/// 0.18`), `weight` scaled to `0.9` of that band's width rather than the
-/// full `0.2` so no floating-point rounding on the boundary between two
-/// adjacent classes' bands can be misread as the wrong one. The whole packed
-/// range (`0.0..=0.78`) sits a clear `0.2` below [`NOT_ROAD_MATERIAL`], so
+/// - whether it is a town street ([`Pavement::Street`]), which the shader
+///   draws as the circuit's asphalt, lighter, rather than as gravel. A
+///   flat street's band sits right after flat tarmac's, so where a street
+///   runs into the circuit the code interpolated between their vertices
+///   never passes through the cut, fill or deck bands (and their strata)
+///   on the way: the bands run flat, flat street, cut, fill, deck, then
+///   the street's own cut, fill and deck.
+///
+/// Each of those eight gets its own `0.1`-wide band (`band * 0.1 ..= band *
+/// 0.1 + 0.09`), `weight` scaled to `0.9` of that band's width rather than
+/// the full `0.1` so no rounding on the boundary between two adjacent bands
+/// (the channel is a byte: a band is about 25 steps of it) can be misread as
+/// the wrong one. The whole packed range (`0.0..=0.79`) sits a clear `0.1`
+/// below [`NOT_ROAD_MATERIAL`], so
 /// `world_fragment`'s `material < 0.9` road/no-road test has margin on both
 /// sides - see `road_material_bands_never_cross_into_not_road_or_each_other`
 /// for the property this relies on, checked exhaustively rather than by eye.
@@ -201,15 +231,20 @@ pub(crate) fn ground_material(sand: f32) -> f32 {
 
 /// Width, in packed value, of one road class's own band - see
 /// [`material_code`].
-pub(super) const MATERIAL_BAND: f32 = 0.2;
+pub(super) const MATERIAL_BAND: f32 = 0.1;
 
 pub(crate) fn material_code(surface_class: u8, weight: f32) -> f32 {
-    let class = match earthwork(surface_class) {
-        ROAD_FLAT => 0.0,
-        ROAD_CUT => 1.0,
-        ROAD_FILL => 2.0,
-        ROAD_BRIDGE => 3.0,
+    let street = pavement(surface_class) == Some(Pavement::Street);
+    let band = match (earthwork(surface_class), street) {
+        (ROAD_FLAT, false) => 0.0,
+        (ROAD_FLAT, true) => 1.0,
+        (ROAD_CUT, false) => 2.0,
+        (ROAD_FILL, false) => 3.0,
+        (ROAD_BRIDGE, false) => 4.0,
+        (ROAD_CUT, true) => 5.0,
+        (ROAD_FILL, true) => 6.0,
+        (ROAD_BRIDGE, true) => 7.0,
         _ => return NOT_ROAD_MATERIAL,
     };
-    (class + weight.clamp(0.0, 1.0) * 0.9) * MATERIAL_BAND
+    (band + weight.clamp(0.0, 1.0) * 0.9) * MATERIAL_BAND
 }

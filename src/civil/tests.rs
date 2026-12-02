@@ -17,7 +17,7 @@ fn every_structure_is_drawn() {
         }
         counts.push(batch.vertex_count());
     }
-    for fork in &structures.forks {
+    for fork in structures.closures() {
         let mut batch = Batcher::new();
         closure::build(&mut batch, &terrain, fork);
         counts.push(batch.vertex_count());

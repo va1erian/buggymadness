@@ -29,7 +29,8 @@
 //! Forks ([`forks`]) are side roads leaving the circuit as if it had been
 //! laid over an existing road network: each runs off to join a network road
 //! where one is near, and is closed a little way in by a barrier the field
-//! cannot pass.
+//! cannot pass. A town's side streets are closed the same way where they
+//! open onto the lap ([`street_closures`]).
 
 use macroquad::math::Vec2;
 
@@ -39,6 +40,7 @@ use crate::terrain::Terrain;
 
 pub(crate) mod forks;
 mod plan;
+pub(crate) mod street_closures;
 mod structure;
 #[cfg(test)]
 mod tests;
@@ -83,13 +85,21 @@ pub(crate) enum Kind {
 pub(crate) struct Structures {
     pub(crate) list: Vec<Structure>,
     pub(crate) forks: Vec<Fork>,
+    /// The towns' side streets, closed where they open onto the lap - the
+    /// same barrier as a fork's, across a street that joins nothing.
+    pub(crate) closed_streets: Vec<Fork>,
     pub(crate) walls: Walls,
 }
 
 impl Structures {
+    /// Every closed road: the forks' side roads, then the towns' streets.
+    pub(crate) fn closures(&self) -> impl Iterator<Item = &Fork> {
+        self.forks.iter().chain(&self.closed_streets)
+    }
+
     /// Raises the walls: a tunnel's lining and the face of each portal, a
     /// bridge's parapets (run on a little past each abutment), and the
-    /// barrier across each fork's side road, verges and all.
+    /// barrier across each closed road, verges and all.
     pub(crate) fn build_walls(&mut self) {
         let mut walls = Walls::default();
         for structure in &self.list {
@@ -141,7 +151,7 @@ impl Structures {
                 }
             }
         }
-        for fork in &self.forks {
+        for fork in self.closures() {
             let c = fork.closure();
             // Out across the verges, which may fall or climb as steeply as
             // an embankment does, to where they meet the ground.
@@ -212,7 +222,7 @@ impl Structures {
                     && at.s > -margin
                     && at.s < structure.length() + margin
             })
-        }) || self.forks.iter().any(|fork| {
+        }) || self.closures().any(|fork| {
             let mouth = fork.closure().pos.distance(fork.sections[0].pos);
             p.distance(fork.sections[0].pos) < mouth + margin
         })
@@ -235,7 +245,7 @@ impl Structures {
             } else {
                 at.s > -margin && at.s < structure.length() + margin
             }
-        }) || self.forks.iter().any(|fork| fork.near_closure(p, margin))
+        }) || self.closures().any(|fork| fork.near_closure(p, margin))
     }
 }
 

@@ -272,7 +272,8 @@ reading the fully-baked `Terrain` those two leave behind (not the bare
     beneath (`neighbouring_chunks_put_the_same_vertices_on_their_shared_seam`). Vertex heights are `Terrain::height` at each
     position - never interpolated - so physics and rendering read one
     surface (`the_drawn_road_surface_matches_the_height_physics_reads`).
-    The ribbon is always packed gravel (or a deck over water): the
+    The ribbon is always packed gravel (or a deck over water), or on a
+    town's side street the circuit's asphalt, a shade lighter: the
     cut/fill classes describe the *embankment*, and drawn along the road
     itself read as bands of rock and earth striping the carriageway, so they
     now colour only the terrain beside it. There is still no texture/UV
@@ -414,7 +415,7 @@ with amber lamps, a "road closed" sign, no-entry signs either side, a taped
 fence across the verges and cones along the circuit's edge across the mouth.
 
 **Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
-along each approach) and fork barriers are wall segments the buggy collides
+along each approach) and the barriers across forks and closed town streets are wall segments the buggy collides
 with as it does with buildings (`vehicle::buildings`), and the chase camera is
 kept inside a tunnel's bore.
 
@@ -445,8 +446,13 @@ becomes a **side street**, paved and stamped like the forks below, each
 running from where it meets the lap outwards. All of a town's streets take
 their height from one function - the lap's own height near it, easing into
 the town's smoothed ground 14-54 m away - so two side streets crossing agree
-on the ground where they meet. The stretch of the circuit inside the grid is
-the town's main street and is kept paved.
+on the ground where they meet. They are stamped as their own surface class
+(`Pavement::Street`: tarmac to the tyres) so the shader draws them as the
+circuit's asphalt, a shade lighter, rather than gravel. Each end of a side
+street that opens onto the lap is closed a little way in with a fork's barrier,
+signs and cones (`structures::street_closures`), solid like a fork's, so the
+field keeps to the lap through town. The stretch of the circuit inside the
+grid is the town's main street and is kept paved.
 
 **Layout** runs once the circuit and the side streets are stamped, so it knows
 how far each road's embankment reaches. Each side of every street - the main

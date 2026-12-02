@@ -40,12 +40,29 @@ pub(crate) fn build(batch: &mut Batcher, terrain: &Terrain) {
         }
         batch.flush();
     }
-    // One mesh per closure, so each is culled on its own.
+    // One mesh per fork's closure, so each is culled on its own...
     for fork in &structures.forks {
         closure::build(batch, terrain, fork);
         batch.flush();
     }
+    // ...but a town's closed streets, always in sight together, share meshes
+    // (as many as the vertex budget asks for): they come town by town, so a
+    // closure far from the last starts the next town's.
+    let mut last: Option<Vec2> = None;
+    for street in &structures.closed_streets {
+        let at = street.closure().pos;
+        if last.is_some_and(|p| p.distance(at) > TOWN_SPAN) {
+            batch.flush();
+        }
+        last = Some(at);
+        closure::build(batch, terrain, street);
+    }
+    batch.flush();
 }
+
+/// Farther apart than this, two closed streets are in different towns, in
+/// metres: wider than a city's grid.
+const TOWN_SPAN: f32 = 450.0;
 
 /// The point `lateral` metres across `section` (along its normal) and `up`
 /// metres over its road height.

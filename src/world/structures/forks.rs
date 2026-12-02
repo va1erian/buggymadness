@@ -346,39 +346,11 @@ impl Context<'_> {
 
         let mut overlay = Overlay::new();
         let sections = road_geometry::stamp_spur(terrain, &stations, &mut overlay);
-        // The barrier stands where the side road's near edge has just cleared
-        // the circuit's: where a point at the side road's edge, on the circuit's
-        // side, is a few metres beyond the circuit's edge.
-        let reach = HALF_WIDTH + road_geometry::SHOULDER + CLOSURE_CLEAR;
-        // The barrier's wall runs out past the verges (see
-        // `Structures::build_walls`): its ends must stay off the circuit too.
-        let closure = sections.iter().position(|section| {
-            [1.0f32, -1.0].iter().all(|&edge| {
-                let corner = section.pos + section.normal * (HALF_WIDTH * edge);
-                let wall_end = section.pos + section.normal * ((section.extent + 1.0) * edge);
-                circuit_points.iter().all(|c| {
-                    c.distance(corner) > reach
-                        && c.distance(wall_end) > HALF_WIDTH + road_geometry::SHOULDER + 1.5
-                })
-            })
-        })?;
+        let closure = closure_at(&sections, circuit_points)?;
         if closure + 4 >= sections.len() {
             return None;
         }
-        // Cones along the circuit's edge wherever it runs across the side road's
-        // carriageway, short of the barrier.
-        let on_spur = |p: Vec2| {
-            sections[..closure].iter().any(|q| {
-                let offset = p - q.pos;
-                offset.dot(q.normal).abs() < HALF_WIDTH
-                    && offset.dot(q.normal.perp()).abs() < road_geometry::CROSS_SECTION_STEP * 0.6
-            })
-        };
-        let cones = (i.saturating_sub(40)..(i + 40).min(circuit.len()))
-            .step_by(2)
-            .map(|k| circuit[k].pos + circuit[k].normal * (side * (HALF_WIDTH + 0.9)))
-            .filter(|&p| on_spur(p))
-            .collect();
+        let cones = mouth_cones(circuit, i, &[side], &sections[..closure]);
         Some(Spur {
             fork: Fork {
                 s,
@@ -391,6 +363,54 @@ impl Context<'_> {
             overlay,
         })
     }
+}
+
+/// Where across `sections` - a side road's, from the circuit outwards - its
+/// barrier stands: the first section where the side road's near edge has
+/// just cleared the circuit's, a point at its edge on the circuit's side a
+/// few metres beyond the circuit's edge. `circuit_points` are the circuit's
+/// section centres.
+pub(super) fn closure_at(sections: &[CrossSection], circuit_points: &[Vec2]) -> Option<usize> {
+    let reach = HALF_WIDTH + road_geometry::SHOULDER + CLOSURE_CLEAR;
+    // The barrier's wall runs out past the verges (see
+    // `Structures::build_walls`): its ends must stay off the circuit too.
+    sections.iter().position(|section| {
+        [1.0f32, -1.0].iter().all(|&edge| {
+            let corner = section.pos + section.normal * (HALF_WIDTH * edge);
+            let wall_end = section.pos + section.normal * ((section.extent + 1.0) * edge);
+            circuit_points.iter().all(|c| {
+                c.distance(corner) > reach
+                    && c.distance(wall_end) > HALF_WIDTH + road_geometry::SHOULDER + 1.5
+            })
+        })
+    })
+}
+
+/// Cones along the circuit's edge, on `sides` of it, near circuit section
+/// `i`, wherever it runs across the carriageway of `mouth` - a side road's
+/// sections short of its barrier.
+pub(super) fn mouth_cones(
+    circuit: &[CrossSection],
+    i: usize,
+    sides: &[f32],
+    mouth: &[CrossSection],
+) -> Vec<Vec2> {
+    let on_spur = |p: Vec2| {
+        mouth.iter().any(|q| {
+            let offset = p - q.pos;
+            offset.dot(q.normal).abs() < HALF_WIDTH
+                && offset.dot(q.normal.perp()).abs() < road_geometry::CROSS_SECTION_STEP * 0.6
+        })
+    };
+    (i.saturating_sub(40)..(i + 40).min(circuit.len()))
+        .step_by(2)
+        .flat_map(|k| {
+            sides
+                .iter()
+                .map(move |&side| circuit[k].pos + circuit[k].normal * (side * (HALF_WIDTH + 0.9)))
+        })
+        .filter(|&p| on_spur(p))
+        .collect()
 }
 
 /// `line` with points added so none are more than `step` apart.

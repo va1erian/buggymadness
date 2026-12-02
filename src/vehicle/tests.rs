@@ -393,8 +393,8 @@ fn road_surfaces_grip_better_than_baseline_and_wetland_grips_worse() {
     let baseline = grip_scale_for_surface(0);
     assert_eq!(baseline, 1.0);
 
-    // Every road class, tarmac and dirt alike.
-    for road_class in road_geometry::ROAD_FLAT..=road_geometry::DIRT_BRIDGE {
+    // Every road class: tarmac, dirt and town street alike.
+    for road_class in road_geometry::ROAD_FLAT..=road_geometry::STREET_BRIDGE {
         assert!(
             grip_scale_for_surface(road_class) > baseline,
             "surface class {road_class} (a road) should grip better than baseline"
@@ -416,8 +416,8 @@ fn road_surfaces_drag_less_than_baseline_and_wetland_drags_more() {
     let baseline = rolling_resistance_scale_for_surface(0);
     assert_eq!(baseline, 1.0);
 
-    // Every road class, tarmac and dirt alike.
-    for road_class in road_geometry::ROAD_FLAT..=road_geometry::DIRT_BRIDGE {
+    // Every road class: tarmac, dirt and town street alike.
+    for road_class in road_geometry::ROAD_FLAT..=road_geometry::STREET_BRIDGE {
         assert!(
             rolling_resistance_scale_for_surface(road_class) < baseline,
             "surface class {road_class} (a road) should drag less than baseline"

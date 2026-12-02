@@ -1,4 +1,4 @@
-//! Tests for the tunnels, bridges and forks along the circuit.
+//! Tests for the tunnels, bridges, forks and closed streets along the circuit.
 
 use super::*;
 use crate::world::road_geometry::SHOULDER;
@@ -142,6 +142,62 @@ fn forks_leave_the_circuit_and_are_closed_clear_of_it() {
             );
         }
         assert!(!fork.cones.is_empty(), "no cones across the mouth");
+    }
+}
+
+/// Every end of a town side street that opens onto the lap is closed a little
+/// way in, clear of the lap, by a barrier solid across its carriageway and
+/// facing back along the street.
+#[test]
+fn town_streets_are_closed_where_they_meet_the_lap() {
+    for seed in [3, 4, 7] {
+        let terrain = Terrain::new(seed);
+        let structures = terrain.structures();
+        let closed = &structures.closed_streets;
+        let circuit = terrain.race_circuit().expect("a circuit");
+        let clearance = |p: Vec2| {
+            circuit
+                .iter()
+                .map(|c| c.distance(p))
+                .fold(f32::INFINITY, f32::min)
+        };
+        // Each street end on the lap (within a corner's offset of it).
+        let mouths: usize = terrain
+            .towns()
+            .iter()
+            .flat_map(|town| &town.streets)
+            .map(|street| {
+                [street[0].pos, street[street.len() - 1].pos]
+                    .iter()
+                    .filter(|&&p| clearance(p) < HALF_WIDTH + 8.0)
+                    .count()
+            })
+            .sum();
+        assert!(mouths > 0, "seed {seed}: no street opens onto the lap");
+        assert_eq!(closed.len(), mouths, "seed {seed}: a street left open");
+        for street in closed {
+            assert!(!street.joins);
+            assert!(street.closure >= 1, "seed {seed}: a barrier facing nowhere");
+            assert!(street.closure + 2 < street.sections.len());
+            let c = street.closure();
+            for side in [-1.0f32, 1.0] {
+                let corner = c.pos + c.normal * (side * HALF_WIDTH);
+                assert!(
+                    clearance(corner) > HALF_WIDTH + SHOULDER,
+                    "seed {seed}: a street's barrier stands on the circuit"
+                );
+            }
+            for k in -4..=4 {
+                let p = c.pos + c.normal * (k as f32 / 4.0 * HALF_WIDTH);
+                assert!(
+                    structures
+                        .walls
+                        .contact(p, terrain.height(p.x, p.y) + 0.5, 0.5)
+                        .is_some(),
+                    "seed {seed}: a gap in a street's barrier at {k}/4 of the way across"
+                );
+            }
+        }
     }
 }
 

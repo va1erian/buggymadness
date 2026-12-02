@@ -40,16 +40,18 @@ fn approach(terrain: &Terrain, from: Vec2, at: Vec3, back: f32) -> String {
 /// see it - and a tally across them all.
 pub(crate) fn structure_stats(seed: u64, count: u64) {
     let (mut tunnels, mut bridges, mut forks, mut joined) = (0, 0, 0, 0);
+    let mut closed_streets = 0;
     let mut seeds_with = [0; 3];
     let mut features = 0;
     for seed in seed..seed + count.max(1) {
         let terrain = Terrain::new(seed);
         let structures = terrain.structures();
         println!(
-            "seed {seed}: {} tunnels, {} bridges, {} forks",
+            "seed {seed}: {} tunnels, {} bridges, {} forks, {} closed town streets",
             structures.tunnels().count(),
             structures.bridges().count(),
-            structures.forks.len()
+            structures.forks.len(),
+            structures.closed_streets.len()
         );
         for structure in &structures.list {
             let label = match structure.kind {
@@ -161,6 +163,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
         tunnels += structures.tunnels().count();
         bridges += structures.bridges().count();
         forks += structures.forks.len();
+        closed_streets += structures.closed_streets.len();
         seeds_with[0] += usize::from(structures.tunnels().count() > 0);
         seeds_with[1] += usize::from(structures.bridges().count() > 0);
         seeds_with[2] += usize::from(!structures.forks.is_empty());
@@ -170,6 +173,6 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             "{count} seeds: {tunnels} tunnels (on {} seeds), {bridges} bridges (on {}), {forks} forks (on {}, {joined} joining a road)",
             seeds_with[0], seeds_with[1], seeds_with[2]
         );
-        println!("{features} set pieces");
+        println!("{features} set pieces, {closed_streets} closed town streets");
     }
 }

@@ -89,8 +89,9 @@ impl Terrain {
     }
 
     /// Lays a town's side streets (see [`crate::world::settlements::lay_streets`])
-    /// into the world the way [`Self::add_forks`] lays a side road, and
-    /// returns their cross-sections for the town's buildings to line.
+    /// into the world the way [`Self::add_forks`] lays a side road, closes
+    /// each where it opens onto the lap, and returns their cross-sections
+    /// for the town's buildings to line.
     fn add_streets(
         &mut self,
         plan: &crate::world::settlements::TownPlan,
@@ -116,6 +117,9 @@ impl Terrain {
             self.road_links.push((usize::MAX, usize::MAX));
             sections.push(street.sections);
         }
+        // Closed where they open onto the lap, as the forks' side roads are.
+        let closed = crate::world::structures::street_closures::plan(circuit, &sections);
+        self.structures.closed_streets.extend(closed);
         sections
     }
 

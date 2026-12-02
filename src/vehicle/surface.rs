@@ -28,7 +28,7 @@ pub(super) const WETLAND_SURFACE_CLASS: u8 = biomes::ARCHETYPES[biomes::WETLAND]
 /// the tuning panel's own baseline grip, `1.0`.
 pub(super) fn grip_scale_for_surface(surface: u8) -> f32 {
     match road_geometry::pavement(surface) {
-        Some(Pavement::Tarmac) => 1.35,
+        Some(Pavement::Tarmac | Pavement::Street) => 1.35,
         Some(Pavement::Dirt) => 1.12,
         None if surface == WETLAND_SURFACE_CLASS => 0.75,
         None => 1.0,
@@ -44,7 +44,7 @@ pub(super) fn grip_scale_for_surface(surface: u8) -> f32 {
 /// lookup feeding both rather than a second one.
 pub(super) fn rolling_resistance_scale_for_surface(surface: u8) -> f32 {
     match road_geometry::pavement(surface) {
-        Some(Pavement::Tarmac) => 0.6,
+        Some(Pavement::Tarmac | Pavement::Street) => 0.6,
         Some(Pavement::Dirt) => 0.85,
         None if surface == WETLAND_SURFACE_CLASS => 1.6,
         None => 1.0,

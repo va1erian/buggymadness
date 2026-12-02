@@ -96,6 +96,6 @@ pub(crate) fn stamp_street(
 ) -> Vec<CrossSection> {
     let sections = cross_sections(stations);
     stamp_sections(terrain, sections, &GRADED, overlay, false, &[], &|_| {
-        Pavement::Tarmac
+        Pavement::Street
     })
 }
