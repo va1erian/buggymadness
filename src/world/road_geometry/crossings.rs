@@ -164,3 +164,47 @@ pub(crate) fn build_ramps(sections: &mut [CrossSection], jumps: &[(usize, usize)
         sections[n - 1].height = sections[0].height;
     }
 }
+
+/// Raises each bridge in `bridges` (first and last section) that crosses a
+/// river to [`BRIDGE_CLEARANCE`] over it, falling away at
+/// [`APPROACH_GRADE`] either side, in `sections` (a closed loop, the last a
+/// copy of the first). The stations were held over each river as the jump
+/// or the bridge they expected; where the plan built a bridge over a
+/// crossing they held low for a jump, this keeps its deck out of the water.
+pub(crate) fn hold_bridges_over_rivers(
+    terrain: &Terrain,
+    sections: &mut [CrossSection],
+    bridges: &[(usize, usize)],
+) {
+    let n = sections.len();
+    if n < 2 {
+        return;
+    }
+    let along = crate::world::settlements::arc_lengths(sections);
+    let length = along[n - 1];
+    for &(first, last) in bridges {
+        let surface = sections[first..=last]
+            .iter()
+            .filter_map(|s| terrain.watercourses().at(s.pos, WET_MARGIN))
+            .map(|hit| hit.surface)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if !surface.is_finite() {
+            continue;
+        }
+        let floor = surface + BRIDGE_CLEARANCE;
+        let (a, b) = (along[first], along[last]);
+        for k in 0..n - 1 {
+            let s = along[k];
+            let away = if s >= a && s <= b {
+                0.0
+            } else {
+                let before = (a - s).rem_euclid(length);
+                let after = (s - b).rem_euclid(length);
+                before.min(after)
+            };
+            let height = floor - away * APPROACH_GRADE;
+            sections[k].height = sections[k].height.max(height);
+        }
+    }
+    sections[n - 1].height = sections[0].height;
+}

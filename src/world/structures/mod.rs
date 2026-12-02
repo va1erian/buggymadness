@@ -198,9 +198,19 @@ impl Structures {
     /// its lip - where a car at rest could not reach the speed to clear it.
     pub(crate) fn before_jump(&self, p: Vec2, run_up: f32) -> bool {
         self.jumps().any(|jump| {
-            jump.locate(p).is_some_and(|at| {
-                at.s > -run_up && at.s < jump.length() + 2.0 && at.lateral.abs() < at.extent + 2.0
-            })
+            let on_gap = jump.locate(p).is_some_and(|at| {
+                at.s >= 0.0 && at.s < jump.length() + 2.0 && at.lateral.abs() < at.extent + 2.0
+            });
+            // The road leading up to it, as it bends: the carriageway and a
+            // little either side, where a car would be put down.
+            let reach = HALF_WIDTH + 3.0;
+            on_gap
+                || jump.run_up.windows(2).any(|pair| {
+                    let ((a, back), (b, _)) = (pair[0], pair[1]);
+                    let d = b - a;
+                    let t = ((p - a).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    back + d.length() * t < run_up && p.distance(a + d * t) < reach
+                })
         })
     }
 

@@ -405,7 +405,13 @@ pub(crate) fn stamp_circuit(
         .filter(|(kind, _, _)| *kind == StructureKind::Jump)
         .map(|&(_, first, last)| (first, last))
         .collect();
+    let river_bridges: Vec<(usize, usize)> = planned
+        .iter()
+        .filter(|(kind, _, _)| matches!(kind, StructureKind::Bridge { .. }))
+        .map(|&(_, first, last)| (first, last))
+        .collect();
     let mut sections = sections;
+    hold_bridges_over_rivers(terrain, &mut sections, &river_bridges);
     build_ramps(&mut sections, &jumps);
     // A structure is paved, with a little approach either side.
     let mut paved = towns;

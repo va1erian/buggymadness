@@ -8,6 +8,8 @@ use super::*;
 /// Sections of approach kept either side of a structure, for the parapets
 /// that run on past a bridge's ends - about 10 m of road.
 const APPROACH: usize = 5;
+/// How far back along the road [`Structure::run_up`] reaches, in metres.
+const RUN_UP: f32 = 80.0;
 /// Bucket size of a structure's segment index, in metres.
 const BUCKET: f32 = 8.0;
 /// How far from its centreline a structure's index reaches, in metres.
@@ -31,6 +33,10 @@ pub(crate) struct Structure {
     /// running outwards from the structure's end (so both start with that
     /// end's section).
     pub(crate) approaches: [Vec<CrossSection>; 2],
+    /// The road leading up to it, out to [`RUN_UP`] metres before its first
+    /// section, each point with its arc length back from there - for a
+    /// jump, the run-up nobody may be put down on.
+    pub(crate) run_up: Vec<(Vec2, f32)>,
     /// Arc length past `start` at each of `sections`.
     along: Vec<f32>,
     /// The segments (`k` joining sections `k` and `k + 1`) passing within
@@ -81,7 +87,14 @@ impl Structure {
                 }
             }
         }
+        let mut run_up = Vec::new();
+        let mut k = first;
+        while k > 0 && all[first] - all[k] < RUN_UP {
+            run_up.push((sections[k].pos, all[first] - all[k]));
+            k -= 1;
+        }
         Self {
+            run_up,
             kind,
             start: all[first],
             end: all[last],

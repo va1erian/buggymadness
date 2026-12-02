@@ -59,7 +59,8 @@ impl Terrain {
     /// True when the water over the point is too deep to drive through: a
     /// lake, or a river more than knee-deep to the buggy.
     pub fn is_deep_water(&self, x: f32, z: f32) -> bool {
-        self.height(x, z) < WATER_LEVEL || self.height(x, z) < self.water_surface(x, z) - 0.9
+        let height = self.height(x, z);
+        height < WATER_LEVEL || height < self.water_surface(x, z) - 0.9
     }
 
     /// True when the ground at the point is under the lake plane - the one

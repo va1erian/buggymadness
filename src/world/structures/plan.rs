@@ -102,28 +102,24 @@ pub(crate) fn plan(
         .into_iter()
         .filter(|&(a, b)| along[b] - along[a] >= MIN_BRIDGE)
         .collect();
-    let lake_runs: Vec<(usize, usize)> = dry_runs
-        .iter()
-        .copied()
-        .filter(|&(a, b)| water[a..=b].iter().any(|&w| w))
-        .collect();
-    let dry_runs: Vec<(usize, usize)> = dry_runs
-        .into_iter()
-        .filter(|&(a, b)| !water[a..=b].iter().any(|&w| w))
-        .collect();
     // Each entry: its kind, first and last section, and whether it must be
     // built - a crossing of water, which a fill would dam.
     let mut out: Vec<(Kind, usize, usize, bool)> = Vec::new();
-    let mut keep = |found: Vec<(usize, usize)>, kind: Kind, most| {
+    let mut keep = |found: Vec<(usize, usize)>, kind: &dyn Fn(usize, usize) -> Kind, most| {
         let mut found: Vec<(usize, usize)> =
             found.into_iter().filter(|&(a, b)| clear(a, b)).collect();
         found.sort_by(|x, y| (along[y.1] - along[y.0]).total_cmp(&(along[x.1] - along[x.0])));
         found.truncate(most);
-        out.extend(found.into_iter().map(|(a, b)| (kind, a, b, false)));
+        out.extend(found.into_iter().map(|(a, b)| (kind(a, b), a, b, false)));
     };
-    keep(tunnels, Kind::Tunnel, MAX_TUNNELS);
-    keep(lake_runs, Kind::Bridge { over_water: true }, MAX_BRIDGES);
-    keep(dry_runs, Kind::Bridge { over_water: false }, MAX_BRIDGES);
+    keep(tunnels, &|_, _| Kind::Tunnel, MAX_TUNNELS);
+    keep(
+        dry_runs,
+        &|a, b| Kind::Bridge {
+            over_water: water[a..=b].iter().any(|&w| w),
+        },
+        MAX_BRIDGES,
+    );
     // Over a river, always - a fill would dam it.
     for (a, b) in wet_runs {
         let river = |i: usize| water[i] && !lake[i];

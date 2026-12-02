@@ -94,6 +94,11 @@ fn jump_spans(route: &Route, terrain: &Terrain) -> Vec<(f32, f32)> {
     for jump in terrain.structures().jumps() {
         let ends = jump.sections_ends();
         let lip = route.nearest(ends[0].pos, 0.0, length);
+        // A race run on the road network rather than the circuit never
+        // comes to the circuit's jumps.
+        if route.at(lip).0.distance(ends[0].pos) > 4.0 {
+            continue;
+        }
         let landing = route.nearest(ends[1].pos, lip, lip + 60.0);
         for lap in [0.0, length] {
             spans.push((lap + lip - JUMP_RUN_UP, lap + landing + 2.0));

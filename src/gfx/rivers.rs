@@ -22,7 +22,10 @@ const CONFLUENCE_FADE: f32 = 6.0;
 
 /// The river strips of one world.
 pub(super) struct RiverMeshes {
+    /// The world they were built for: its seed and scale - a new world on
+    /// the same seed at another scale has its rivers elsewhere.
     seed: u64,
+    scale: crate::world::WorldScale,
     tiles: Vec<RiverTile>,
 }
 
@@ -149,7 +152,11 @@ impl Renderer {
         palette: &SkyPalette,
         fog_range: Vec2,
     ) {
-        if self.rivers.as_ref().is_none_or(|r| r.seed != terrain.seed) {
+        if self
+            .rivers
+            .as_ref()
+            .is_none_or(|r| r.seed != terrain.seed || r.scale != *terrain.scale())
+        {
             let mut tiles = build_tiles(terrain);
             if self.retained.river_available() {
                 for tile in &mut tiles {
@@ -158,6 +165,7 @@ impl Renderer {
             }
             self.rivers = Some(RiverMeshes {
                 seed: terrain.seed,
+                scale: *terrain.scale(),
                 tiles,
             });
         }

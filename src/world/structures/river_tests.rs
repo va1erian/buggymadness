@@ -303,3 +303,37 @@ fn river_crossings_on_many_seeds() {
     }
     assert!(problems.is_empty(), "{} problems", problems.len());
 }
+
+/// The whole run-up to a jump counts as before it, not just the last few
+/// metres near the gap, and road well before it does not.
+#[test]
+fn the_run_up_to_a_jump_is_known_all_the_way_back() {
+    let terrain = Terrain::new(6);
+    let structures = terrain.structures();
+    let jump = structures.jumps().next().expect("seed 6 has a jump");
+    let stations = terrain.race_circuit().expect("a circuit");
+    let n = stations.len() - 1;
+    let lip = jump.sections[0].pos;
+    let mut k = (0..n)
+        .min_by(|&a, &b| {
+            stations[a]
+                .distance(lip)
+                .total_cmp(&stations[b].distance(lip))
+        })
+        .unwrap();
+    let mut back = 0.0;
+    let mut seen = Vec::new();
+    while back < 90.0 {
+        let prev = (k + n - 1) % n;
+        back += stations[k].distance(stations[prev]);
+        k = prev;
+        seen.push((back, structures.before_jump(stations[k], 60.0)));
+    }
+    for (back, before) in seen {
+        if back < 55.0 {
+            assert!(before, "{back:.0} m before the lip is not on the run-up");
+        } else if back > 75.0 {
+            assert!(!before, "{back:.0} m before the lip is on the run-up");
+        }
+    }
+}
