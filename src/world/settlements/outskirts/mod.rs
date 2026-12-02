@@ -247,7 +247,11 @@ impl Claims<'_> {
         let points = rect.samples(8.0);
         let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
         for p in &points {
-            if p.x.abs() > limit || p.y.abs() > limit || terrain.is_underwater(p.x, p.y) {
+            if p.x.abs() > limit
+                || p.y.abs() > limit
+                || terrain.is_underwater(p.x, p.y)
+                || terrain.near_river(*p, 3.0)
+            {
                 return false;
             }
             if self.grids.iter().any(|g| g.frame.contains(*p, 12.0))

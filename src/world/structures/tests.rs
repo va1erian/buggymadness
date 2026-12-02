@@ -76,7 +76,8 @@ fn structures_keep_clear_of_the_start_and_the_towns() {
 #[test]
 fn bridges_and_tunnels_are_driven_on_their_own_surface() {
     let terrain = seed_3();
-    for structure in &terrain.structures().list {
+    // A jump has no surface of its own over its gap: see `river_tests`.
+    for structure in terrain.structures().list.iter().filter(|s| !s.is_jump()) {
         let mid = &structure.sections[structure.sections.len() / 2];
         let road = terrain.height(mid.pos.x, mid.pos.y);
         assert!(
@@ -99,7 +100,7 @@ fn bridges_and_tunnels_are_driven_on_their_own_surface() {
             Kind::Bridge { over_water: false } => {
                 assert!(natural < mid.height - DECK_DEPTH, "a bridge on the ground")
             }
-            Kind::Bridge { over_water: true } => {}
+            Kind::Bridge { over_water: true } | Kind::Jump => {}
         }
     }
 }

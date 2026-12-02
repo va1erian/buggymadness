@@ -105,6 +105,7 @@ impl Ribbon {
             along.push(total);
         }
         let covered = vec![false; rows.len()];
+        let gaps = vec![false; rows.len()];
         Some(Self {
             rows,
             half_width,
@@ -114,6 +115,7 @@ impl Ribbon {
             race: false,
             along,
             covered,
+            gaps,
         })
     }
 
@@ -128,6 +130,24 @@ impl Ribbon {
             }
         }
         self
+    }
+
+    /// Marks the strips `first..last` of each span as a jump's gap - see
+    /// [`Ribbon`]'s `gaps`. A gap is covered too.
+    pub fn with_gaps(mut self, spans: &[(usize, usize)]) -> Self {
+        let strips = self.gaps.len().saturating_sub(1);
+        for &(first, last) in spans {
+            let last = last.min(strips);
+            if first < last {
+                self.gaps[first..last].fill(true);
+            }
+        }
+        self.with_covered(spans)
+    }
+
+    /// Whether the strip from row `row` to the next is a jump's gap.
+    pub fn is_gap(&self, row: usize) -> bool {
+        self.gaps.get(row).copied().unwrap_or(false)
     }
 
     /// Whether the strip from row `row` to the next is covered.

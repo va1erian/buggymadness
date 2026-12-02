@@ -23,7 +23,9 @@ impl Terrain {
 
         for step in 0..MAX_STEPS {
             let height = self.height(here.x, here.y);
-            if height > WATER_LEVEL + CLEARANCE {
+            // Clear of a river too, whatever the height: climbing out of
+            // one's bed leads up its bank.
+            if height > WATER_LEVEL + CLEARANCE && !self.near_river(here, 3.0) {
                 return here;
             }
             if height > best_height {
@@ -48,9 +50,43 @@ impl Terrain {
         best
     }
 
-    /// True when the point is under the water plane.
+    /// True when the ground at the point is under water: a lake's or a
+    /// river's.
     pub fn is_underwater(&self, x: f32, z: f32) -> bool {
+        self.height(x, z) < self.water_surface(x, z)
+    }
+
+    /// True when the water over the point is too deep to drive through: a
+    /// lake, or a river more than knee-deep to the buggy.
+    pub fn is_deep_water(&self, x: f32, z: f32) -> bool {
+        self.height(x, z) < WATER_LEVEL || self.height(x, z) < self.water_surface(x, z) - 0.9
+    }
+
+    /// True when the ground at the point is under the lake plane - the one
+    /// body of water the planar reflection and the lake grid draw.
+    pub fn is_under_lake(&self, x: f32, z: f32) -> bool {
         self.height(x, z) < WATER_LEVEL
+    }
+
+    /// Height of the water at `(x, z)`: a river's surface on a river, the
+    /// lake plane anywhere else. Ground over it is dry.
+    pub fn water_surface(&self, x: f32, z: f32) -> f32 {
+        self.watercourses
+            .at(Vec2::new(x, z), 0.0)
+            .map_or(WATER_LEVEL, |hit| hit.surface.max(WATER_LEVEL))
+    }
+
+    /// Velocity of the water at `(x, z)`: a river's current, nothing in a
+    /// lake or on land.
+    pub(crate) fn current(&self, x: f32, z: f32) -> Vec2 {
+        self.watercourses
+            .at(Vec2::new(x, z), 0.0)
+            .map_or(Vec2::ZERO, |hit| hit.current())
+    }
+
+    /// Whether `p` is on a river or within `margin` metres of its water.
+    pub(crate) fn near_river(&self, p: Vec2, margin: f32) -> bool {
+        self.watercourses.at(p, margin).is_some()
     }
 
     /// The surface class actually underfoot at a world position: the fine
@@ -155,8 +191,10 @@ impl Terrain {
         let rockiness = ((steepness - 0.18) / 0.32).clamp(0.0, 1.0);
         base = base.lerp(ROCK, rockiness);
 
-        // Beach band just above the waterline.
-        let shore = 1.0 - ((height - WATER_LEVEL) / 2.5).clamp(0.0, 1.0);
+        // Beach band just above the waterline - a lake's, or a river's
+        // gravel banks.
+        let water_level = self.water_surface(x, z);
+        let shore = 1.0 - ((height - water_level) / 2.5).clamp(0.0, 1.0);
         base = base.lerp(SAND, shore * (1.0 - rockiness));
 
         // Below the waterline, hand off to a water colour - this is the far
@@ -174,8 +212,8 @@ impl Terrain {
         // shallow/deep palette and depth falloff the near mesh shades with
         // (see `shaders::water_fragment`'s `depth_below`), so the two never
         // show a seam where one gives way to the other.
-        if height < WATER_LEVEL {
-            let depth = WATER_LEVEL - height;
+        if height < water_level {
+            let depth = water_level - height;
             let submerged = (depth / 1.5).clamp(0.0, 1.0);
             let deepness = (depth / WATER_DEEP_DEPTH).clamp(0.0, 1.0);
             let mut water = SHALLOW_WATER.lerp(DEEP_WATER, deepness);

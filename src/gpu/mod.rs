@@ -20,12 +20,14 @@ use macroquad::window::miniquad::*;
 
 mod block;
 mod morph;
+mod river;
 #[cfg(test)]
 mod tests;
 mod water;
 pub use block::{Block, WORLD_UNIFORMS};
 use block::{DEPTH_UNIFORMS, MODEL};
 pub use morph::MorphVertex;
+pub use river::RIVER_UNIFORMS;
 
 /// One mesh living on the GPU. Dropping it frees its buffers, so it must
 /// only ever be created and dropped on the main thread.
@@ -226,6 +228,7 @@ pub struct Retained {
     world_behind: Option<Program>,
     depth: Option<Program>,
     water: Option<Program>,
+    river: Option<Program>,
     white: TextureId,
     /// The morph stream of every mesh that has none of its own.
     zero_morph: BufferId,
@@ -282,6 +285,7 @@ impl Retained {
             params,
         );
         let water = water::build(params);
+        let river = river::build(params);
         let ctx = unsafe { get_internal_gl() }.quad_context;
         let white = ctx.new_texture_from_rgba8(1, 1, &[255, 255, 255, 255]);
         let zero_morph = ctx.new_buffer(
@@ -295,6 +299,7 @@ impl Retained {
             world_behind,
             depth,
             water,
+            river,
             white,
             zero_morph,
         }

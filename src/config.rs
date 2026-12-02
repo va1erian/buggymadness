@@ -140,6 +140,11 @@ pub const SAFE_GROUND_STEEPNESS: f32 = 0.03;
 /// not merely dry.
 pub const SAFE_GROUND_CLEARANCE: f32 = 8.0;
 
+/// Road before a jump's lip that a car put down at rest needs to reach the
+/// speed to clear it, in metres: a standing start from 45 m clears the
+/// widest gap. Nobody is put back down on it, or over the gap.
+pub const JUMP_RUN_UP: f32 = 60.0;
+
 // ---------------------------------------------------------------------------
 // Simulation
 // ---------------------------------------------------------------------------

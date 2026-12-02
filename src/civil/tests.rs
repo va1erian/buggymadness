@@ -12,6 +12,8 @@ fn every_structure_is_drawn() {
         let mut batch = Batcher::new();
         if structure.is_tunnel() {
             tunnel::build(&mut batch, &terrain, structure);
+        } else if structure.is_jump() {
+            jump::build(&mut batch, &terrain, structure);
         } else {
             bridge::build(&mut batch, &terrain, structure);
         }

@@ -98,6 +98,14 @@ impl Structure {
         self.kind == Kind::Tunnel
     }
 
+    pub(crate) fn is_bridge(&self) -> bool {
+        matches!(self.kind, Kind::Bridge { .. })
+    }
+
+    pub(crate) fn is_jump(&self) -> bool {
+        self.kind == Kind::Jump
+    }
+
     pub(crate) fn length(&self) -> f32 {
         self.end - self.start
     }

@@ -43,6 +43,21 @@ impl Ord for FloodEntry {
 /// unfilled texture (including real closed basins, i.e. lakes) - only this
 /// copy, used purely to route flow, has its pits patched.
 pub(super) fn priority_flood_fill(heights: &[f32], resolution: usize) -> Vec<f32> {
+    priority_flood_fill_graded(heights, resolution, 0.0)
+}
+
+/// [`priority_flood_fill`], but every cell the flood raises (or reaches on
+/// a flat) is left `rise` metres above the cell it was reached from rather
+/// than level with it (Barnes, Lehman & Mulla 2014's epsilon variant). A
+/// filled pit or a flat then slopes, however slightly, towards the way out
+/// the flood found, so D8 drains across it instead of stopping dead at its
+/// edge - which on this terrain otherwise held every catchment to a square
+/// kilometre's few hundredths.
+pub(super) fn priority_flood_fill_graded(
+    heights: &[f32],
+    resolution: usize,
+    rise: f32,
+) -> Vec<f32> {
     let mut filled = heights.to_vec();
     let mut visited = vec![false; heights.len()];
     let mut heap = BinaryHeap::with_capacity(resolution * 4);
@@ -92,7 +107,11 @@ pub(super) fn priority_flood_fill(heights: &[f32], resolution: usize) -> Vec<f32
                 continue;
             }
             visited[nidx] = true;
-            let raised = filled[nidx].max(entry.height);
+            let raised = if filled[nidx] <= entry.height {
+                entry.height + rise
+            } else {
+                filled[nidx]
+            };
             filled[nidx] = raised;
             heap.push(FloodEntry {
                 height: raised,
@@ -132,6 +151,22 @@ pub(super) fn flow_accumulate_d8(filled: &[f32], resolution: usize) -> (Vec<f32>
     order.sort_by(|&a, &b| filled[b].total_cmp(&filled[a]));
 
     let mut area = vec![1.0f32; filled.len()];
+    for &idx in &order {
+        // No downhill neighbour: this cell is a filled pit or the map edge,
+        // and its flow simply ends there - a lake, in effect.
+        if let Some(downhill) = receiver(filled, resolution, idx) {
+            area[downhill] += area[idx];
+        }
+    }
+
+    let log_area: Vec<f32> = area.iter().map(|&a| (1.0 + a).ln()).collect();
+    (area, log_area)
+}
+
+/// The D8 receiver of cell `idx`: whichever of its 8 neighbours has the
+/// steepest strictly downhill slope over `filled`, in a fixed exploration
+/// order so ties always break the same way. `None` on a flat or at a pit.
+pub(super) fn receiver(filled: &[f32], resolution: usize, idx: usize) -> Option<usize> {
     // Fixed exploration order for the 8-neighbourhood, each with its true
     // (cardinal or diagonal) distance for the slope comparison.
     const NEIGHBOURS: [(i32, i32, f32); 8] = [
@@ -144,41 +179,37 @@ pub(super) fn flow_accumulate_d8(filled: &[f32], resolution: usize) -> (Vec<f32>
         (-1, 1, std::f32::consts::SQRT_2),
         (-1, -1, std::f32::consts::SQRT_2),
     ];
-
-    for &idx in &order {
-        let ix = (idx % resolution) as i32;
-        let iz = (idx / resolution) as i32;
-        let h = filled[idx];
-
-        let mut best_slope = 0.0f32;
-        let mut best_idx = None;
-        for (dx, dz, dist) in NEIGHBOURS {
-            let nx = ix + dx;
-            let nz = iz + dz;
-            if nx < 0 || nz < 0 || nx as usize >= resolution || nz as usize >= resolution {
-                continue;
-            }
-            let nidx = nz as usize * resolution + nx as usize;
-            let drop = h - filled[nidx];
-            if drop <= 0.0 {
-                continue; // Not downhill (a flooded flat, or the local high).
-            }
-            let slope = drop / dist;
-            if slope > best_slope {
-                best_slope = slope;
-                best_idx = Some(nidx);
-            }
+    let ix = (idx % resolution) as i32;
+    let iz = (idx / resolution) as i32;
+    let h = filled[idx];
+    let mut best_slope = 0.0f32;
+    let mut best_idx = None;
+    for (dx, dz, dist) in NEIGHBOURS {
+        let nx = ix + dx;
+        let nz = iz + dz;
+        if nx < 0 || nz < 0 || nx as usize >= resolution || nz as usize >= resolution {
+            continue;
         }
-
-        if let Some(downhill) = best_idx {
-            area[downhill] += area[idx];
+        let nidx = nz as usize * resolution + nx as usize;
+        let drop = h - filled[nidx];
+        if drop <= 0.0 {
+            continue; // Not downhill (a flooded flat, or the local high).
         }
-        // No downhill neighbour: this cell is a filled pit or the map edge,
-        // and its flow simply ends there - a lake, in effect.
+        let slope = drop / dist;
+        if slope > best_slope {
+            best_slope = slope;
+            best_idx = Some(nidx);
+        }
     }
+    best_idx
+}
 
-    let log_area: Vec<f32> = area.iter().map(|&a| (1.0 + a).ln()).collect();
-    (area, log_area)
+/// Every cell's D8 [`receiver`], `u32::MAX` where it has none - what the
+/// watercourse tracer follows downstream.
+pub(super) fn receivers(filled: &[f32], resolution: usize) -> Vec<u32> {
+    (0..filled.len())
+        .map(|idx| receiver(filled, resolution, idx).map_or(u32::MAX, |r| r as u32))
+        .collect()
 }
 
 /// Smoothstep, `0` at and below `edge0`, `1` at and above `edge1`.
@@ -199,9 +230,9 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 /// smoothstep onset so a channel just over the threshold fades in rather than
 /// appearing as a sudden step.
 ///
-/// Rivers carved here stay dry by construction: this only ever touches the
-/// height residual, never the water plane in [`crate::config::WATER_LEVEL`] or
-/// anything the water renderer reads.
+/// The washes carved here stay dry: this only ever touches the height
+/// residual. The biggest channels are given water of their own, at their own
+/// height, by [`crate::world::watercourses`].
 pub(super) fn carve_rivers(heights: &mut [f32], area: &[f32]) {
     for (h, &a) in heights.iter_mut().zip(area.iter()) {
         if a <= RIVER_THRESHOLD {

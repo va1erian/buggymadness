@@ -32,7 +32,7 @@ pub(super) fn snap(terrain: &Terrain, ideal: Vec2) -> (usize, usize) {
                 continue;
             }
             let mut cost = terrain.steepness(p.x, p.y) * 10.0 + d / SNAP_RADIUS;
-            if terrain.height(p.x, p.y) < WATER_LEVEL + 1.0 {
+            if terrain.height(p.x, p.y) < WATER_LEVEL + 1.0 || terrain.near_river(p, 8.0) {
                 cost += 100.0;
             }
             if cost < best.1 {
@@ -130,7 +130,9 @@ pub(super) fn route_shape(
             {
                 cost += CROWDING_COST;
             }
-            if cells.height(index) < WATER_LEVEL + 0.5 {
+            // A river is crossed where the lap must, square on, rather than
+            // followed down its channel: every cell of one costs as a lake's.
+            if cells.height(index) < WATER_LEVEL + 0.5 || terrain.near_river(p, 6.0) {
                 cost += 40.0;
             }
             // Mountain country: the grade limit alone lets a leg switchback

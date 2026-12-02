@@ -138,9 +138,10 @@ impl Terrain {
     pub fn with_scale(seed: u64, scale: WorldScale) -> Self {
         let mut field = WorldField::with_scale(seed, scale);
         crate::loading::stage(crate::loading::TERRAIN);
-        crate::world::erosion::generate(&mut field, seed);
+        let traces = crate::world::erosion::generate(&mut field, seed);
         crate::loading::stage(crate::loading::BIOMES);
         biomes::generate(&mut field, seed);
+        let watercourses = crate::world::watercourses::build(&mut field, seed, &traces);
         let mut terrain = Self {
             seed,
             params: AnalyticParams::derive(seed, field.scale()),
@@ -153,6 +154,7 @@ impl Terrain {
             towns: Vec::new(),
             circuit_features: Vec::new(),
             structures: Structures::default(),
+            watercourses,
         };
 
         // Roads run as a third, later pass rather than alongside the two
@@ -246,14 +248,17 @@ impl Terrain {
             })
             .collect();
         if terrain.race_circuit.is_some() {
-            let covered: Vec<(usize, usize)> = terrain
-                .structures
-                .list
-                .iter()
-                .map(|s| (s.first, s.last))
-                .collect();
+            let (gaps, covered): (Vec<_>, Vec<_>) =
+                terrain.structures.list.iter().partition(|s| s.is_jump());
+            let span = |s: &&crate::world::structures::Structure| (s.first, s.last);
+            let covered: Vec<(usize, usize)> = covered.iter().map(span).collect();
+            let gaps: Vec<(usize, usize)> = gaps.iter().map(span).collect();
             if let Some(first) = terrain.road_ribbons.first_mut() {
-                *first = first.clone().into_race().with_covered(&covered);
+                *first = first
+                    .clone()
+                    .into_race()
+                    .with_covered(&covered)
+                    .with_gaps(&gaps);
             }
         }
         terrain.road_centrelines = stamped.stations;

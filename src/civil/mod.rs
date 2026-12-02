@@ -1,6 +1,6 @@
 //! The circuit's civil works as meshes: tunnel linings and portals, bridge
-//! decks, parapets, piers and abutments, and the barriers, signs and cones
-//! closing its side roads.
+//! decks, parapets, piers and abutments, the faces of a jump's ramps, and
+//! the barriers, signs and cones closing its side roads.
 //!
 //! Where each one is, and what of it is solid, is decided during world
 //! generation by [`crate::world::structures`]; this only draws it. The
@@ -17,6 +17,7 @@ use crate::world::road_geometry::CrossSection;
 
 mod bridge;
 mod closure;
+mod jump;
 #[cfg(test)]
 mod tests;
 mod tunnel;
@@ -35,6 +36,8 @@ pub(crate) fn build(batch: &mut Batcher, terrain: &Terrain) {
     for structure in &structures.list {
         if structure.is_tunnel() {
             tunnel::build(batch, terrain, structure);
+        } else if structure.is_jump() {
+            jump::build(batch, terrain, structure);
         } else {
             bridge::build(batch, terrain, structure);
         }

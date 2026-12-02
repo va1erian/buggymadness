@@ -301,8 +301,25 @@ that matters:
   pass is skipped for want of water nearby, the far sheet reflects the sky.
 
   Under all of it, `Terrain::surface_color` still tints any vertex below
-  `WATER_LEVEL` towards the same shallow/deep palette, ramping in over the
-  first 1.5 m of depth, so the shore reads as a wet edge from any distance.
+  the water - a lake's or a river's - towards the same shallow/deep palette,
+  ramping in over the first 1.5 m of depth, so the shore reads as a wet edge
+  from any distance.
+
+  **Rivers** (`gfx::rivers`, `shaders::river_fragment`) cannot use the lake's
+  planar reflection, which only holds at the lake's level: they reflect the
+  sky by Fresnel and move instead. Each river is a static strip baked once
+  per world at its water's height, eight vertices across, reaching 1.5 m past
+  its banks (the shader discards wherever the bed, baked into each vertex,
+  comes up through the water), batched by 512 m tile and culled to the fog
+  and the camera's half-space. Every vertex carries the *travel time* of the
+  water to it from the source, its offset across the river, its speed and how
+  steeply it falls. The ripples are sampled at travel time minus the clock,
+  so they move exactly as fast as the water wherever it is - streaks down a
+  fast run, bunched up in a pool - where scrolling by `time * speed` would
+  shear the pattern further every second wherever the speed changed. White
+  water streaks downstream where the river runs fast or falls, and laps at
+  its banks; the strip fades out where a river meets a lake or the river it
+  joins, whose own surface carries on.
 - **Depth** - the scene target's depth buffer is 24-bit on desktop
   (`gfx::targets::deepen_scene_depth`). macroquad makes a 16-bit one, which
   between a 1 m near plane and a far plane kilometres out resolves only

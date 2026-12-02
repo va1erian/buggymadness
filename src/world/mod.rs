@@ -32,6 +32,7 @@ mod scale;
 pub(crate) mod settlements;
 pub(crate) mod structures;
 pub(crate) mod terrain_adapt;
+pub(crate) mod watercourses;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

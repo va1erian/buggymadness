@@ -19,10 +19,9 @@ stays infinite outside it, just uninhabited. Two passes write into it at load:
   of thermal relaxation cap slope at a repose angle so the eroded terrain stays
   climbable; priority-flood fills spurious pits before D8 flow accumulation
   routes drainage to the grid's edge, and any cell whose upstream area clears a
-  threshold gets a smooth channel carved into it. Rivers stay dry on purpose -
-  the water system is a single global plane with a planar reflection, with
-  nowhere for a river at varying altitude to live - reading instead as gravel
-  washes, which are their own kind of route.
+  threshold gets a smooth channel carved into it. Most of those channels stay
+  dry, reading as gravel washes; the biggest carry running water - see
+  Watercourses below.
 - **Biome provinces** ([`src/world/biomes/`](../src/world/biomes/)) -
   jittered Worley cells each draw one of six archetypes (alpine, mesa,
   savannah, boreal, dune, wetland), weighted by two low-frequency climate
@@ -48,6 +47,42 @@ the same smoothness the coarse grid's Catmull-Rom sampling already gives
 everywhere else - without it, a road with real grade to climb read back as
 a visible staircase, each 0.5 m stamped step surviving into the rendered
 surface once the terrain mesher's own coarser tessellation sampled it.
+
+## Watercourses
+
+[`src/world/watercourses/`](../src/world/watercourses/) puts water in the
+channels with the biggest catchments, at whatever height the land carries
+them - the lakes are one global plane, the rivers are not.
+
+The erosion pass routes drainage a second time for them, over a pit-filled
+surface that keeps a hair of slope across every flat
+(`priority_flood_fill_graded`, the epsilon variant of Barnes, Lehman and
+Mulla's fill), so water runs on across a filled pit or a level basin floor
+instead of stopping at its edge - on the plain fill no catchment grew past a
+few hundredths of a square kilometre. Every channel draining more than about
+a twelfth of a square kilometre is traced downstream from its source,
+highest first, to a lake, the arena's edge or the river it joins. Once the
+massifs are raised (the drainage was routed without them, so a river is cut
+where it would cross one), each trace becomes a river: the D8 path smoothed
+and resampled every 4 m, a half-width from 2.5 m to 16 m growing with the
+square root of the catchment, and a water surface just under the lowest
+ground across its bed, blurred and held never to rise; a tributary meets its
+river's surface at the confluence. A river ends where its surface reaches the
+lake plane, or where holding it level would need a cutting more than 6 m deep
+(its water soaks into the pit the fill had covered). Each point gets a speed
+from the fall of the surface and the time the water takes to reach it, which
+the shader scrolls by (see [Rendering](rendering.md)).
+
+Each river then carves its bed into the height residual - a rounded bed to
+its depth mid-stream, and past its edge a bank held just over the water
+before fading back into the ground - so everything after it sees the channel
+as ground: the circuit routes round rivers and crosses them square on (a
+river cell costs it as much as a lake's), towns and scenery keep off them,
+and `Terrain::natural_height` includes them. `Terrain::water_surface` is the
+river's surface on a river and the lake plane anywhere else: the buggy floats
+in either, and a river's current carries it downstream. A seed gets roughly
+2-9 km of running water; `--structure-stats` prints how much, and a
+`--spawn-at` over the longest river.
 
 ## World scale
 
@@ -381,6 +416,26 @@ qualify are joined over). None is built within 160 m of the start or 70 m of
 a town's main street, a lap gets at most three tunnels and four bridges, and
 structures are kept paved (the dirt sectors give way). Over open water the
 circuit's floor is raised to 3.2 m above it, so a bridge clears the water.
+
+**Rivers.** A river is always crossed by a structure, whatever the count, the
+length or the towns: a fill would dam it. Where the stations cross one, the
+road is held at a floor over its surface, falling away at 8% either side (a
+cone put on after the blurs, which would otherwise flatten a crossing only a
+few stations wide). A crossing at most about 10 m of water wide, on a
+stretch that runs on within about 37 degrees of straight for 24 m either
+side and clear of a lake's mouth, is held just over the banks and jumped:
+the road rises over the last 14 m to a lip 1.4 m over it at the near bank,
+leaves a gap over the water (nothing is stamped there and the ribbon draws
+no road over it, so the river runs on underneath) and lands on a ramp 0.8 m
+over the road at the far bank, easing back down over 16 m. Any other
+crossing is held 3.2 m over the water and bridged. A car needs about
+18 m/s at the lip to clear the widest gap, and the autopilot stops braking
+45 m out and takes every jump flat out. A car that drops short is put back
+on the road at least 60 m before the lip (`JUMP_RUN_UP`; a standing start
+from 45 m clears it), never on the ramp, and no checkpoint stands over a
+jump, where a flying car would pass over it. `civil` faces each ramp's end
+in timber down to the river bank, with hazard boards along the lip. On seeds 1-24 about one lap in eight has
+a jump and about half cross a river on a bridge.
 
 **Stamping and drawing them.** A structure's cross-sections are stamped
 across the carriageway alone, with a 1 m fade instead of an embankment: the

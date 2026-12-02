@@ -65,11 +65,22 @@ mod tests {
     fn a_buggy_driven_at_a_wall_stops_at_it() {
         let terrain = Terrain::new(2);
         let tuning = Tuning::default();
-        let building = terrain.towns()[0]
-            .buildings
+        // Wide enough to aim at, with level ground across the street in
+        // front of it - the test is of the wall, not of climbing a bank.
+        let level = |b: &&crate::world::settlements::Building| {
+            let foot = |d: f32| {
+                let p = b.centre + b.front * (b.half.y + d);
+                terrain.height(p.x, p.y)
+            };
+            (foot(9.0) - foot(1.0)).abs() < 0.6
+        };
+        let building = terrain
+            .towns()
             .iter()
-            .find(|b| b.half.x > 4.0)
-            .expect("a building wide enough to aim at")
+            .flat_map(|town| &town.buildings)
+            .filter(|b| b.half.x > 4.0)
+            .find(level)
+            .expect("a building wide enough to aim at, on level ground")
             .clone();
         let start = building.centre + building.front * (building.half.y + 9.0);
         let towards = -building.front;

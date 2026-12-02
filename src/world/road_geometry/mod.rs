@@ -74,6 +74,7 @@ use super::{Overlay, OverlayCell};
 use crate::terrain::Terrain;
 
 mod closed;
+mod crossings;
 mod section;
 mod spline;
 mod spur;
@@ -86,6 +87,7 @@ mod tests;
 mod unit_tests;
 
 pub(crate) use closed::*;
+pub(crate) use crossings::*;
 pub(crate) use section::*;
 pub(crate) use spline::*;
 pub(crate) use spur::*;

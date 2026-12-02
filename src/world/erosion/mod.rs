@@ -168,13 +168,20 @@ const RIVER_MAX_DEPTH: f32 = 2.6;
 /// stored `u16` flow layer needs - see `write_flow` - and the roads pass is
 /// exactly such a reader.
 pub(crate) const FLOW_LOG_SCALE: f32 = 3000.0;
+/// How far each cell of a filled flat stands over the one it drains to on
+/// the watercourses' routing surface, in metres - see
+/// [`drainage::priority_flood_fill_graded`]. Small enough that even a flat
+/// hundreds of cells across rises by well under a metre.
+const WATERCOURSE_RISE: f32 = 0.001;
 
-/// Runs the full erosion and hydrology pass over `field`, seeded from `seed`.
+/// Runs the full erosion and hydrology pass over `field`, seeded from `seed`,
+/// and returns the channels that carry water (see
+/// [`crate::world::watercourses::trace`]).
 ///
 /// Meant to be called exactly once, right after [`WorldField::empty`], from
 /// [`crate::terrain::Terrain::new`] - see that function for the (deliberately
 /// two-line) wiring.
-pub fn generate(field: &mut WorldField, seed: u64) {
+pub fn generate(field: &mut WorldField, seed: u64) -> Vec<crate::world::watercourses::Trace> {
     let resolution = field.height_residual().resolution();
     let spacing = field.height_residual().spacing();
     let half = field.height_residual().half_extent();
@@ -196,8 +203,27 @@ pub fn generate(field: &mut WorldField, seed: u64) {
     let filled = priority_flood_fill(&height, resolution);
     let (area, log_area) = flow_accumulate_d8(&filled, resolution);
 
+    let graded = priority_flood_fill_graded(&height, resolution, WATERCOURSE_RISE);
+    let (graded_area, _) = flow_accumulate_d8(&graded, resolution);
+    let down = receivers(&graded, resolution);
+    let traces = crate::world::watercourses::trace(
+        &graded,
+        &height,
+        &down,
+        &graded_area,
+        resolution,
+        spacing,
+        half,
+    );
+
+    // The channels big enough to hold water are followed downstream before
+    // anything is carved, over a fill that drains across flats rather than
+    // stopping at them - a river runs on through a pit or a level basin
+    // floor, where the dry washes above end. They are given widths and
+    // water once the massifs are up (see `crate::world::watercourses`).
     carve_rivers(&mut height, &area);
 
     write_residual(field.height_residual_mut(), &height, &base, resolution);
     write_flow(field.flow_mut(), &log_area, resolution);
+    traces
 }

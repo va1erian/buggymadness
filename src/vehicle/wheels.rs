@@ -59,7 +59,8 @@ impl Vehicle {
             wheel.grounded = true;
             wheel.contact_point = contact_point;
             wheel.contact_normal = normal;
-            wheel.in_water = contact_point.y < WATER_LEVEL;
+            wheel.in_water =
+                contact_point.y < terrain.water_surface(contact_point.x, contact_point.z);
             wheel.surface =
                 terrain.ground_surface(contact_point.x, contact_point.z, contact_point.y);
 
