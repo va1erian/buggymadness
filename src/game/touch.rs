@@ -8,33 +8,47 @@ use super::*;
 use crate::hud;
 use crate::input::{button_row, race_layout, ui_scale, Device, MenuAction, Tap, TouchButton};
 
-/// The title screen: a seed keypad, then random, options and preview.
+/// The title screen: the picker's tiles (tap to select), then along the
+/// bottom the page, random, options and race buttons over a seed keypad.
 fn title_buttons(width: f32, height: f32) -> Vec<TouchButton> {
     let u = ui_scale(height);
+    let layout = crate::picker::layout::layout(width, height, true);
+    let mut all: Vec<TouchButton> = layout
+        .tiles
+        .iter()
+        .enumerate()
+        .map(|(i, &rect)| TouchButton::new(rect, "", Tap::Item(i)))
+        .collect();
+    let top = layout.footer.y + 10.0 * u;
+    let fit = |count: f32, gap: f32, most: f32| {
+        ((width - 40.0 * u - gap * (count - 1.0)) / count).min(most)
+    };
+    let gap = 16.0 * u;
+    let mut actions = button_row(
+        width,
+        top,
+        Vec2::new(fit(5.0, gap, 210.0 * u), 76.0 * u),
+        gap,
+        vec![
+            ("<".into(), Tap::Menu(MenuAction::PagePrev)),
+            ("RANDOM".into(), Tap::Menu(MenuAction::Alternate)),
+            ("OPTIONS".into(), Tap::Menu(MenuAction::Back)),
+            ("RACE".into(), Tap::Menu(MenuAction::Confirm)),
+            (">".into(), Tap::Menu(MenuAction::PageNext)),
+        ],
+    );
+    if let Some(race) = actions.get_mut(3) {
+        race.primary = true;
+    }
+    all.extend(actions);
     let digits: Vec<(String, Tap)> = "1234567890"
         .chars()
         .map(|c| (c.to_string(), Tap::Digit(c)))
         .chain(std::iter::once(("DEL".to_owned(), Tap::Erase)))
         .collect();
-    let gap = 10.0 * u;
-    let key_w = ((width - 40.0 * u - gap * 10.0) / 11.0).min(110.0 * u);
-    let top = height * 0.56;
-    let mut all = button_row(width, top, Vec2::new(key_w, 80.0 * u), gap, digits);
-    let mut actions = button_row(
-        width,
-        top + 100.0 * u,
-        Vec2::new(210.0 * u, 80.0 * u),
-        20.0 * u,
-        vec![
-            ("RANDOM".into(), Tap::Menu(MenuAction::Alternate)),
-            ("OPTIONS".into(), Tap::Menu(MenuAction::Back)),
-            ("PREVIEW".into(), Tap::Menu(MenuAction::Confirm)),
-        ],
-    );
-    if let Some(preview) = actions.last_mut() {
-        preview.primary = true;
-    }
-    all.extend(actions);
+    let key_gap = 10.0 * u;
+    let key = Vec2::new(fit(11.0, key_gap, 110.0 * u), 70.0 * u);
+    all.extend(button_row(width, top + 90.0 * u, key, key_gap, digits));
     all
 }
 
@@ -136,7 +150,12 @@ impl Game {
             };
             hud::draw_drive_pad(&pad, &self.fonts);
         }
-        hud::draw_touch_buttons(&self.touch_buttons(), &self.fonts);
+        let mut buttons = self.touch_buttons();
+        if self.screen == Screen::Title {
+            // The picker draws its own tiles.
+            buttons.retain(|b| !matches!(b.tap, Tap::Item(_)));
+        }
+        hud::draw_touch_buttons(&buttons, &self.fonts);
     }
 }
 
@@ -155,7 +174,14 @@ mod tests {
 
     #[test]
     fn keypad_and_options_buttons_fit_without_overlap() {
-        for (w, h) in [(1280.0, 720.0), (960.0, 720.0), (2400.0, 1080.0)] {
+        for (w, h) in [
+            (1280.0, 720.0),
+            (960.0, 720.0),
+            (2400.0, 1080.0),
+            (1920.0, 1080.0),
+            (1080.0, 2400.0),
+            (720.0, 1280.0),
+        ] {
             no_overlap(&title_buttons(w, h), w, h);
             no_overlap(&options_buttons(w, h), w, h);
         }

@@ -26,15 +26,15 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
     let keys = |action| bound(device, bindings, action);
     let menu_line = match device {
         Device::Keyboard => format!(
-            "{}    [0-9 / BACKSPACE / UP / DOWN] edit seed    {}    [O] options",
-            menu(device, M::Confirm, "preview track"),
+            "{}    [ARROWS] pick    [PG UP / PG DN] page    [0-9] seed    {}    [O] options",
+            menu(device, M::Confirm, "race"),
             menu(device, M::Alternate, "random"),
         ),
         Device::Pad => format!(
-            "{}    [{} / {}] seed (hold to wind)    {}    {}",
-            menu(device, M::Confirm, "preview track"),
-            M::Up.label(device),
-            M::Down.label(device),
+            "{}    [D-PAD] pick    [{} / {}] page (hold to wind)    {}    {}",
+            menu(device, M::Confirm, "race"),
+            M::PagePrev.label(device),
+            M::PageNext.label(device),
             menu(device, M::Alternate, "random"),
             menu(device, M::Back, "options"),
         ),
@@ -168,6 +168,7 @@ mod tests {
         assert!(pause(Device::Pad, &bindings).contains("[B] resume"));
         assert!(pause(Device::Keyboard, &bindings).contains("[R] restart"));
         let pad_title = title(Device::Pad, &bindings).join("\n");
+        assert!(pad_title.contains("[LB / RB] page"));
         assert!(pad_title.contains("RT  throttle"));
         assert!(!pad_title.contains("F12"));
         assert!(!pad_title.contains("mode"), "there is only one race now");
