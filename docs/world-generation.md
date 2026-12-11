@@ -64,6 +64,13 @@ A world is generated in two steps
    as planned (`road_geometry::stamp_planned`), builds the ribbons, the
    towns and the side roads. `Terrain::new` is the two in a row.
 
+A cave (see "Race circuit") is settled in the sketch: kept or turned down
+by its road's profile while the set pieces are planned, and its tunnel
+planned like any other, so the sketch's set pieces and tunnel spans are
+the finished world's. Only its inside - the bore, chambers, fittings and
+the floor stamped across them - is laid out in `finish`, once the road
+through it is stamped.
+
 Both take an optional progress sink (`sketch_with`, `finish_with`, see
 [`src/loading.rs`](../src/loading.rs)): the loading screen passes one that
 moves its bar; a sketch built in the background passes `Silent`.
@@ -443,6 +450,23 @@ there is still room:
   19%.
 - **A hairpin** turns off up a spur 150-190 m long, swings round a 30 m
   hairpin at its end and comes back down beside itself.
+- **A cave** runs straight for 260-330 m under a massif raised over it, and
+  the lap tunnels through it into caverns (see Tunnels below). Natural
+  cover deep enough for a cavern is rare, so the cave raises its own: a ridge
+  46 m over the ground, full height out to 40 m either side of the road and
+  gone by 108 m, falling away to nothing at the stretch's ends. It is tried
+  on about a quarter of seeds (`features::cave::CAVE_CHANCE`, 0.25) right
+  after the towns, before the other set pieces, since it needs the longest
+  run; a cave is laid as a chord from where it leaves the lap to where it
+  rejoins it, turning no more than about 35 degrees at either end. Once
+  every set piece is planned, the lap's height profile is worked out as it
+  will come out (`road_geometry::stations_over`, over the ground with the
+  other landforms raised), and the cave is kept only if the road runs at
+  least 18 m under the massif wherever the massif stands near its full
+  height; otherwise the set pieces are planned again without it. A cave
+  across a valley between two long climbs fails this: the grade limit holds
+  its road up the valley's sides, and the hill over it is too thin to bore.
+  On seeds 1-24 a cave lands on 6 of them.
 
 The landforms need not exist already: each set piece raises its own into the
 height residual before the lap is built over it (`features::Sculpt`). The
@@ -457,6 +481,11 @@ landform, and nothing of another claim is either; network roads routed over
 the raised ground or through a town's grid are left out like those near the
 circuit. `--structure-stats N` lists each seed's set pieces with `--spawn-at`
 commands to see them.
+
+A cave's road must run under its massif, not over it: the lap's height
+profile reads the ground with every cave's massif taken back off it
+(`features::bore_lift`), so it holds the height of the ground the massif was
+raised on, and the structure planner finds tens of metres of hill over it.
 
 The result gets the road-geometry treatment, closed: a closed Catmull-Rom fit
 resampled evenly all the way round, curvature relaxation round the loop, and
@@ -578,6 +607,49 @@ minimap and the second screen draw the upper stretch over the lower, and the
 chase camera keeps under the soffit. `--structure-stats` lists each crossing
 with `--spawn-at` commands from above, from below, under the deck and
 driving in on each level.
+A crossing never lands in a cave: a figure eight whose crossing would fall in
+a set piece's zone, or under one's landform, is turned down.
+
+**Rock bores and caves.** A tunnel is no longer always lined
+([`src/world/caves/`](../src/world/caves/)). One bored through a cave's
+massif is always built, whatever the structure limits (the planner holds it
+past the start and town clearances, the count and the merges), and gets the
+cave's look: one big chamber, a chain of three or four with rock pillars
+either side of the road, or a chamber with an underground pool beside it -
+lit by lamps (posts along the road, floodlights on the chamber walls) or by
+glowing crystal clusters, by the seed. A natural tunnel at least 60 m long
+with at least 9 m of hill over 70% of it is left as rough unlined rock half
+the time; otherwise it keeps the lining. Few natural tunnels are that long
+and deep: on seeds 1-24, three came out rock.
+
+Inside, a rock bore is a density field in the tunnel's own frame (`s` along,
+`l` across, `y` up from the road), positive in rock: a rounded bore 11-12 m
+either side and 8-9 m high, smoothly unioned with ellipsoid chambers (20-60 m
+wide, 12-30 m high, placed where the hill stands highest over them),
+roughened by two octaves of seeded 3D noise, with pillars stood back in, a
+channel kept open for the road (the carriageway and 0.7 m more, 6 m high),
+the floor below and a ceiling above: the hill's surface less `HILL_REACH` +
+0.6 m, so nothing in the cave is ever within reach of the hill's own layer.
+Each end keeps an 8 m lined stub behind an ordinary portal, and the bore
+flares out of it over 14 m, so the portals are a lined tunnel's and the
+chambers stay out of the thin cover by the mouths.
+
+Everything reads the field. Its slice at 1.2 m over the road, by marching
+squares, is the walls the cars hit - pillars, a low wall round the pool and
+the lamp posts included - and the lining's walls stand only in the stubs. The
+floor beside the road, out to the walls, is stamped into the overlay as dirt
+(`road_class(ROAD_CUT, Dirt)`), and the tunnel's footprint widened to it, so
+`Terrain::ground` still picks the hill above and the floor below across the
+whole chamber; the near terrain (`Structures::cave_floor`) draws the hill
+there, not the stamped floor. The chase camera stays under the bore's own
+headroom. Scenery keeps off the stamped floor, as off any stamp, and
+trackside furniture off the structure as before.
+
+`--structure-stats` prints each tunnel's look and light, a `--spawn-at` from
+inside each chamber and one at a pool, the triangles its mesh takes, and a
+tally by look; on seeds 1-24, 12 tunnels: 3 lined, 3 natural rock bores and
+6 caves (3 single chambers, 2 chains, 1 with a pool), the rock lit by lamps
+in 2 and crystals in 7.
 
 **Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
 along each approach) and the barriers across forks and closed town streets are wall segments the buggy collides

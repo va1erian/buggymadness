@@ -30,6 +30,8 @@ pub(crate) struct TrackStats {
     pub(crate) jumps: usize,
     /// Hairpins, corkscrews and switchbacks spliced into the lap.
     pub(crate) set_pieces: usize,
+    /// Caves the lap runs through, set pieces of their own.
+    pub(crate) caves: usize,
     /// Where the lap passes over itself on a deck.
     pub(crate) crossings: usize,
 }
@@ -84,6 +86,8 @@ fn summarise_sketch(seed: u64, sketch: &Sketch) -> TrackSummary {
     use crate::world::structures::Kind;
     let structures = sketch.structures();
     let count = |test: fn(&Kind) -> bool| structures.iter().filter(|s| test(&s.kind)).count();
+    use crate::world::circuit::features::Kind as Piece;
+    let pieces = sketch.set_pieces();
     let height = |p: Vec2| sketch.height(p.x, p.y);
     let stats = TrackStats {
         lap_m: sketch.length(),
@@ -91,7 +95,8 @@ fn summarise_sketch(seed: u64, sketch: &Sketch) -> TrackSummary {
         tunnels: count(|k| *k == Kind::Tunnel),
         bridges: count(|k| matches!(k, Kind::Bridge { .. })),
         jumps: count(|k| *k == Kind::Jump),
-        set_pieces: sketch.set_pieces().len(),
+        set_pieces: pieces.iter().filter(|&&k| k != Piece::Cave).count(),
+        caves: pieces.iter().filter(|&&k| k == Piece::Cave).count(),
         crossings: count(|k| *k == Kind::Overpass),
     };
     // No buildings yet: the towns are only sited, not built, in a sketch.
@@ -121,6 +126,8 @@ fn summarise_terrain(seed: u64, terrain: &Terrain) -> TrackSummary {
         .flat_map(|t| t.buildings.iter().map(|b| b.centre))
         .collect();
     let height = |p: Vec2| terrain.height(p.x, p.y);
+    use crate::world::circuit::features::Kind as Piece;
+    let pieces = terrain.circuit_features();
     let structures = &terrain.structures().list;
     let count = |test: fn(&crate::world::structures::Structure) -> bool| {
         structures.iter().filter(|s| test(s)).count()
@@ -134,7 +141,8 @@ fn summarise_terrain(seed: u64, terrain: &Terrain) -> TrackSummary {
             tunnels: count(|s| s.is_tunnel()),
             bridges: count(|s| s.is_bridge()),
             jumps: count(|s| s.is_jump()),
-            set_pieces: terrain.circuit_features().len(),
+            set_pieces: pieces.iter().filter(|f| f.kind != Piece::Cave).count(),
+            caves: pieces.iter().filter(|f| f.kind == Piece::Cave).count(),
             crossings: count(|s| s.is_overpass()),
         },
     }

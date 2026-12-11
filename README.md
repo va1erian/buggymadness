@@ -65,8 +65,8 @@ bumper for boost, and `Start` to pause.
 
 The title screen is a track picker: nine seeds at a time, from the seed
 typed, in a 3x3 grid. Each tile shows its lap over the shaded relief and
-water, the seed, the lap's length, its towns, tunnels, bridges, jumps and set
-pieces (hairpins, corkscrews, switchbacks), and your best time on it; a
+water, the seed, the lap's length, its towns, tunnels, bridges, jumps, set
+pieces (hairpins, corkscrews, switchbacks) and caves, and your best time on it; a
 spinner turns while it is being generated, a few at a time in the background.
 
 | Key | Gamepad | Action |

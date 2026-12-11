@@ -12,7 +12,9 @@ const SEEDS: [u64; 4] = [1, 7, 1000, 16];
 /// generating it in one go.
 #[test]
 fn a_sketch_describes_the_finished_track_exactly() {
-    for seed in SEEDS {
+    // Seed 10 has a cave, whose tunnel the sketch plans before its massif
+    // is bored.
+    for seed in SEEDS.into_iter().chain([10]) {
         let sketch = Terrain::sketch(seed, WorldScale::active());
         assert!(sketch.has_circuit(), "seed {seed}: no circuit");
         let lap = sketch.lap().to_vec();
@@ -38,6 +40,14 @@ fn a_sketch_describes_the_finished_track_exactly() {
         assert_eq!(built_towns, towns, "seed {seed}: towns");
         let built_pieces: Vec<_> = terrain.circuit_features().iter().map(|f| f.kind).collect();
         assert_eq!(built_pieces, pieces, "seed {seed}: set pieces");
+        if seed == 10 {
+            use crate::world::circuit::features::Kind;
+            assert!(pieces.contains(&Kind::Cave), "seed 10 lost its cave");
+            assert!(
+                terrain.structures().tunnels().any(|t| t.cave.is_some()),
+                "seed 10's cave is not bored"
+            );
+        }
         let route = crate::route::Route::new(lap.clone(), true).unwrap();
         assert!(
             (route.length() - length).abs() < length * 0.01,

@@ -44,6 +44,7 @@ use crate::world::{biomes, WorldField, WorldScale};
 
 mod generate;
 mod layers;
+pub(crate) use layers::HILL_REACH;
 mod shading;
 mod sketch;
 mod surface;

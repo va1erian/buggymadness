@@ -64,8 +64,20 @@ pub(crate) fn plan_circuit(
     let along = crate::world::settlements::arc_lengths(&sections);
     let length = along.last().copied().unwrap_or(0.0);
     let mut towns = keep_paved(&sections);
-    // The set pieces are paved and carry no tunnel or bridge either.
-    towns.extend(zone_spans(&sections, &along, zones));
+    // The set pieces are paved and carry no tunnel or bridge either - but
+    // for a cave, which is one.
+    let caves: Vec<Zone> = terrain
+        .circuit_features()
+        .iter()
+        .filter(|f| f.cave.is_some())
+        .map(|f| f.zone)
+        .collect();
+    let plain: Vec<Zone> = zones
+        .iter()
+        .filter(|z| !caves.contains(z))
+        .copied()
+        .collect();
+    towns.extend(zone_spans(&sections, &along, &plain));
     // Where it crosses itself, nothing else is built and the road is paved.
     let levels = plan_levels(&sections);
     towns.extend(levels.iter().flat_map(|l| l.spans(&along)));
@@ -141,7 +153,7 @@ pub(crate) fn stamp_planned(
         dirt.pavement_at(s)
     });
     let mut lower = levels.map(|l| stamp_deck(terrain, &mut sections, l.deck, profile, overlay));
-    let structures = planned
+    let mut structures: Vec<Structure> = planned
         .into_iter()
         .map(|(kind, first, last)| {
             let structure = Structure::new(kind, &sections, first, last);
@@ -151,6 +163,9 @@ pub(crate) fn stamp_planned(
             }
         })
         .collect();
+    // The rock bores and caves are laid out in their tunnels, and their
+    // floors stamped, once the road through them is.
+    crate::world::caves::bore_tunnels(terrain, &mut structures, overlay);
     (EdgeSurface { stations, sections }, dirt, structures)
 }
 

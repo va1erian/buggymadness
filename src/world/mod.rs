@@ -22,6 +22,7 @@
 //! sparse overlay road and building stamps use.
 
 pub(crate) mod biomes;
+pub(crate) mod caves;
 pub(crate) mod circuit;
 pub(crate) mod erosion;
 mod grid;

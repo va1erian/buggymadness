@@ -122,8 +122,10 @@ fn build_tiles(terrain: &Terrain) -> Vec<RiverTile> {
             }
         }
     }
+    // The caves' pools are still water drawn the same way.
     tiles
         .into_values()
+        .chain(super::pools::meshes(terrain))
         .filter(|mesh| !mesh.indices.is_empty())
         .map(|mesh| {
             let (lo, hi) = mesh.vertices.iter().fold(

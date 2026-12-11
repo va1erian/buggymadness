@@ -21,6 +21,7 @@ mod lighting;
 mod materials;
 mod meshes;
 mod passes;
+mod pools;
 mod retained;
 mod rivers;
 mod targets;

@@ -174,6 +174,25 @@ pub(crate) fn circuit_stations(
     profile: &RoadProfile,
     zones: &[Zone],
 ) -> Vec<Station> {
+    // Under a cave's massif, the ground it was raised on: the road holds
+    // its line through it, and the massif is bored.
+    let features = terrain.circuit_features();
+    let ground = |p: Vec2| {
+        terrain.height(p.x, p.y) - crate::world::circuit::features::bore_lift(features, p)
+    };
+    stations_over(terrain, loop_points, profile, zones, &ground)
+}
+
+/// [`circuit_stations`] over the ground `ground` gives, rather than the
+/// terrain's own: what the set pieces' planning asks before the landforms
+/// it plans are raised.
+pub(crate) fn stations_over(
+    terrain: &Terrain,
+    loop_points: &[Vec2],
+    profile: &RoadProfile,
+    zones: &[Zone],
+    ground: &dyn Fn(Vec2) -> f32,
+) -> Vec<Station> {
     let limit = |p: Vec2| {
         zones
             .iter()
@@ -193,7 +212,7 @@ pub(crate) fn circuit_stations(
     let raw: Vec<f32> = xz
         .iter()
         .map(|p| {
-            let ground = terrain.height(p.x, p.y);
+            let ground = ground(*p);
             let floor = if ground < water {
                 water + CIRCUIT_OVER_WATER
             } else {

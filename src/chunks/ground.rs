@@ -141,6 +141,11 @@ impl<'a> Ground<'a> {
     ) -> Vertex {
         let x = self.origin_x + column * self.cell;
         let z = self.origin_z + row * self.cell;
+        // A cave's floor is stamped under the hill, and drawn by `civil`:
+        // the terrain draws the hill over it.
+        if self.terrain.structures().cave_floor(Vec2::new(x, z)) {
+            return self.natural_at(column, row);
+        }
         let height = self.terrain.height(x, z);
         let normal = self.terrain.normal(x, z);
         let sky_term = self.sky.sample(column * self.lattice, row * self.lattice);

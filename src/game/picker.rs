@@ -15,7 +15,12 @@ fn count(n: usize, noun: &str) -> String {
 /// A tile's lines about its track.
 fn stat_lines(stats: &TrackStats) -> Vec<String> {
     vec![
-        format!("{:.1} km lap", stats.lap_m / 1000.0),
+        // A lap that passes over itself is a figure eight, and says so where
+        // the tile has room.
+        match stats.crossings {
+            0 => format!("{:.1} km lap", stats.lap_m / 1000.0),
+            _ => format!("{:.1} km figure eight", stats.lap_m / 1000.0),
+        },
         format!(
             "{}  {}",
             count(stats.towns, "town"),
@@ -26,14 +31,14 @@ fn stat_lines(stats: &TrackStats) -> Vec<String> {
             count(stats.bridges, "bridge"),
             count(stats.jumps, "jump")
         ),
-        // A lap that passes over itself says so; most do not.
-        match stats.crossings {
-            0 => count(stats.set_pieces, "set piece"),
-            n => format!(
+        if stats.caves > 0 {
+            format!(
                 "{}  {}",
                 count(stats.set_pieces, "set piece"),
-                count(n, "crossing")
-            ),
+                count(stats.caves, "cave")
+            )
+        } else {
+            count(stats.set_pieces, "set piece")
         },
     ]
 }

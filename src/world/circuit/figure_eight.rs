@@ -226,7 +226,8 @@ pub(crate) fn generate(terrain: &Terrain, eights: &[Eight]) -> Option<Vec<Vec2>>
 
 /// Whether the lap round `points` still crosses itself once, as
 /// [`route_and_score`] required, after [`features::plan`] splices its set
-/// pieces and towns in.
+/// pieces and towns in - with its deck plannable, and clear of every set
+/// piece, caves included.
 fn keeps_crossing(terrain: &Terrain, points: &[Vec2]) -> bool {
     let layout = features::plan(terrain, points);
     let stations = crate::world::road_geometry::circuit_stations(
@@ -239,7 +240,21 @@ fn keeps_crossing(terrain: &Terrain, points: &[Vec2]) -> bool {
     // And the deck can be planned on it: both passes' ramps clear of the
     // start line's seam.
     let sections = crate::world::road_geometry::cross_sections_closed(&stations);
-    the_crossing(&built).is_some() && crate::world::road_geometry::plan_levels(&sections).is_some()
+    let Some(crossing) = the_crossing(&built) else {
+        return false;
+    };
+    // Nor in a set piece - a cave's bore, a cliff's switchbacks - or under
+    // the landform one raises: both passes run level through their ramps.
+    let clear = |p: Vec2| {
+        !layout.zones.iter().any(|z| z.contains(p, LEVEL_REACH)) && layout.lift(p).abs() < 0.5
+    };
+    let ring = (0..16).map(|k| {
+        let a = k as f32 / 16.0 * std::f32::consts::TAU;
+        crossing.point + Vec2::new(a.cos(), a.sin()) * LEVEL_REACH
+    });
+    clear(crossing.point)
+        && ring.into_iter().all(clear)
+        && crate::world::road_geometry::plan_levels(&sections).is_some()
 }
 
 /// Whether the ground at `p` can carry a crossing's arm: dry, clear of a

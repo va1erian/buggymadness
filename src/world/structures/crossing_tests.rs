@@ -94,7 +94,7 @@ fn both_stretches_hold_the_grade_over_their_ramps() {
 /// once stopped the autopilot dead under a deck.)
 #[test]
 fn the_road_under_a_deck_has_no_kerb_at_the_deck_edge() {
-    for seed in [CROSSING_SEED, 17] {
+    for seed in [CROSSING_SEED, 18] {
         let terrain = Terrain::new(seed);
         let (p, _, under) = crossing(&terrain);
         let mut d = -30.0;
@@ -192,5 +192,15 @@ fn every_self_crossing_is_an_overpass() {
             crossings, decks,
             "seed {seed}: {crossings} crossings, {decks} decks"
         );
+        // No tunnel - a cave's bore least of all - near either pass.
+        for crossing in self_crossings(&ring[..ring.len() - 1]) {
+            let near = terrain.structures().tunnels().any(|tunnel| {
+                tunnel
+                    .sections
+                    .iter()
+                    .any(|s| s.pos.distance(crossing.point) < LEVEL_REACH)
+            });
+            assert!(!near, "seed {seed}: a tunnel at the crossing");
+        }
     }
 }

@@ -320,6 +320,15 @@ that matters:
   water streaks downstream where the river runs fast or falls, and laps at
   its banks; the strip fades out where a river meets a lake or the river it
   joins, whose own surface carries on.
+
+  A cave's **underground pool** (`gfx::pools`) is drawn by the same shader,
+  batched in with the river tiles: a grid over its basin at the water's
+  level, with the basin's floor baked into each vertex as a river's bed is.
+  Its vertices set `normal.y` (zero on a river) as an underground flag: the
+  shader then reflects no sky, takes no sun glint and almost no foam, runs
+  its ripples on a clock about a tenth as fast, darkens the water's body and
+  draws it near opaque - a still black pool, not a mirror of a sky nobody
+  can see.
 - **Depth** - the scene target's depth buffer is 24-bit on desktop
   (`gfx::targets::deepen_scene_depth`). macroquad makes a 16-bit one, which
   between a 1 m near plane and a far plane kilometres out resolves only
@@ -340,6 +349,36 @@ Terrain is that same layered function everywhere - analytic base, baked
 residual, ridge term (see [World generation](world-generation.md)) - never a
 stored heightmap. The physics samples exactly what the renderer tessellates, so
 what you drive on is exactly what you see.
+
+## Caves and rock bores
+
+A rock bore or a cave ([`src/civil/cave/`](../src/civil/cave/)) is meshed
+from its density field (see [World generation](world-generation.md)) by
+**surface nets** on a grid that follows the tunnel - 3 m along, 2.5 m across
+and up, mapped through the tunnel's own sections, so a curving bore needs no
+world-aligned box round it. Each cell the surface crosses gets one vertex
+(the mean of its edge crossings) with the field's gradient as a smooth
+normal, and each crossed grid edge one quad, turned to face the open. It is
+emitted in slabs of ten cells along, so a long cave never outgrows a mesh's
+`u16` indices, and batched with the other civil works (`townscape::Batcher`),
+so it is culled and drawn with them: a cave on seeds 1-24 is 7-10k
+triangles with its fittings, in one mesh (one draw call); `--structure-stats`
+prints each one's count. `VSYNC=0 PERF_LOG=1` standing in a middle chamber
+(seed 16's, before staged generation changed every seed's world): draw
+1.32 ms against 1.09 ms for
+the build before caves at the same spot (inside the hill then), about 400
+against 475 fps; `--render-bench` on seeds 1000 and 16, whose stops see no
+cave, is unchanged (2.1-2.3 ms either build, alternated twice).
+
+There are no dynamic lights, so the light is baked. Lamp posts, floodlights
+and crystal clusters (glowing boxes) each count as a light; every vertex of
+the rock sums their colour over `1 + (d / reach)^2`, compresses the total
+(`1 - e^-x`, so a wall a dozen crystals reach is lit, not blown out) and
+carries it as a part-emissive colour: `normal.w` between 0 and 1 is how much
+of a vertex's own colour the world shader mixes over its lit one, the same
+flag a fully emissive lamp sets to 1. Its baked sky is 0.08 inside and 0.4 in
+the lined stubs (the lining's own), and its sun 0, so no daylight reaches in;
+the road through it keeps the tunnel's shade by arc length as before.
 
 ## The second screen's course map
 
