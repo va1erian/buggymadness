@@ -10,6 +10,7 @@ use crate::debugview::FieldView;
 use crate::effects::Dust;
 use crate::hud::Fonts;
 use crate::input::{Bindings, Input};
+use crate::loading::Progress;
 use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
@@ -68,7 +69,8 @@ pub(crate) fn build_world(
     sun: Vec3,
 ) -> World {
     loading::reset();
-    let terrain = Arc::new(Terrain::with_scale(seed, scale));
+    let progress = loading::Screen;
+    let terrain = Arc::new(Terrain::sketch_with(seed, scale, &progress).finish_with(&progress));
     finish_world(seed, terrain, near, far, sun)
 }
 
@@ -82,14 +84,15 @@ fn finish_world(
     mut far: ChunkCache,
     sun: Vec3,
 ) -> World {
-    loading::stage(loading::COURSE);
+    let progress = loading::Screen;
+    progress.stage(loading::COURSE);
     let course = Course::generate(&terrain);
     let trackside = trackside::Trackside::build(&course, &terrain);
     let townscape = townscape::Townscape::build(&terrain);
-    loading::stage(loading::MESHING);
-    near.prime_with(&terrain, course.start, sun, &|f| loading::within(f * 0.8));
+    progress.stage(loading::MESHING);
+    near.prime_with(&terrain, course.start, sun, &|f| progress.within(f * 0.8));
     far.prime_with(&terrain, course.start, sun, &|f| {
-        loading::within(0.8 + f * 0.2)
+        progress.within(0.8 + f * 0.2)
     });
     World {
         seed,
@@ -131,7 +134,8 @@ pub(crate) fn spawn_world_from(
         .name("world-generation".to_owned())
         .spawn(move || {
             loading::reset();
-            finish_world(seed, keep.into_terrain(), near, far, sun)
+            let terrain = keep.into_terrain(&loading::Screen);
+            finish_world(seed, terrain, near, far, sun)
         })
         .expect("could not start the world generation thread");
     Loading { seed, handle }

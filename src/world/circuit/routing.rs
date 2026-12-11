@@ -6,27 +6,20 @@ use super::*;
 /// this the outline no longer describes the lap that gets built.
 const MAX_SKIPPED: usize = 3;
 
-pub(super) fn world_cell(p: Vec2) -> (usize, usize) {
-    let half = (ROUTE_RESOLUTION - 1) as f32 * ROUTE_SPACING / 2.0;
-    let clamp = |v: f32| {
-        (((v + half) / ROUTE_SPACING).round() as i32).clamp(0, ROUTE_RESOLUTION as i32 - 1) as usize
-    };
-    (clamp(p.x), clamp(p.y))
-}
-
 /// The cell near `ideal` with the gentlest, driest ground, mildly preferring
 /// to stay put.
-pub(super) fn snap(terrain: &Terrain, ideal: Vec2) -> (usize, usize) {
-    let (cx, cz) = world_cell(ideal);
+pub(super) fn snap(terrain: &Terrain, grid: &RouteGrid, ideal: Vec2) -> (usize, usize) {
+    let n = grid.n() as i32;
+    let (cx, cz) = grid.cell(ideal);
     let reach = (SNAP_RADIUS / ROUTE_SPACING).ceil() as i32;
     let mut best = ((cx, cz), f32::INFINITY);
     for dz in -reach..=reach {
         for dx in -reach..=reach {
             let (ix, iz) = (cx as i32 + dx, cz as i32 + dz);
-            if ix < 0 || iz < 0 || ix >= ROUTE_RESOLUTION as i32 || iz >= ROUTE_RESOLUTION as i32 {
+            if ix < 0 || iz < 0 || ix >= n || iz >= n {
                 continue;
             }
-            let p = roads::cell_world(ix as usize, iz as usize);
+            let p = grid.world(ix as usize, iz as usize);
             let d = p.distance(ideal);
             if d > SNAP_RADIUS {
                 continue;
@@ -46,32 +39,32 @@ pub(super) fn snap(terrain: &Terrain, ideal: Vec2) -> (usize, usize) {
 /// A coarse occupancy grid over the routing grid: which cells sit near a leg
 /// that has already been routed.
 pub(super) struct Crowding {
+    grid: RouteGrid,
     near: Vec<bool>,
 }
 
 impl Crowding {
-    fn new() -> Self {
+    fn new(grid: RouteGrid) -> Self {
         Self {
-            near: vec![false; ROUTE_RESOLUTION * ROUTE_RESOLUTION],
+            grid,
+            near: vec![false; grid.n() * grid.n()],
         }
     }
 
     fn mark(&mut self, path: &[Vec2]) {
         let reach = (CROWDING_RADIUS / ROUTE_SPACING).ceil() as i32;
+        let n = self.grid.n() as i32;
         for &p in path {
-            let (cx, cz) = world_cell(p);
+            let (cx, cz) = self.grid.cell(p);
             for dz in -reach..=reach {
                 for dx in -reach..=reach {
                     let (ix, iz) = (cx as i32 + dx, cz as i32 + dz);
-                    if ix < 0
-                        || iz < 0
-                        || ix >= ROUTE_RESOLUTION as i32
-                        || iz >= ROUTE_RESOLUTION as i32
-                    {
+                    if ix < 0 || iz < 0 || ix >= n || iz >= n {
                         continue;
                     }
                     if ((dx * dx + dz * dz) as f32).sqrt() * ROUTE_SPACING <= CROWDING_RADIUS {
-                        self.near[iz as usize * ROUTE_RESOLUTION + ix as usize] = true;
+                        let index = self.grid.index(ix as usize, iz as usize);
+                        self.near[index] = true;
                     }
                 }
             }
@@ -79,8 +72,8 @@ impl Crowding {
     }
 
     fn is_near(&self, p: Vec2) -> bool {
-        let (ix, iz) = world_cell(p);
-        self.near[iz * ROUTE_RESOLUTION + ix]
+        let (ix, iz) = self.grid.cell(p);
+        self.near[self.grid.index(ix, iz)]
     }
 }
 
@@ -101,16 +94,18 @@ pub(super) fn route_shape(
             .sum()
     };
     let count = ((perimeter / CONTROL_SPACING).round() as usize).clamp(8, 18);
+    let grid = *cells.grid();
     let controls: Vec<(usize, usize)> = (0..count)
         .map(|i| {
             snap(
                 terrain,
+                &grid,
                 shape.point(i as f32 / count as f32 * std::f32::consts::TAU),
             )
         })
         .collect();
 
-    let mut crowding = Crowding::new();
+    let mut crowding = Crowding::new(grid);
     let mut loop_points: Vec<Vec2> = Vec::new();
     let mut skipped = 0;
     let mut a = controls[0];
@@ -119,7 +114,7 @@ pub(super) fn route_shape(
         if a == b {
             continue;
         }
-        let (start, goal) = (roads::cell_world(a.0, a.1), roads::cell_world(b.0, b.1));
+        let (start, goal) = (grid.world(a.0, a.1), grid.world(b.0, b.1));
         let extra = |index: usize, p: Vec2| {
             let mut cost = 0.0;
             // Free near this leg's own ends, where it must meet its
@@ -135,6 +130,10 @@ pub(super) fn route_shape(
             if cells.height(index) < WATER_LEVEL + 0.5 || terrain.near_river(p, 6.0) {
                 cost += 40.0;
             }
+            // Clear of the field's fade at the edge of the baked area.
+            if !terrain.field().inside(p, LAP_MARGIN) {
+                cost += MARGIN_COST;
+            }
             // Mountain country: the grade limit alone lets a leg switchback
             // up a massif, which stacks the lap on top of itself.
             cost + cells.massif(index) * MOUNTAIN_COST
@@ -146,7 +145,7 @@ pub(super) fn route_shape(
             skipped += 1;
             continue;
         };
-        let world: Vec<Vec2> = path.iter().map(|&(x, z)| roads::cell_world(x, z)).collect();
+        let world: Vec<Vec2> = path.iter().map(|&(x, z)| grid.world(x, z)).collect();
         crowding.mark(&world);
         if !loop_points.is_empty() {
             loop_points.pop(); // shared with this leg's start

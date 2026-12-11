@@ -83,13 +83,15 @@ pub(super) const TREE_CHANCE: f32 = 0.22;
 
 /// The dominant archetype's index at a world position - see
 /// `biomes::generate` for how [`crate::world::WorldField::biome`] is filled.
-/// Falls back to alpine (index `0`) past the biome grid's edge, which only
-/// ever happens a chunk or two beyond where the terrain itself is generated
-/// meaningfully.
+/// Past the biome grid's edge - the baked area is only the square round
+/// the circuit, and the far trees reach well beyond it - it is read straight
+/// from the province cells the grid was baked from.
 pub(super) fn dominant_archetype(terrain: &Terrain, x: f32, z: f32) -> usize {
-    let biome = terrain.field().biome();
+    let field = terrain.field();
+    let biome = field.biome();
     let Some((ix, iz)) = biome.index_at(x, z) else {
-        return biomes::ALPINE;
+        let provinces = biomes::Provinces::new(field.scale(), field.seed());
+        return biomes::dominant_archetype(x, z, &provinces);
     };
     biome.get_at(ix, iz)[0] as usize
 }

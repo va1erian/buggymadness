@@ -73,6 +73,7 @@ use super::roads::{RoadEdge, RoadNetwork, RoadProfile};
 use super::{Overlay, OverlayCell};
 use crate::terrain::Terrain;
 
+mod circuit_plan;
 mod closed;
 mod crossings;
 mod section;
@@ -86,6 +87,7 @@ mod tests;
 #[cfg(test)]
 mod unit_tests;
 
+pub(crate) use circuit_plan::*;
 pub(crate) use closed::*;
 pub(crate) use crossings::*;
 pub(crate) use section::*;

@@ -260,7 +260,7 @@ fn best(
     // is chosen by score and then by lap position, so the pick does not
     // depend on scheduling.
     let starts: Vec<usize> = (1..lap.len() - 1).step_by(TRY_EVERY).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let threads = crate::world::generation_threads().min(8);
     let chunk = starts.len().div_ceil(threads).max(1);
     let found: Vec<Option<(usize, Claim)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = starts
@@ -355,9 +355,8 @@ fn fits(terrain: &Terrain, lap: &Lap, claims: &[Claim], claim: &Claim) -> Result
                 .map(|s| s.delta(p))
                 .sum::<f32>()
     };
-    let limit = terrain.field().height_residual().half_extent() - 150.0;
     for &p in claim.path.iter().step_by(2) {
-        if p.x.abs() > limit || p.y.abs() > limit {
+        if !terrain.field().inside(p, super::LAP_MARGIN) {
             return Err("arena");
         }
         if terrain.height(p.x, p.y) + lift(p) < WATER_LEVEL + 1.5 {

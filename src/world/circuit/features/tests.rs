@@ -134,9 +134,21 @@ fn set_pieces_are_built_into_the_lap_as_designed() {
                 feature.kind.label()
             );
         }
+        // A jump's kicker and landing are meant to be steep.
+        let ramps: Vec<Vec2> = terrain
+            .structures()
+            .list
+            .iter()
+            .filter(|s| s.is_jump())
+            .flat_map(|s| s.sections_ends().map(|end| end.pos))
+            .collect();
         let mut s = 0.0;
         while s < route.length() {
             let (a, b) = (route.at(s).0, route.at(s + 8.0).0);
+            if ramps.iter().any(|r| r.distance(a) < 40.0) {
+                s += 4.0;
+                continue;
+            }
             let grade = (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs()
                 / a.distance(b).max(1e-3);
             let allowed = terrain

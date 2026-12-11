@@ -160,6 +160,12 @@ impl Overlay {
         }
     }
 
+    /// Roughly what the cells take in memory, in bytes: each entry and its
+    /// share of the tree's nodes.
+    pub fn bytes(&self) -> usize {
+        self.cells.len() * (std::mem::size_of::<((i32, i32), OverlayCell)>() + 8)
+    }
+
     pub fn len(&self) -> usize {
         self.cells.len()
     }

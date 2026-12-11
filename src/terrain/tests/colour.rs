@@ -149,17 +149,17 @@ fn edge_fade_ramps_down_smoothly_rather_than_snapping_to_zero() {
 
     let half = 2000.0;
     assert_eq!(
-        edge_fade(half, 0.0, 0.0),
+        edge_fade(macroquad::math::Vec2::ZERO, half, 0.0, 0.0),
         1.0,
         "deep inside should be full strength"
     );
     assert_eq!(
-        edge_fade(half, half, 0.0),
+        edge_fade(macroquad::math::Vec2::ZERO, half, half, 0.0),
         0.0,
         "exactly at the edge should be exactly zero"
     );
     assert_eq!(
-        edge_fade(half, half + 500.0, 0.0),
+        edge_fade(macroquad::math::Vec2::ZERO, half, half + 500.0, 0.0),
         0.0,
         "well past the edge should stay exactly zero, not go negative or wrap"
     );
@@ -167,7 +167,7 @@ fn edge_fade_ramps_down_smoothly_rather_than_snapping_to_zero() {
     let mut previous = 1.0f32;
     let mut x = half - 400.0;
     while x <= half {
-        let fade = edge_fade(half, x, 0.0);
+        let fade = edge_fade(macroquad::math::Vec2::ZERO, half, x, 0.0);
         assert!(
             fade <= previous + 1e-6,
             "edge_fade increased from {previous} to {fade} moving outward to x={x} - \
@@ -216,8 +216,20 @@ fn alpine_ridge_and_biome_tint_are_wired_to_the_edge_fade() {
             terrain.field_mut().massif_mut().set_at(ix, iz, full);
         }
     }
+    // Both grids are centred on the baked area, wherever that is; walk out
+    // from its centre along +x.
+    let (lo, hi) = terrain.field().bounds();
+    let centre = (lo + hi) * 0.5;
     let massif_half = terrain.field().massif().half_extent();
-    let ridge = |x: f32| alpine_ridge_term(terrain.field(), &terrain.params, terrain.seed, x, 0.0);
+    let ridge = |dx: f32| {
+        alpine_ridge_term(
+            terrain.field(),
+            &terrain.params,
+            terrain.seed,
+            centre.x + dx,
+            centre.y,
+        )
+    };
     assert_eq!(
         ridge(massif_half + 500.0),
         0.0,
@@ -232,8 +244,8 @@ fn alpine_ridge_and_biome_tint_are_wired_to_the_edge_fade() {
         "a full mask should raise a massif in the middle"
     );
     let half = terrain.field().biome().half_extent();
-    let just_inside = terrain.biome_signal(half - 10.0, 0.0);
-    let just_outside = terrain.biome_signal(half + 10.0, 0.0);
+    let just_inside = terrain.biome_signal(centre.x + half - 10.0, centre.y);
+    let just_outside = terrain.biome_signal(centre.x + half + 10.0, centre.y);
     assert!(
         just_inside.is_some_and(|(_, _, fade)| fade < 0.1),
         "expected a near-zero fade just inside the edge, got {just_inside:?}"

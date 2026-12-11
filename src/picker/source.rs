@@ -1,17 +1,17 @@
 //! The picker's one seam onto world generation: a track's summary, and what to hold to race it.
 //!
 //! Everything else in [`crate::picker`] knows a track only through
-//! [`TrackSummary`] and [`Keep`]. Today [`summarise`] grows the whole world
-//! (slow, but exactly the world the race will run on); the plan is to swap
-//! in a quick sketch that already knows the final lap, without the rest of
-//! the picker noticing.
+//! [`TrackSummary`] and [`Keep`]. [`summarise`] grows only a sketch of the
+//! world (see [`crate::terrain::Sketch`]), which already knows the final lap
+//! and its structures; the rest is grown once the track is picked.
 
 use std::sync::Arc;
 
 use macroquad::prelude::*;
 
 use crate::course::Course;
-use crate::terrain::Terrain;
+use crate::loading::Progress;
+use crate::terrain::{Sketch, Terrain};
 use crate::world::WorldScale;
 
 /// Thumbnail size, in pixels. The map's line widths and margin are tuned
@@ -47,16 +47,16 @@ pub(crate) struct TrackSummary {
     pub(crate) stats: TrackStats,
 }
 
-/// What has to be held so a picked track can start without being grown
+/// What has to be held so a picked track can start without being sketched
 /// again. Consumed once, on the world-generation thread, by
 /// [`Keep::into_terrain`].
-pub(crate) struct Keep(Arc<Terrain>);
+pub(crate) struct Keep(Box<Sketch>);
 
 impl Keep {
-    /// The finished terrain. Call it off the UI thread: once the keep is a
-    /// sketch rather than a whole world, this is where the rest is grown.
-    pub(crate) fn into_terrain(self) -> Arc<Terrain> {
-        self.0
+    /// The finished terrain, grown from the sketch. Slow - call it off the UI
+    /// thread; it reports to `progress`.
+    pub(crate) fn into_terrain(self, progress: &dyn Progress) -> Arc<Terrain> {
+        Arc::new(self.0.finish_with(progress))
     }
 }
 
@@ -71,11 +71,32 @@ impl Loaded {
     }
 }
 
-/// Grows `seed`'s world at `scale` and sums it up. Slow - seconds, across
-/// every core - so it belongs on a worker thread.
+/// Sketches `seed`'s world at `scale` and sums it up. A few hundred
+/// milliseconds on a desktop, so it belongs on a worker thread.
 pub(crate) fn summarise(seed: u64, scale: WorldScale) -> (TrackSummary, Keep) {
-    let terrain = Arc::new(Terrain::with_scale(seed, scale));
-    (summarise_terrain(seed, &terrain), Keep(terrain))
+    let sketch = Terrain::sketch_with(seed, scale, &crate::loading::Silent);
+    (summarise_sketch(seed, &sketch), Keep(Box::new(sketch)))
+}
+
+fn summarise_sketch(seed: u64, sketch: &Sketch) -> TrackSummary {
+    use crate::world::structures::Kind;
+    let structures = sketch.structures();
+    let count = |test: fn(&Kind) -> bool| structures.iter().filter(|s| test(&s.kind)).count();
+    let height = |p: Vec2| sketch.height(p.x, p.y);
+    let stats = TrackStats {
+        lap_m: sketch.length(),
+        towns: sketch.towns().len(),
+        tunnels: count(|k| *k == Kind::Tunnel),
+        bridges: count(|k| matches!(k, Kind::Bridge { .. })),
+        jumps: count(|k| *k == Kind::Jump),
+        set_pieces: sketch.set_pieces().len(),
+    };
+    // No buildings yet: the towns are only sited, not built, in a sketch.
+    TrackSummary {
+        seed,
+        thumbnail: thumbnail(sketch.lap(), &[], &height),
+        stats,
+    }
 }
 
 /// The summary of the world the game has loaded.
@@ -97,21 +118,13 @@ fn summarise_terrain(seed: u64, terrain: &Terrain) -> TrackSummary {
         .flat_map(|t| t.buildings.iter().map(|b| b.centre))
         .collect();
     let height = |p: Vec2| terrain.height(p.x, p.y);
-    let (width, height_px) = THUMB_SIZE;
-    // The side roads would only clutter a picture this small.
-    let rgba = crate::second_screen::still_map(width, height_px, &lap, &[], &buildings, &height)
-        .unwrap_or_else(|| vec![40; (width * height_px * 4) as usize]);
     let structures = &terrain.structures().list;
     let count = |test: fn(&crate::world::structures::Structure) -> bool| {
         structures.iter().filter(|s| test(s)).count()
     };
     TrackSummary {
         seed,
-        thumbnail: Thumbnail {
-            width,
-            height: height_px,
-            rgba,
-        },
+        thumbnail: thumbnail(&lap, &buildings, &height),
         stats: TrackStats {
             lap_m: route.length(),
             towns: terrain.towns().len(),
@@ -120,5 +133,18 @@ fn summarise_terrain(seed: u64, terrain: &Terrain) -> TrackSummary {
             jumps: count(|s| s.is_jump()),
             set_pieces: terrain.circuit_features().len(),
         },
+    }
+}
+
+/// The lap over shaded relief and water, with the towns' buildings, at
+/// [`THUMB_SIZE`]. The side roads would only clutter a picture this small.
+fn thumbnail(lap: &[Vec2], buildings: &[Vec2], height: &dyn Fn(Vec2) -> f32) -> Thumbnail {
+    let (width, height_px) = THUMB_SIZE;
+    let rgba = crate::second_screen::still_map(width, height_px, lap, &[], buildings, height)
+        .unwrap_or_else(|| vec![40; (width * height_px * 4) as usize]);
+    Thumbnail {
+        width,
+        height: height_px,
+        rgba,
     }
 }
