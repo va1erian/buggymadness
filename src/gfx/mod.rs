@@ -17,6 +17,7 @@ use macroquad::window::miniquad::*;
 use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_LEVEL};
 use crate::terrain::Terrain;
 
+mod daylight;
 mod lighting;
 mod materials;
 mod meshes;
@@ -27,8 +28,11 @@ mod rivers;
 mod targets;
 mod tier;
 
+pub use daylight::{
+    advance_clock, daylight, parse_time, set_time_override, time_override, Daylight,
+};
 use lighting::to_color;
-pub use lighting::{sky_palette, sun_direction, SkyPalette};
+pub use lighting::{sun_direction, SkyPalette};
 use materials::{
     build_blur_material, build_bright_material, build_composite_material, build_depth_material,
     build_sky_material, build_water_material, build_world_material,
@@ -116,7 +120,8 @@ const SUPERSAMPLE: f32 = 1.0;
 /// resolution is both cheaper and wider for the same tap count.
 const BLOOM_DIVISOR: u32 = 4;
 
-/// The exposure every frame is shown at - see [`Renderer::exposure`].
+/// The exposure a frame is shown at until told otherwise - see
+/// [`Renderer::exposure`]: midday's.
 const EXPOSURE: f32 = 1.30;
 
 /// Radius the sky dome is drawn at. Any value works; this one keeps it clear of
@@ -128,8 +133,8 @@ pub struct Renderer {
     tier: Tier,
     /// What linear scene colour is multiplied by before tone mapping - in the
     /// composite pass, or in the scene shaders themselves on a handheld (see
-    /// `shaders::display`). [`EXPOSURE`] for now; the place a day's light
-    /// and a tunnel's dark will be adapted to.
+    /// `shaders::display`). The time of day's, for now - see
+    /// [`Renderer::set_exposure`]; the place a tunnel's dark will be adapted to.
     exposure: f32,
     world: Option<Material>,
     depth: Option<Material>,
@@ -279,6 +284,11 @@ impl Renderer {
             tree_fade: Vec2::new(1.0e9, 1.0),
             near_cover: 0.0,
         }
+    }
+
+    /// Sets the exposure the frame is drawn at, before any pass binds it.
+    pub fn set_exposure(&mut self, exposure: f32) {
+        self.exposure = exposure;
     }
 
     /// Rebuilds the offscreen targets when the window changes size.

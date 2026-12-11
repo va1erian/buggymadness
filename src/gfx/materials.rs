@@ -119,6 +119,7 @@ pub(super) fn build_sky_material() -> Option<Material> {
                 UniformDesc::new("fog_color", UniformType::Float4),
                 UniformDesc::new("camera_position", UniformType::Float3),
                 UniformDesc::new("exposure", UniformType::Float1),
+                UniformDesc::new("night", UniformType::Float1),
             ]
             .into_iter()
             // The dome finishes its own colour only in the main pass.

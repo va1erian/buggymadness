@@ -209,14 +209,14 @@ tuning! {
     }
 
     "Sky" {
-        /// Degrees above the horizon. Real sun elevations run from a sliver
-        /// above the horizon at sunrise to overhead at noon; this stays out of
-        /// the extremes where the shadow volume and the flare stop looking
-        /// right, but still spans everything from a low, warm evening light to
-        /// a high, blue midday one.
-        sun_elevation = 34.0, 6.0, 80.0, "elevation deg";
-        /// Compass heading the sun sits at, 0 pointing along +Z.
-        sun_azimuth = 63.0, 0.0, 360.0, "azimuth deg";
+        /// Hour of the day, `0..24`: where the sun or the moon is, and the
+        /// sky's colours with it (`gfx::daylight`). The default afternoon is
+        /// the sun the game always had, 34 degrees up.
+        time_of_day = 15.75, 0.0, 24.0, "time h";
+        /// Real minutes an in-game day lasts, when the clock runs; 0 stops it.
+        day_minutes = 0.0, 0.0, 120.0, "day minutes";
+        /// Turns the sun's whole path round the world, in degrees.
+        sun_heading = 166.7, 0.0, 360.0, "sun heading deg";
     }
 
     "Water" {

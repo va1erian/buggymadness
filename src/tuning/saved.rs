@@ -53,10 +53,18 @@ impl Tuning {
     /// a file written by an older build still works.
     pub fn load() -> Self {
         let mut tuning = Self::platform_default();
-        let Ok(text) = fs::read_to_string(path()) else {
-            return tuning;
-        };
+        if let Ok(text) = fs::read_to_string(path()) {
+            tuning.apply_saved(&text);
+        }
+        if let Some(hour) = crate::gfx::time_override() {
+            tuning.time_of_day = hour;
+        }
+        tuning
+    }
 
+    /// Takes the values a saved file holds, bar any retuned since it was
+    /// written.
+    fn apply_saved(&mut self, text: &str) {
         let saved: Vec<(String, f32)> = text
             .lines()
             .filter_map(|line| {
@@ -80,7 +88,7 @@ impl Tuning {
                 .iter()
                 .any(|(_, fields)| fields.contains(&name))
         };
-        for field in tuning.fields() {
+        for field in self.fields() {
             if retuned_since(field.name) {
                 continue;
             }
@@ -90,7 +98,6 @@ impl Tuning {
                 }
             }
         }
-        tuning
     }
 
     pub(crate) fn save(&mut self) {

@@ -79,6 +79,8 @@ pub(crate) struct Options {
     /// The graphics quality tier, by name (`--tier ultra|high|handheld`),
     /// over the platform's own.
     pub(crate) tier: Option<String>,
+    /// The hour every world starts at (`--time 21:30`), over the tuning's.
+    pub(crate) time: Option<String>,
 }
 
 pub(crate) fn parse_args() -> Options {
@@ -110,6 +112,7 @@ pub(crate) fn parse_args() -> Options {
         gen_params: None,
         car: None,
         tier: None,
+        time: None,
     };
     let mut args = std::env::args().skip(1).peekable();
     let mut world_preset: Option<WorldScale> = None;
@@ -142,6 +145,7 @@ pub(crate) fn parse_args() -> Options {
             "--textures" => options.textures = true,
             "--car" => options.car = Some(args.next().unwrap_or_default()),
             "--tier" => options.tier = Some(args.next().unwrap_or_default()),
+            "--time" => options.time = Some(args.next().unwrap_or_default()),
             "--race-sim" => {
                 options.race_sim = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(10));
             }

@@ -123,15 +123,25 @@ that matters:
   then a couple of plain bold sans-serifs, wherever the host OS keeps its
   fonts, and uses whichever loads first; on a machine with none of them it
   falls back to macroquad's built-in bitmap font rather than failing to start.
-- **Sky** - a procedural gradient dome with forward scattering, a layered sun
-  disc and corona, and a screen-space lens flare drawn over it in the HUD. The
-  sun's elevation and azimuth are tunable from the `F2` panel, and the whole
-  palette - sky, haze, ambient and sun colour - is interpolated between a
-  midday and a low, reddened sunset preset from the elevation alone, so moving
-  the sun changes the colour of the world along with the light. Moving it also
-  invalidates the baked terrain shadow lattice, since that is marched towards
-  the sun at chunk-build time; the world quietly rebakes over the next couple
-  of seconds the same way it does on a seed change.
+- **Sky and time of day** - a procedural gradient dome with forward
+  scattering, a layered sun disc and corona, and a screen-space lens flare
+  drawn over it in the HUD. The light follows a clock (`gfx::daylight`): the
+  `F2` panel's `time h` sets the hour, `day minutes` lets it run (0, the
+  default, stops it) and `sun heading deg` turns the sun's path round the
+  world; `--time 21:30` starts a run at that hour. The sun moves on a real
+  path for a mid-latitude late spring, 60 degrees up at noon and setting
+  around 19:00. The palette - sky, haze, ambient, sun colour and exposure -
+  is blended from five keys by the sun's elevation: midday, a low reddened
+  sun, sunset, the blue hour and night. Once the sun is three degrees under
+  the horizon a full moon, opposite it, takes over as the light that casts
+  shadows and highlights, faint and blue, and the night's higher exposure
+  brings it up to a moonlit landscape under a hashed star field. The sun has
+  stopped lighting anything by the time it hands over and the moon has not
+  started, so the swap cannot be seen. Moving the light invalidates the
+  baked terrain shadow lattice, since that is marched towards the light at
+  chunk-build time: the world rebakes over the next couple of seconds each
+  time it has turned 1.5 degrees (`RELIGHT_COS`), while the shadow map and
+  the shading follow it continuously.
 - **Terrain LOD** - two independently-cached rings, not one mesh that
   changes resolution: a fine near ring (`ChunkSpec::LOD0`, full tessellation
   and scenery) for what you are actually driving on, and a coarse far ring

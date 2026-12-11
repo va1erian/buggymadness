@@ -180,6 +180,7 @@ impl Renderer {
         sky.set_uniform("fog_color", palette.haze.extend(1.0));
         sky.set_uniform("camera_position", camera_position);
         sky.set_uniform("exposure", self.exposure);
+        sky.set_uniform("night", palette.night);
         if self.tier.direct_display() {
             // Not in the reflection pass, whose colour stays linear for the water.
             sky.set_uniform(

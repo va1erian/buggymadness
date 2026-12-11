@@ -107,6 +107,7 @@ impl Game {
         let time = get_time() as f32;
         let sun = self.sun();
         let sky = self.sky();
+        self.renderer.set_exposure(sky.exposure);
         // Every car is built once a frame and shared by all three passes.
         if self.buggy_models.is_none() && self.renderer.retained_available() {
             self.buggy_models = render::BuggyModels::upload();
@@ -136,7 +137,8 @@ impl Game {
             self.renderer
                 .present(self.vehicle.speed() / self.tuning.top_speed)
         });
-        hud::draw_sun_flare(&camera3d, sun, sky.sun_color);
+        // The moon throws no flare.
+        hud::draw_sun_flare(&camera3d, sun, sky.sun_color * (1.0 - sky.night));
         perf::time("hud", || self.draw_interface(&camera3d));
         perf::time("second screen", || self.draw_second_screen());
 
