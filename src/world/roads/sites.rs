@@ -59,8 +59,7 @@ const VALLEY_DEPTH_MARGIN: f32 = 1.0;
 /// `crate::world::erosion` or `crate::world::biomes` it never needs the
 /// free-function forms those two passes use to work from a bare
 /// `WorldField` alone.
-fn classify_site(terrain: &Terrain, ix: usize, iz: usize) -> Option<SiteKind> {
-    let pos = cell_world(ix, iz);
+fn classify_site(terrain: &Terrain, pos: Vec2) -> Option<SiteKind> {
     if terrain.is_underwater(pos.x, pos.y) {
         return None;
     }
@@ -141,10 +140,12 @@ const SITE_KIND_ORDER: [SiteKind; 3] = [SiteKind::Pass, SiteKind::Ford, SiteKind
 /// gives every kind a turn each pass, so the final mix actually reflects
 /// what the terrain offers rather than an accident of scan order.
 pub(super) fn select_sites(terrain: &Terrain) -> Vec<Site> {
+    let grid = RouteGrid::of(terrain.field());
+    let n = grid.n();
     let mut candidates: [Vec<(usize, usize)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for iz in EDGE_MARGIN_CELLS..(ROUTE_RESOLUTION - EDGE_MARGIN_CELLS) {
-        for ix in EDGE_MARGIN_CELLS..(ROUTE_RESOLUTION - EDGE_MARGIN_CELLS) {
-            if let Some(kind) = classify_site(terrain, ix, iz) {
+    for iz in EDGE_MARGIN_CELLS..n.saturating_sub(EDGE_MARGIN_CELLS) {
+        for ix in EDGE_MARGIN_CELLS..n.saturating_sub(EDGE_MARGIN_CELLS) {
+            if let Some(kind) = classify_site(terrain, grid.world(ix, iz)) {
                 let slot = SITE_KIND_ORDER.iter().position(|k| *k == kind).unwrap();
                 candidates[slot].push((ix, iz));
             }
@@ -164,7 +165,7 @@ pub(super) fn select_sites(terrain: &Terrain) -> Vec<Site> {
             }
             while let Some(&(ix, iz)) = candidates[slot].get(cursors[slot]) {
                 cursors[slot] += 1;
-                let pos = cell_world(ix, iz);
+                let pos = grid.world(ix, iz);
                 if sites
                     .iter()
                     .any(|s: &Site| s.pos.distance(pos) < MIN_SITE_SPACING)

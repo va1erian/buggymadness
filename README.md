@@ -21,7 +21,7 @@ cargo run --release
 | `--demo` | Skip the menu and let the autopilot drive |
 | `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
 | `--seconds <s>` | How long each benchmark buggy drives (default 60) |
-| `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
+| `--pregen-bench` | Print each generation stage's time, the sketch's and the finish's, what the sketch says the track will be, and the baked area's size and memory, then exit without opening a window; `GEN_THREADS=n` caps the threads generation uses |
 | `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
 | `--settlement-stats` | Print the towns along the seed's circuit (kind, buildings, height) with `--spawn-at` commands to see each, and exit |
 | `--structure-stats [n]` | Print the tunnels, bridges and closed side roads along the circuit of `n` seeds from `--seed` (default 1), with `--spawn-at` commands to see each, and a tally, then exit |
@@ -30,7 +30,7 @@ cargo run --release
 | `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
 | `--road-flight` | Fly along the longest road and report frame-time percentiles while chunks stream |
 | `--no-ribbon` | Draw roads with the old grid tessellation instead of the ribbon mesh, for A/B comparison |
-| `--map` | Save top-down PNGs of the seed's world and course, the circuit coloured by grade and the towns' buildings drawn in, then exit |
+| `--map` | Save top-down PNGs of the seed's baked area, the region round it and the course, the circuit coloured by grade and the towns' buildings drawn in, then exit |
 | `--race-sim [n]` | Drive the road race headless with the autopilot on `n` seeds from `--seed`; with `FIELD=5` set, a whole field with traffic |
 | `--race-tour` | Screenshot the road race from a driver's eye all round the lap, then exit |
 | `--buggy-tour` | Screenshot the player's car close up from seven angles, then exit |

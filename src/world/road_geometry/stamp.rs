@@ -30,7 +30,7 @@ pub(crate) struct StampedNetwork {
 
 /// Stamps one edge's road surface into `overlay`, and returns the stations
 /// and cross-sections it was built from. Network roads are dirt throughout:
-/// tarmac is kept for the race circuit (see [`stamp_circuit`]).
+/// tarmac is kept for the race circuit (see [`stamp_planned`]).
 ///
 /// Every overlay cell in the corridor is claimed by the strip between two
 /// consecutive [`cross_sections`] it falls in (see [`strip_coordinates`]) and

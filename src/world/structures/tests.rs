@@ -151,7 +151,7 @@ fn forks_leave_the_circuit_and_are_closed_clear_of_it() {
 /// facing back along the street.
 #[test]
 fn town_streets_are_closed_where_they_meet_the_lap() {
-    for seed in [3, 4, 7] {
+    for seed in [4, 5, 7] {
         let terrain = Terrain::new(seed);
         let structures = terrain.structures();
         let closed = &structures.closed_streets;

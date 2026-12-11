@@ -7,16 +7,15 @@
 //! third of a province, then eased, so a massif rises out of foothills and
 //! peaks towards the core of its province.
 //!
-//! It covers a much bigger square than the biome grid - over 12 km across, as
-//! far as the far terrain ring reaches - and is computed straight from the
-//! Worley provinces (a pure function of position), so mountains stand on the
-//! horizon too, not only inside the 4 km arena.
+//! It covers a much bigger square than the biome grid - several kilometres
+//! past the baked area on every side, as far as the far terrain ring reaches
+//! from the lap - and is computed straight from the Worley provinces (a pure
+//! function of position), so mountains stand on the horizon too, not only
+//! inside the baked area.
 
 use super::{biome_cell, Provinces, ALPINE};
-use crate::world::WorldField;
+use crate::world::Grid;
 
-/// Cells across one edge of the mask grid.
-pub(crate) const MASSIF_RESOLUTION: usize = 400;
 /// Spacing of the mask grid, in metres: coarse, since the mask is smooth by
 /// construction and the ridges on top are evaluated live.
 pub(crate) const MASSIF_SPACING: f32 = 32.0;
@@ -35,15 +34,16 @@ const BLUR_FRACTION: f32 = 0.3;
 const MASK_START: f32 = 0.15;
 const MASK_FULL: f32 = 0.8;
 
-/// Fills `field`'s mountain mask from `provinces`.
-pub(super) fn generate(field: &mut WorldField, provinces: &Provinces) {
-    let resolution = field.massif().resolution();
-    let spacing = field.massif().spacing();
+/// Fills a mountain mask from `provinces`: the field's own, or the coarse
+/// one the circuit's scouting judges candidate country on.
+pub(crate) fn bake(mask: &mut Grid<i16>, provinces: &Provinces) {
+    let resolution = mask.resolution();
+    let spacing = mask.spacing();
 
     let mut weight = vec![0.0f32; resolution * resolution];
     for iz in 0..resolution {
         for ix in 0..resolution {
-            let (x, z) = field.massif().world_pos(ix, iz);
+            let (x, z) = mask.world_pos(ix, iz);
             weight[iz * resolution + ix] = alpine_weight(biome_cell(x, z, provinces));
         }
     }
@@ -58,9 +58,7 @@ pub(super) fn generate(field: &mut WorldField, provinces: &Provinces) {
             let blurred = weight[iz * resolution + ix];
             let t = ((blurred - MASK_START) / (MASK_FULL - MASK_START)).clamp(0.0, 1.0);
             let eased = t * t * (3.0 - 2.0 * t);
-            field
-                .massif_mut()
-                .set_at(ix, iz, (eased * MASK_ONE).round() as i16);
+            mask.set_at(ix, iz, (eased * MASK_ONE).round() as i16);
         }
     }
 }

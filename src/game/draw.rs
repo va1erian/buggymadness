@@ -446,10 +446,10 @@ impl Game {
         clear_background(BLACK);
 
         let field = self.terrain.field();
-        let half_extent = debugview::layer_half_extent(field, self.field_view.layer);
+        let (centre, half_extent) = debugview::layer_extent(field, self.field_view.layer);
         let mesh = debugview::build_mesh(field, self.field_view.layer);
 
-        set_camera(&debugview::top_down_camera(half_extent));
+        set_camera(&debugview::top_down_camera(centre, half_extent));
         draw_mesh(&mesh);
         set_default_camera();
 

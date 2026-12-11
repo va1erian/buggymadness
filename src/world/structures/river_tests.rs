@@ -8,8 +8,8 @@ use crate::config::PHYSICS_DT;
 use crate::tuning::Tuning;
 use crate::vehicle::{heading_towards, Controls, Vehicle};
 
-/// Seeds whose circuits cross rivers, both ways: seed 6 jumps one.
-const SEEDS: [u64; 4] = [2, 6, 18, 24];
+/// Seeds whose circuits cross rivers, both ways: seed 2 jumps one.
+const SEEDS: [u64; 4] = [2, 12, 13, 19];
 
 /// Every point of the circuit over a river's water is on a bridge or a jump:
 /// a fill there would dam the river.
@@ -44,12 +44,12 @@ fn every_river_crossing_is_a_bridge_or_a_jump() {
 /// the water still over it, while the lip stands over the road leading up.
 #[test]
 fn a_jump_leaves_the_river_open() {
-    let terrain = Terrain::new(6);
+    let terrain = Terrain::new(2);
     let jump = terrain
         .structures()
         .jumps()
         .next()
-        .expect("seed 6 has a jump");
+        .expect("seed 2 has a jump");
     let mid = &jump.sections[jump.sections.len() / 2];
     let ground = terrain.height(mid.pos.x, mid.pos.y);
     assert!(
@@ -136,7 +136,7 @@ fn drive_at_jump(seed: u64, back: f32, speed: f32, seconds: f32) -> (bool, bool,
 /// touching the water.
 #[test]
 fn a_buggy_at_speed_clears_a_jump() {
-    let (flew, wet, landed) = drive_at_jump(6, 60.0, 24.0, 4.0);
+    let (flew, wet, landed) = drive_at_jump(2, 60.0, 24.0, 4.0);
     assert!(flew, "the buggy never left the ground over the gap");
     assert!(!wet, "the buggy landed in the river");
     assert!(landed, "the buggy did not drive on from the landing");
@@ -147,7 +147,7 @@ fn a_buggy_at_speed_clears_a_jump() {
 #[test]
 #[ignore]
 fn jump_speed_sweep() {
-    for seed in [6, 18, 24] {
+    for seed in [2, 12, 13] {
         for speed in [8.0, 12.0, 14.0, 16.0, 18.0, 20.0] {
             println!(
                 "seed {seed} at {speed} m/s from 40 m: {:?}",
@@ -168,7 +168,7 @@ fn jump_speed_sweep() {
 /// never put back in.
 #[test]
 fn a_buggy_in_a_river_gets_out() {
-    let terrain = Terrain::new(8);
+    let terrain = Terrain::new(35);
     let rivers = &terrain.watercourses().rivers;
     let (point, flow) = rivers
         .iter()
@@ -204,13 +204,13 @@ fn a_buggy_in_a_river_gets_out() {
 /// stands over the jump for a flying car to miss.
 #[test]
 fn a_car_short_of_a_jump_is_put_back_with_room_to_clear_it() {
-    let terrain = Terrain::new(6);
+    let terrain = Terrain::new(2);
     let course = crate::course::Course::generate(&terrain);
     let jump = terrain
         .structures()
         .jumps()
         .next()
-        .expect("seed 6 has a jump");
+        .expect("seed 2 has a jump");
     let lip = jump.sections[0].pos;
     let gap = jump.sections[jump.sections.len() / 2].pos;
     let s_lip = course.route.nearest(lip, 0.0, course.route.length());
@@ -308,9 +308,9 @@ fn river_crossings_on_many_seeds() {
 /// metres near the gap, and road well before it does not.
 #[test]
 fn the_run_up_to_a_jump_is_known_all_the_way_back() {
-    let terrain = Terrain::new(6);
+    let terrain = Terrain::new(2);
     let structures = terrain.structures();
-    let jump = structures.jumps().next().expect("seed 6 has a jump");
+    let jump = structures.jumps().next().expect("seed 2 has a jump");
     let stations = terrain.race_circuit().expect("a circuit");
     let n = stations.len() - 1;
     let lip = jump.sections[0].pos;

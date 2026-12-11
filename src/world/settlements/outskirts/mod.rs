@@ -243,12 +243,10 @@ impl Claims<'_> {
             return false;
         }
         let terrain = self.terrain;
-        let limit = terrain.field().height_residual().half_extent() - ARENA_MARGIN;
         let points = rect.samples(8.0);
         let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
         for p in &points {
-            if p.x.abs() > limit
-                || p.y.abs() > limit
+            if !terrain.field().inside(*p, ARENA_MARGIN)
                 || terrain.is_underwater(p.x, p.y)
                 || terrain.near_river(*p, 3.0)
             {

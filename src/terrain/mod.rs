@@ -40,12 +40,15 @@ use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
 use crate::ribbon::Ribbon;
 use crate::world::circuit::DirtSectors;
 use crate::world::structures::Structures;
-use crate::world::{biomes, edge_fade, WorldField, WorldScale};
+use crate::world::{biomes, WorldField, WorldScale};
 
 mod generate;
 mod layers;
 mod shading;
+mod sketch;
 mod surface;
+
+pub use sketch::Sketch;
 
 /// Central difference step used for analytic-ish normals, in metres.
 const NORMAL_EPS: f32 = 0.6;
@@ -166,16 +169,19 @@ pub(crate) fn alpine_ridge_term(
     x: f32,
     z: f32,
 ) -> f32 {
+    alpine_ridge(field.massif_at(x, z), field.scale(), seed, x, z)
+}
+
+/// [`alpine_ridge_term`], for a mountain mask of `mask` at `(x, z)` - so a
+/// pass that has its own idea of the mask (the circuit's scouting, before
+/// any field is baked) raises exactly the same ridges on it.
+pub(crate) fn alpine_ridge(mask: f32, scale: &WorldScale, seed: u64, x: f32, z: f32) -> f32 {
     /// Share of a massif's height that is the smooth uplift every point of
     /// it gets; the rest is the ridges, so peaks stand above a high plateau
     /// rather than rising straight out of the valley floor.
     const UPLIFT: f32 = 0.35;
-    let height = field.scale().mountain_height;
-    if height <= 0.0 {
-        return 0.0;
-    }
-    let mask = field.massif_at(x, z);
-    if mask <= 0.0 {
+    let height = scale.mountain_height;
+    if height <= 0.0 || mask <= 0.0 {
         return 0.0;
     }
     // Ridged value noise creases along its lattice axes; turning the
@@ -183,7 +189,7 @@ pub(crate) fn alpine_ridge_term(
     // crest lines that wander like real ones.
     const COS: f32 = 0.8;
     const SIN: f32 = 0.6;
-    let f = 1.0 / field.scale().mountain_width;
+    let f = 1.0 / scale.mountain_width;
     let (u, v) = ((x * COS - z * SIN) * f, (x * SIN + z * COS) * f);
     // Three octaves and a single-octave warp: this runs inside every height
     // sample on a mountain, and the hills already supply the fine detail.

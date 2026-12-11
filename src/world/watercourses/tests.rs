@@ -15,13 +15,17 @@ fn rivers(seed: u64) -> (WorldField, Watercourses) {
 /// sits under the lake plane and stays within its widths.
 #[test]
 fn rivers_never_climb() {
-    let (_, rivers) = rivers(1000);
+    let (_, rivers) = rivers(3);
     assert!(
         rivers.rivers.len() >= 5,
         "only {} rivers",
         rivers.rivers.len()
     );
-    assert!(rivers.total_length() > 1500.0);
+    assert!(
+        rivers.total_length() > 1500.0,
+        "{} m",
+        rivers.total_length()
+    );
     for river in &rivers.rivers {
         for pair in river.points.windows(2) {
             assert!(pair[1].surface <= pair[0].surface + 1e-4, "{pair:?}");
@@ -101,7 +105,7 @@ fn watercourses_are_deterministic() {
 /// running down it; a point well clear of every river finds none.
 #[test]
 fn a_river_is_found_where_it_runs() {
-    let (_, rivers) = rivers(1000);
+    let (_, rivers) = rivers(3);
     let river = rivers
         .rivers
         .iter()
