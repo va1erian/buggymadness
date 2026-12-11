@@ -251,12 +251,16 @@ fn crossing_commands(terrain: &Terrain, seed: u64, deck: &crate::world::structur
     let (out, centre) = (&under.sections[n / 2 - 18], &under.sections[n / 2]);
     let eye = Vec3::new(out.pos.x, out.height + 1.8, out.pos.y);
     println!("    from below: --seed {seed} {}", look_from(eye, soffit));
-    let side = centre.pos + centre.normal * 13.0;
-    let eye = Vec3::new(side.x, centre.height + 1.5, side.y);
-    let across = centre.pos - centre.normal * 13.0;
+    // On the lower road just short of the deck, looking on under it: the
+    // road beside the lower one may be in a cutting, so stay on it.
+    let (near, beyond) = (&under.sections[n / 2 - 4], &under.sections[n / 2 + 14]);
+    let eye = Vec3::new(near.pos.x, centre.height + 1.5, near.pos.y);
     println!(
         "    under the deck: --seed {seed} {}",
-        look_from(eye, Vec3::new(across.x, centre.height + 2.0, across.y))
+        look_from(
+            eye,
+            Vec3::new(beyond.pos.x, centre.height + 3.0, beyond.pos.y)
+        )
     );
     let ahead = &under.sections[n / 2 + 10];
     let eye = Vec3::new(

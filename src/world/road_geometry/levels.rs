@@ -55,6 +55,7 @@ pub(crate) struct SelfCrossing {
 /// first, not repeated) crosses itself, in ring order.
 pub(crate) fn self_crossings(ring: &[Vec2]) -> Vec<SelfCrossing> {
     const BUCKET: f32 = 24.0;
+    const NEIGHBOURS: usize = 3;
     let n = ring.len();
     if n < 4 {
         return Vec::new();
@@ -78,7 +79,9 @@ pub(crate) fn self_crossings(ring: &[Vec2]) -> Vec<SelfCrossing> {
         for (x, &i) in list.iter().enumerate() {
             for &j in &list[x + 1..] {
                 let (i, j) = (i.min(j), i.max(j));
-                if j == i + 1 || (i == 0 && j == n - 1) {
+                // Segments a few apart round the ring only touch, where a
+                // spliced path leaves a zero-length segment between them.
+                if (j - i).min(n - (j - i)) <= NEIGHBOURS {
                     continue;
                 }
                 pairs.insert((i, j));

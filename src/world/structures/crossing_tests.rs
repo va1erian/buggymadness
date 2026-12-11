@@ -177,3 +177,20 @@ fn a_lap_that_does_not_draw_a_figure_eight_never_crosses_itself() {
     assert!(self_crossings(&ring[..ring.len() - 1]).is_empty());
     assert_eq!(terrain.structures().overpasses().count(), 0);
 }
+
+/// On every seed, wherever the lap crosses itself it does so on a deck -
+/// never at grade. Slow, run with `--ignored`.
+#[test]
+#[ignore]
+fn every_self_crossing_is_an_overpass() {
+    for seed in 1..=24u64 {
+        let terrain = Terrain::new(seed);
+        let ring = terrain.race_circuit().expect("a circuit");
+        let crossings = self_crossings(&ring[..ring.len() - 1]).len();
+        let decks = terrain.structures().overpasses().count();
+        assert_eq!(
+            crossings, decks,
+            "seed {seed}: {crossings} crossings, {decks} decks"
+        );
+    }
+}

@@ -123,8 +123,8 @@ pub(super) fn emit_corridor(
 
 /// A race-track vertex of the lap's lower stretch where it passes under
 /// itself (`Kind::Lower`): `vertex`, made for the stamped ground at `world`
-/// (the deck, under it), moved down onto the ground under the deck, and
-/// shaded where the deck is over it.
+/// (the deck, where it is over it), moved down onto the ground under the
+/// deck there and shaded.
 fn lower_vertex(
     mut vertex: Vertex,
     terrain: &Terrain,
@@ -133,11 +133,19 @@ fn lower_vertex(
     rows: &[usize],
     second_half: bool,
 ) -> Vertex {
-    let lower = terrain.cover_height(world.x, world.y);
-    vertex.position.y += lower - terrain.height(world.x, world.y);
-    vertex.normal = terrain
-        .cover_normal(world.x, world.y)
-        .extend(vertex.normal.w);
+    // Only under the deck is the stamped ground not this road's own.
+    let deck = terrain.structures().footprint(world);
+    let lower = match deck.filter(|s| s.is_overpass()) {
+        Some(_) => {
+            let lower = terrain.cover_height(world.x, world.y);
+            vertex.position.y += lower - terrain.height(world.x, world.y);
+            vertex.normal = terrain
+                .cover_normal(world.x, world.y)
+                .extend(vertex.normal.w);
+            lower
+        }
+        None => terrain.height(world.x, world.y),
+    };
     let Some(at) = race.locate(world, rows) else {
         return vertex;
     };
