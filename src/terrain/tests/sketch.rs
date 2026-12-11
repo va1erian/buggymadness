@@ -81,10 +81,12 @@ fn sketches_built_at_once_match_one_built_alone() {
     assert!(alone == at_once, "a sketch built alongside others differs");
 }
 
-/// A sketch's field covers its lap, well clear of the fade at its edge.
+/// A sketch's field covers its lap, set pieces and towns included, well
+/// clear of the fade at its edge. Seeds 55, 72 and 93 once spliced a set
+/// piece into the fade.
 #[test]
 fn the_baked_area_holds_the_lap() {
-    for seed in SEEDS {
+    for seed in SEEDS.into_iter().chain([55, 72, 93]) {
         let sketch = Terrain::sketch(seed, WorldScale::active());
         let (lo, hi) = sketch.bounds();
         assert!(
@@ -94,7 +96,7 @@ fn the_baked_area_holds_the_lap() {
         );
         for &p in sketch.lap() {
             assert!(
-                sketch.terrain.field().inside(p, 300.0),
+                sketch.terrain.field().inside(p, crate::world::EDGE_FADE),
                 "seed {seed}: the lap runs into the field's fade at {p}"
             );
         }

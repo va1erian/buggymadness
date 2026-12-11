@@ -356,7 +356,7 @@ fn fits(terrain: &Terrain, lap: &Lap, claims: &[Claim], claim: &Claim) -> Result
                 .sum::<f32>()
     };
     for &p in claim.path.iter().step_by(2) {
-        if !terrain.field().inside(p, 150.0) {
+        if !terrain.field().inside(p, super::LAP_MARGIN) {
             return Err("arena");
         }
         if terrain.height(p.x, p.y) + lift(p) < WATER_LEVEL + 1.5 {

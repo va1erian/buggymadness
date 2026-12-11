@@ -80,8 +80,10 @@ of its outline, snapped to 32 m, which is all that gets baked. Inside it the
 circuit is routed as before, from that candidate, eleven seeded variations
 on it (same centre, a fresh wobble, never reaching further) and any other
 candidate that fits, all pre-scored again on the baked ground. A leg pays
-heavily to come within 320 m of the square's edge, and a lap that still does
-is thrown out, so the lap never runs into the field's fade. Should nothing
+heavily to come within 320 m of the square's edge, a lap that still does is
+thrown out, and set pieces keep the same margin, so the lap stays out of the
+field's fade (checked over seeds 1-100). Far trees past the square take their
+kind from the same province cells the field was baked from. Should nothing
 route, the next-best country is baked and tried, up to three.
 
 The margin leaves a catchment round the lap for its rivers, room for the road
