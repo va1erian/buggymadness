@@ -54,6 +54,9 @@ pub(crate) struct Options {
     /// With `--spawn-at`: prime the chunks, save one screenshot from there
     /// and exit, so a reported spot can be re-shot without a keypress.
     pub(crate) shot: bool,
+    /// Screenshot the title screen's track picker filling in and after
+    /// paging, print how long each page took, then exit.
+    pub(crate) picker_shot: bool,
     /// Save a top-down PNG map of the world and course, then exit.
     pub(crate) map: bool,
     /// Drive the road race headless with the autopilot on this many seeds.
@@ -91,6 +94,7 @@ pub(crate) fn parse_args() -> Options {
         structure_stats: None,
         spawn_at: None,
         shot: false,
+        picker_shot: false,
         map: false,
         race_sim: None,
         race_tour: false,
@@ -121,6 +125,7 @@ pub(crate) fn parse_args() -> Options {
             "--road-flight" => options.road_flight = true,
             "--no-ribbon" => options.no_ribbon = true,
             "--shot" => options.shot = true,
+            "--picker-shot" => options.picker_shot = true,
             "--map" => options.map = true,
             "--race-tour" => options.race_tour = true,
             "--textures" => options.textures = true,

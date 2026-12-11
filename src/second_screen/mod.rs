@@ -52,6 +52,24 @@ pub struct SecondScreen {
     dirty: bool,
     /// The sink's window the map was last posted to: a new one starts blank.
     window: u32,
+    /// Which still picture [`Self::show_still`] last showed, by its caller's id.
+    still: Option<u64>,
+}
+
+/// A still map of the lap `lap`, `w` by `h` RGBA pixels, top row first - the
+/// course map's backdrop with no markers, for a thumbnail, with the stretches
+/// `over` the lap drawn on top where it passes over itself. `None` for an
+/// empty lap.
+pub(crate) fn still_map(
+    w: u32,
+    h: u32,
+    lap: &[Vec2],
+    over: &[Vec<Vec2>],
+    roads: &[Vec<Vec2>],
+    buildings: &[Vec2],
+    height: &dyn Fn(Vec2) -> f32,
+) -> Option<Vec<u8>> {
+    CourseMap::build(w, h, lap, over, roads, buildings, height).map(|m| m.image().to_vec())
 }
 
 impl SecondScreen {
@@ -59,6 +77,34 @@ impl SecondScreen {
     pub fn reset(&mut self) {
         self.map = None;
         self.texture = None;
+        self.still = None;
+    }
+
+    /// Shows a still `w` by `h` RGBA picture instead of the course map - the
+    /// title screen's selected track. `id` names the picture: it is posted
+    /// only when that changes, or the sink has a new window.
+    pub fn show_still(&mut self, id: u64, w: u32, h: u32, rgba: &[u8]) {
+        if self.wanted().is_none() {
+            return;
+        }
+        self.map = None;
+        let window = sink::generation();
+        let fresh = self.still != Some(id) || window != self.window;
+        self.window = window;
+        if preview() {
+            if fresh || self.texture.is_none() {
+                let t = Texture2D::from_rgba8(w as u16, h as u16, rgba);
+                t.set_filter(FilterMode::Linear);
+                self.texture = Some(t);
+            }
+            self.still = Some(id);
+            if let Some(texture) = &self.texture {
+                draw_inset(texture, w, h);
+            }
+        } else if fresh {
+            self.still = Some(id);
+            sink::submit(w, h, rgba);
+        }
     }
 
     /// The size to draw the map at, or `None` if there is no screen to show it on.
@@ -116,28 +162,33 @@ impl SecondScreen {
                     height: h as u16,
                 });
             }
-            let (dw, dh) = (
-                screen_width() * PREVIEW_WIDTH,
-                screen_width() * PREVIEW_WIDTH * h as f32 / w as f32,
-            );
-            let (x, y) = (screen_width() - dw - 12.0, screen_height() - dh - 12.0);
-            draw_texture_ex(
-                texture,
-                x,
-                y,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(dw, dh)),
-                    ..Default::default()
-                },
-            );
-            draw_rectangle_lines(x, y, dw, dh, 2.0, WHITE);
+            draw_inset(texture, w, h);
         } else if self.dirty && get_time() - self.posted >= MIN_GAP {
             self.dirty = false;
             self.posted = get_time();
             sink::submit(w, h, map.image());
         }
     }
+}
+
+/// The desktop preview's inset: `texture`, `w` by `h`, bottom-right of the window.
+fn draw_inset(texture: &Texture2D, w: u32, h: u32) {
+    let (dw, dh) = (
+        screen_width() * PREVIEW_WIDTH,
+        screen_width() * PREVIEW_WIDTH * h as f32 / w as f32,
+    );
+    let (x, y) = (screen_width() - dw - 12.0, screen_height() - dh - 12.0);
+    draw_texture_ex(
+        texture,
+        x,
+        y,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(dw, dh)),
+            ..Default::default()
+        },
+    );
+    draw_rectangle_lines(x, y, dw, dh, 2.0, WHITE);
 }
 
 /// The map size for a display of `w` by `h` pixels: its aspect, with the

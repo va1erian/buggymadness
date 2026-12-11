@@ -8,13 +8,17 @@ pass's other output. `Terrain::height` adds them together, so the physics and
 the renderer always see one number regardless of how it was arrived at.
 
 The residual field ([`src/world/`](../src/world)) is a coarse 4 m grid covering
-a roughly 4 km square centred on the seed's origin, fading back to pure
-analytic terrain over the last few hundred metres before its edge - the world
-stays infinite outside it, just uninhabited. Two passes write into it at load:
+only the square round the race circuit - about 2 km across, the lap's own
+extent plus some 400 m on every side (see "Staged generation" below) -
+fading back to pure analytic terrain over the last 300 m before its edge. The
+world stays infinite outside it, just uninhabited, and the far terrain ring
+still draws a horizon of analytic hills and massifs out there. Two passes
+write into it at load:
 
 - **Erosion and hydrology**
   ([`src/world/erosion/`](../src/world/erosion/)) - droplet hydraulic
-  erosion (350,000 droplets, each stepping downhill and eroding or depositing
+  erosion (350,000 droplets for a 1024-cell square, as many per cell on a
+  smaller one, each stepping downhill and eroding or depositing
   by how much sediment it can carry) carves the height residual; a few sweeps
   of thermal relaxation cap slope at a repose angle so the eroded terrain stays
   climbable; priority-flood fills spurious pits before D8 flow accumulation
@@ -35,8 +39,67 @@ stays infinite outside it, just uninhabited. Two passes write into it at load:
 Both passes are seeded from the world seed alone with a fixed iteration order
 throughout - droplet sequence, sweep order, flood and flow tie-breaks - so the
 same seed produces a bit-identical field every time; `WorldField::content_hash`
-is what the test suite checks that against. Together they run in well under a
-second on a modern machine. Press `F4` in-game to see the raw fields directly,
+is what the test suite checks that against. Together they run in about a
+quarter of a second on a modern machine.
+
+## Staged generation
+
+A world is generated in two steps
+([`src/terrain/sketch.rs`](../src/terrain/sketch.rs),
+[`src/terrain/generate.rs`](../src/terrain/generate.rs)):
+
+1. **`Terrain::sketch(seed, scale)`** does just what it takes to know the
+   race track exactly. It scouts the circuit's country (below), bakes the
+   field over the square round it (erosion, biomes, rivers), routes the
+   circuit, splices in its set pieces and towns and sculpts their landforms,
+   and plans its height profile and its tunnels, bridges and jumps
+   (`road_geometry::plan_circuit`). Nothing is stamped: no road network, no
+   ribbons, towns or side roads. The `Sketch` says what the track will be:
+   the lap's polyline, length and climb, its towns, set pieces and
+   structures with their spans along the lap, the seed and scale, and a
+   cheap `height(x, z)` for drawing a thumbnail. It is `Send`, so several
+   can be built at once on worker threads.
+2. **`Sketch::finish()`** resumes from there, redoing nothing: it routes the
+   road network over the sculpted ground, stamps it and the circuit exactly
+   as planned (`road_geometry::stamp_planned`), builds the ribbons, the
+   towns and the side roads. `Terrain::new` is the two in a row.
+
+Both take an optional progress sink (`sketch_with`, `finish_with`, see
+[`src/loading.rs`](../src/loading.rs)): the loading screen passes one that
+moves its bar; a sketch built in the background passes `Silent`.
+`--pregen-bench` passes one that times every stage.
+
+**Scouting the country.** Baking the field is most of the cost, and the race
+only reaches the ground round its own lap. So the circuit's candidate loops
+(see "Race circuit") are first pre-scored before anything is baked
+([`src/world/circuit/scout.rs`](../src/world/circuit/scout.rs)): on the
+analytic terrain, with the ridges raised on a coarse (64 m) mountain mask,
+and with the biome provinces read straight from their Worley cells. The best
+candidate fixes the country: a square reaching 416 m past the furthest point
+of its outline, snapped to 32 m, which is all that gets baked. Inside it the
+circuit is routed as before, from that candidate, eleven seeded variations
+on it (same centre, a fresh wobble, never reaching further) and any other
+candidate that fits, all pre-scored again on the baked ground. A leg pays
+heavily to come within 320 m of the square's edge, a lap that still does is
+thrown out, and set pieces keep the same margin, so the lap stays out of the
+field's fade (checked over seeds 1-100). Far trees past the square take their
+kind from the same province cells the field was baked from. Should nothing
+route, the next-best country is baked and tried, up to three.
+
+The margin leaves a catchment round the lap for its rivers, room for the road
+network the side roads join, and the lap itself clear of the fade. Rivers
+come from that smaller catchment, so the widest river in a world is narrower
+than it was on the old 4 km square (about 10 m against 15 m, on average over
+24 seeds), but the lap crosses about as many.
+
+Seeds 1, 7 and 1000 on a 24-thread desktop (release, `--pregen-bench`):
+
+| | before (4 km square) | after |
+| --- | --- | --- |
+| whole world | 2676 / 1989 / 2015 ms | 1066 / 668 / 801 ms |
+| sketch | 1136 ms (seed 1) | 286 / 227 / 276 ms |
+| sketch on 1 thread | 1630 ms (seed 1) | 423 / 298 / 397 ms |
+| field grids | 5.8 MB | 1.2-1.5 MB | Press `F4` in-game to see the raw fields directly,
 coloured by whichever layer `Tab` selects.
 
 A sparse 0.5 m overlay sits alongside the coarse grid, holding road corridor
@@ -61,7 +124,7 @@ Mulla's fill), so water runs on across a filled pit or a level basin floor
 instead of stopping at its edge - on the plain fill no catchment grew past a
 few hundredths of a square kilometre. Every channel draining more than about
 a twelfth of a square kilometre is traced downstream from its source,
-highest first, to a lake, the arena's edge or the river it joins. Once the
+highest first, to a lake, the field's edge or the river it joins. Once the
 massifs are raised (the drainage was routed without them, so a river is cut
 where it would cross one), each trace becomes a river: the D8 path smoothed
 and resampled every 4 m, a half-width from 2.5 m to 16 m growing with the
@@ -101,7 +164,8 @@ buggymadness --world grand --world-scale mountain=900,mountain-width=2400,lake-s
 Alpine provinces raise **massifs** from a mountain mask: the alpine weight
 box-blurred over a third of a province, so a peak several hundred metres tall
 rises out of foothills instead of standing at the province border as a wall.
-The mask covers a 12 km square, as far as the far terrain ring reaches. Wide
+The mask covers the baked square and 4 km more on every side, as far as the
+far terrain ring reaches from the lap. Wide
 basins flatten their own floors, so a deep one floods as one big lake rather
 than a scatter of ponds between hilltops. Roads and the race circuit pay a
 cost per metre of massif and go round through the valleys. A candidate road
@@ -329,24 +393,31 @@ second:
 
 1. **Shape.** Candidate loops are star-shaped blobs - a circle of 340-520 m
    radius whose radius wobbles with its 2nd, 3rd and 5th harmonics, so no two
-   are alike and none can cross itself - dropped at seeded spots across the
-   arena.
+   are alike and none can cross itself - dropped at seeded spots across a
+   4 km arena round the origin.
 
    About two seeds in five (`figure_eight::CROSSING_CHANCE`, 0.4; `CROSSING=1`
    or `0` forces it either way) try a **figure eight** first
    ([`figure_eight.rs`](../src/world/circuit/figure_eight.rs)): a lemniscate
-   of 2.7-3.5 km whose two lobes cross at 68-90 degrees. The crossing is laid
-   as two straight arms, each running `LEVEL_REACH` + 40 m either side of the
-   centre so both ramps stay straight; the lobes are routed with the same A*
-   as below, with the ground round the centre exempt from the crowding cost,
-   and the closest-approach test skips pairs of points both that near the
-   crossing. A candidate is kept only if the lap as built crosses itself
-   exactly once, at 60 degrees or more. When none of the 36 candidates
-   routes, the seed falls back to the blobs.
+   of 2.7-3.5 km whose two lobes cross at 68-90 degrees. Its candidates are
+   scouted on the analytic ground like the blobs, and the best one's square
+   is the first country baked. The crossing is laid as two straight arms,
+   each running `LEVEL_REACH` + 40 m either side of the centre so both ramps
+   stay straight; the lobes are routed with the same A* as below, with the
+   ground round the centre exempt from the crowding cost, and the
+   closest-approach test skips pairs of points both that near the crossing.
+   A candidate is kept only if the lap as built crosses itself exactly once,
+   at 60 degrees or more, and stays `LAP_MARGIN` clear of the baked
+   square's edge. The best eight's square holds it and fifteen variations
+   on it (the crossing moved up to 150 m, a fresh heading and angle) and
+   nothing else; when none routes, the seed moves on to the countries
+   scouted for blobs, exactly as if it had never drawn an eight.
 2. **Pre-score.** Each outline is sampled for open water and steep ground
    (bad) and for how many distinct biome provinces it passes through, each
    for at least 120 m (good: a lap should be a tour, not four kilometres of
-   one kind of country).
+   one kind of country). This is done first on the analytic ground, to pick
+   the country to bake (see "Staged generation"), then again on the baked
+   ground for the candidates that fit in it.
 3. **Route.** The best few are routed for real. Control points every ~230 m
    round the outline are nudged onto the gentlest dry ground within 64 m and
    joined in order by the network's own A* (a `RACE` profile that dislikes
@@ -667,24 +738,25 @@ touched `Terrain::new` or `WorldField` - not in the test.
 
 ## Tooling
 
-- `F4` opens an orthographic top-down field inspector over the whole generated
-  arena, coloured by whichever layer is selected; `Tab` cycles layers. It
+- `F4` opens an orthographic top-down field inspector over the whole baked
+  area, centred on it, coloured by whichever layer is selected; `Tab` cycles layers. It
   bypasses the normal lighting and post-processing chain entirely, since there
   is nothing to light - just raw field data.
 - `--inspect` prints pregeneration timing, the field's content hash, and each
   layer's resolution and extent, alongside the usual course layout, without
   opening a window.
-- `--pregen-bench` times `Terrain::new` (erosion, biomes, route finding,
-  road geometry, settlement siting and pad levelling all run inside it, so
-  this is their combined cost) and prints a total report, for profiling
-  generation without opening a window.
+- `--pregen-bench` times every stage of generation through a progress sink,
+  the sketch and the finish separately, and prints what the sketch says the
+  track will be and the baked area's size and memory, for profiling
+  generation without opening a window. `GEN_THREADS=n` caps the threads
+  generation fans out over, to time it as a phone's spare core or two would.
 - `--road-stats` builds the road network for both cost profiles and prints
   each one's site counts (by kind), edge count, total simplified length,
   average edge cost, and how many overlay cells the corridor stamp wrote
   and how long that took - without opening a window or needing a mesh to
   exist. It also prints a ready-to-paste `--spawn-at` command for the site
   nearest the origin: the road network's sites are scattered across the
-  whole ~4 km arena with no relationship yet to where a course actually
+  whole baked area with no relationship yet to where a course actually
   starts (that's issue #45, "lay the course out on the road network," not
   done yet), so a road can be many hundreds of metres from a normal spawn
   point and easy to never stumble across while just driving.

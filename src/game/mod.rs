@@ -24,6 +24,7 @@ mod font;
 mod help;
 mod options;
 mod pause;
+mod picker;
 mod preview;
 mod reflection;
 mod secondscreen;
@@ -89,10 +90,18 @@ pub(crate) struct Game {
 
     /// Banner text and its remaining lifetime.
     message: Option<(String, f32)>,
-    /// Seed being typed on the title screen.
+    /// Seed being typed on the title screen; between edits, the picker's
+    /// first seed.
     seed_input: String,
-    /// Up and Down held on the title screen, winding the seed.
+    /// Seconds since a digit was last typed, while the picker has yet to
+    /// turn to it.
+    seed_typed: Option<f32>,
+    /// The page buttons held on the title screen, winding through the seeds.
     seed_repeat: (HoldRepeat, HoldRepeat),
+    /// The title screen's grid of tracks - see [`crate::picker`].
+    picker: crate::picker::Picker,
+    /// The furthest the loading bar has shown, for this load.
+    loading_shown: f32,
 
     finish_time: f32,
     /// Where the player placed, on a road race with a field.

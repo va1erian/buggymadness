@@ -3,14 +3,22 @@
 use super::*;
 
 /// The steepest the stamped circuit climbs over any 8 m of centreline away
-/// from its set pieces, which may be steeper (see `features`' own tests).
+/// from its set pieces, which may be steeper (see `features`' own tests),
+/// and from its jumps, whose kicker and landing are meant to be.
 fn steepest(terrain: &Terrain) -> (f32, Vec2) {
     let route = Route::new(terrain.race_circuit().unwrap().to_vec(), true).unwrap();
+    let ramps: Vec<Vec2> = terrain
+        .structures()
+        .list
+        .iter()
+        .filter(|s| s.is_jump())
+        .flat_map(|s| s.sections_ends().map(|end| end.pos))
+        .collect();
     let mut worst = (0.0f32, Vec2::ZERO);
     let mut s = 0.0;
     while s < route.length() {
         let ((a, da), (b, db)) = (route.at(s), route.at(s + 8.0));
-        if terrain.in_feature(a, 45.0) {
+        if terrain.in_feature(a, 45.0) || ramps.iter().any(|r| r.distance(a) < 40.0) {
             s += 2.0;
             continue;
         }

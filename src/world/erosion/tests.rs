@@ -62,7 +62,8 @@ fn valleys_drain_more_than_ridges() {
     let seed = 4242;
     let params = AnalyticParams::derive(seed, &crate::world::WorldScale::default());
 
-    let base = build_base_heights(&params, seed, resolution, spacing, half);
+    let origin = macroquad::math::Vec2::splat(-half);
+    let base = build_base_heights(&params, seed, resolution, spacing, origin);
     let mut height = base.clone();
     erode_droplets(&mut height, resolution, seed);
     thermal_relax(&mut height, resolution, spacing);

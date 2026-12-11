@@ -78,7 +78,7 @@ use super::{WorldField, WorldScale};
 
 mod massif;
 
-pub(crate) use massif::{MASK_ONE, MASSIF_RESOLUTION, MASSIF_SPACING};
+pub(crate) use massif::{bake as bake_mask, MASK_ONE, MASSIF_SPACING};
 
 /// Side length of one Worley cell at [`WorldScale::biome_size`] 1, in metres
 /// - see [`Provinces`] for the size a world actually uses.
@@ -431,7 +431,14 @@ pub(crate) fn generate(field: &mut WorldField, seed: u64) {
         }
     }
 
-    massif::generate(field, &provinces);
+    massif::bake(field.massif_mut(), &provinces);
+}
+
+/// The archetype that dominates `(x, z)`: its nearest province's, read
+/// straight from the Worley cells rather than a baked grid.
+pub(crate) fn dominant_archetype(x: f32, z: f32, provinces: &Provinces) -> usize {
+    let (f1, _) = nearest_two(x, z, provinces);
+    archetype_for_cell(f1.cx, f1.cz, provinces)
 }
 
 #[cfg(test)]

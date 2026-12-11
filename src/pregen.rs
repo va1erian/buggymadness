@@ -1,95 +1,144 @@
 //! `--pregen-bench`: timing for whatever runs before the world is playable.
 //!
-//! [`Terrain::new`] runs erosion, biome provinces, route finding, road
-//! geometry, settlement siting and terrain adaptation internally (see
-//! [`crate::world::erosion`], [`crate::world::biomes`],
-//! [`crate::world::roads`], [`crate::world::road_geometry`],
-//! [`crate::world::settlements`] and [`crate::world::terrain_adapt`]) - six
-//! pre-generation passes over the same seed, each a candidate for turning
-//! "the world takes a moment to load" into an actual regression nobody
-//! notices until a course feels laggy to start, which is exactly why this
-//! exists even though it can only report their *combined* cost: all six run
-//! inside `Terrain::new` rather than as separate steps this module calls,
-//! so there is nothing to time individually without one of them exposing
-//! its own entry point.
+//! A world is generated in two steps (see [`crate::terrain::Sketch`]): the
+//! sketch, which knows the race track exactly, and the finish, which builds
+//! everything else round it. Each reports the stages it goes through to a
+//! [`Progress`] sink; this one notes the time at each, so every stage is
+//! timed on its own, and the sketch and the finish as wholes. `GEN_THREADS`
+//! caps the threads generation fans out over (see
+//! [`crate::world::generation_threads`]), to time a sketch as a phone's spare
+//! core or two would build it.
 
+use std::sync::Mutex;
 use std::time::Instant;
 
+use crate::loading::Progress;
 use crate::terrain::Terrain;
-
-/// One timed phase of pregeneration, in the order it ran.
-struct Phase {
-    name: &'static str,
-    seconds: f64,
-}
+use crate::world::WorldScale;
 
 /// The ceiling a representative seed's pregeneration should stay under on a
-/// developer's own machine - what `--pregen-bench` warns about, and the
-/// target the erosion and biome passes were tuned against (see their own
-/// modules' budget notes).
+/// developer's own machine - what `--pregen-bench` warns about.
 const BUDGET_SECONDS: f64 = 2.0;
 
-/// Times each pregeneration phase for `seed` and prints a per-phase and total
-/// report.
-///
-/// A separate entry point from `--inspect` (which also prints a total pregen
-/// time, for a quick look) because this is meant to be run repeatedly while
-/// profiling a generation pass, not read once alongside a course layout.
+/// A progress sink that notes when each stage started.
+struct StageClock {
+    marks: Mutex<Vec<(&'static str, Instant)>>,
+}
+
+impl StageClock {
+    fn new() -> Self {
+        Self {
+            marks: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Each stage noted since the last call and how long it ran, up to `end`.
+    fn take(&self, end: Instant) -> Vec<(&'static str, f64)> {
+        let marks = std::mem::take(&mut *self.marks.lock().unwrap());
+        marks
+            .iter()
+            .enumerate()
+            .map(|(i, &(name, start))| {
+                let next = marks.get(i + 1).map_or(end, |m| m.1);
+                (name, (next - start).as_secs_f64())
+            })
+            .collect()
+    }
+}
+
+impl Progress for StageClock {
+    fn stage(&self, name: &'static str) {
+        if let Ok(mut marks) = self.marks.lock() {
+            marks.push((name, Instant::now()));
+        }
+    }
+}
+
+/// One line on what a sketch says the track will be.
+fn summarise(sketch: &crate::terrain::Sketch) -> String {
+    if !sketch.has_circuit() {
+        return "no circuit".to_owned();
+    }
+    let towns: Vec<&str> = sketch.towns().iter().map(|k| k.label()).collect();
+    let pieces: Vec<&str> = sketch.set_pieces().iter().map(|k| k.label()).collect();
+    let structures: Vec<String> = sketch
+        .structures()
+        .iter()
+        .map(|s| {
+            let kind = match s.kind {
+                crate::world::structures::Kind::Tunnel => "tunnel",
+                crate::world::structures::Kind::Bridge { .. } => "bridge",
+                crate::world::structures::Kind::Jump => "jump",
+                crate::world::structures::Kind::Overpass => "crossing",
+                crate::world::structures::Kind::Underpass => "underpass",
+            };
+            format!("{kind} {:.0}-{:.0} m", s.start, s.end)
+        })
+        .collect();
+    format!(
+        "lap {:.0} m, climbing {:.0} m; towns [{}]; set pieces [{}]; structures [{}]",
+        sketch.length(),
+        sketch.climb(),
+        towns.join(", "),
+        pieces.join(", "),
+        structures.join(", ")
+    )
+}
+
+/// Times each pregeneration stage for `seed` and prints a per-stage report,
+/// with the sketch and the finish timed separately.
 pub fn run(seed: u64) {
-    println!("pregen timing for seed {seed}");
+    println!(
+        "pregen timing for seed {seed} ({} generation threads)",
+        crate::world::generation_threads()
+    );
     println!();
 
-    let mut phases: Vec<Phase> = Vec::new();
+    let clock = StageClock::new();
+    let start = Instant::now();
+    let sketch = Terrain::sketch_with(seed, WorldScale::active(), &clock);
+    let sketched = Instant::now();
+    let sketch_stages = clock.take(sketched);
+    let (lo, hi) = sketch.bounds();
+    let summary = summarise(&sketch);
+    let terrain = sketch.finish_with(&clock);
+    let finished = Instant::now();
+    let finish_stages = clock.take(finished);
 
-    let terrain = phase(
-        &mut phases,
-        "Terrain::new (erosion + biomes + roads + settlements)",
-        || Terrain::new(seed),
+    let report = |label: &str, stages: &[(&'static str, f64)], seconds: f64| {
+        println!("  {label:<44}  {:>9.1} ms", seconds * 1000.0);
+        for (name, seconds) in stages {
+            println!("    {name:<42}  {:>9.1} ms", seconds * 1000.0);
+        }
+    };
+    report("sketch", &sketch_stages, (sketched - start).as_secs_f64());
+    report(
+        "finish",
+        &finish_stages,
+        (finished - sketched).as_secs_f64(),
     );
-
-    let total: f64 = phases.iter().map(|p| p.seconds).sum();
-    let name_width = phases
-        .iter()
-        .map(|p| p.name.len())
-        .max()
-        .unwrap_or(0)
-        .max(5);
-
-    for phase in &phases {
-        println!(
-            "  {:<width$}  {:>9.3} ms",
-            phase.name,
-            phase.seconds * 1000.0,
-            width = name_width
-        );
-    }
-    println!(
-        "  {:<width$}  {:>9.3} ms",
-        "total",
-        total * 1000.0,
-        width = name_width
-    );
-
+    let total = (finished - start).as_secs_f64();
+    println!("  {:<44}  {:>9.1} ms", "total", total * 1000.0);
     if total > BUDGET_SECONDS {
         println!("  WARNING: pregen took {total:.3}s, over the {BUDGET_SECONDS:.1}s budget");
     }
 
+    let field = terrain.field();
+    println!();
+    println!("  {summary}");
     println!(
-        "  ({} overlay cells stamped (roads and settlement pads combined) - \
-         --road-stats and --settlement-stats break each down further)",
-        terrain.field().overlay().len()
+        "  baked area {:.0} x {:.0} m centred on ({:.0}, {:.0})",
+        hi.x - lo.x,
+        hi.y - lo.y,
+        (lo.x + hi.x) * 0.5,
+        (lo.y + hi.y) * 0.5
     );
-}
-
-/// Times `f` and records it as a phase, returning `f`'s result.
-fn phase<T>(phases: &mut Vec<Phase>, name: &'static str, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let result = f();
-    phases.push(Phase {
-        name,
-        seconds: start.elapsed().as_secs_f64(),
-    });
-    result
+    println!(
+        "  field grids {:.1} MB, overlay {} cells ({:.1} MB)",
+        field.grid_bytes() as f64 / 1e6,
+        field.overlay().len(),
+        field.overlay().bytes() as f64 / 1e6
+    );
 }
 
 #[cfg(test)]

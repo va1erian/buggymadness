@@ -1,4 +1,4 @@
-//! A square, regularly spaced grid of cells centred on the world origin.
+//! A square, regularly spaced grid of cells centred on a point of the world.
 //!
 //! Every coarse layer in [`super::WorldField`] is one of these at its own
 //! resolution and cell type: they differ only in what they store, never in how
@@ -6,6 +6,8 @@
 //! means every layer agrees on where the arena's edge is.
 
 use std::hash::{Hash, Hasher};
+
+use macroquad::math::Vec2;
 
 /// One dimension of a Catmull-Rom spline through four evenly spaced samples,
 /// at fractional position `t` in `[0, 1]` between the middle two.
@@ -24,17 +26,23 @@ fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
 }
 
 /// A square grid of `resolution * resolution` cells, `spacing` metres apart,
-/// covering `[-half_extent, +half_extent]` on each axis.
+/// covering `centre +- half_extent` on each axis.
 #[derive(Clone)]
 pub struct Grid<T> {
     cells: Vec<T>,
     resolution: usize,
     spacing: f32,
+    centre: Vec2,
 }
 
 impl<T: Copy> Grid<T> {
-    /// A grid with every cell set to `value`.
+    /// A grid centred on the world origin with every cell set to `value`.
     pub fn filled(resolution: usize, spacing: f32, value: T) -> Self {
+        Self::filled_around(Vec2::ZERO, resolution, spacing, value)
+    }
+
+    /// A grid centred on `centre` with every cell set to `value`.
+    pub fn filled_around(centre: Vec2, resolution: usize, spacing: f32, value: T) -> Self {
         assert!(
             resolution >= 2,
             "a grid needs at least a 2x2 stencil to sample"
@@ -43,11 +51,28 @@ impl<T: Copy> Grid<T> {
             cells: vec![value; resolution * resolution],
             resolution,
             spacing,
+            centre,
         }
+    }
+
+    /// The world position the grid is centred on.
+    pub fn centre(&self) -> Vec2 {
+        self.centre
+    }
+
+    /// How much of [`super::edge_fade`]'s taper remains at `(x, z)`, from
+    /// `1.0` deep inside the grid to `0.0` at and past its edge.
+    pub fn fade(&self, x: f32, z: f32) -> f32 {
+        super::edge_fade(self.centre, self.half_extent(), x, z)
     }
 
     pub fn resolution(&self) -> usize {
         self.resolution
+    }
+
+    /// What the cells take in memory, in bytes.
+    pub fn bytes(&self) -> usize {
+        self.cells.len() * std::mem::size_of::<T>()
     }
 
     pub fn spacing(&self) -> f32 {
@@ -72,8 +97,8 @@ impl<T: Copy> Grid<T> {
     fn cell_coord(&self, x: f32, z: f32) -> Option<(f32, f32)> {
         let half = self.half_extent();
         let last = (self.resolution - 1) as f32;
-        let u = (x + half) / self.spacing;
-        let v = (z + half) / self.spacing;
+        let u = (x - self.centre.x + half) / self.spacing;
+        let v = (z - self.centre.y + half) / self.spacing;
         if u < 0.0 || v < 0.0 || u > last || v > last {
             None
         } else {
@@ -126,8 +151,8 @@ impl<T: Copy> Grid<T> {
     pub fn world_pos(&self, ix: usize, iz: usize) -> (f32, f32) {
         let half = self.half_extent();
         (
-            ix as f32 * self.spacing - half,
-            iz as f32 * self.spacing - half,
+            self.centre.x + ix as f32 * self.spacing - half,
+            self.centre.y + iz as f32 * self.spacing - half,
         )
     }
 
@@ -152,6 +177,8 @@ impl<T: Copy + Hash> Grid<T> {
     pub fn hash_into<H: Hasher>(&self, hasher: &mut H) {
         self.resolution.hash(hasher);
         self.spacing.to_bits().hash(hasher);
+        self.centre.x.to_bits().hash(hasher);
+        self.centre.y.to_bits().hash(hasher);
         for cell in &self.cells {
             cell.hash(hasher);
         }

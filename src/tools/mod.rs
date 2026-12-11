@@ -8,12 +8,14 @@ use crate::terrain::Terrain;
 use crate::world::{Grid, WorldField};
 
 mod buggy_tour;
+mod picker_shot;
 mod render_bench;
 mod stats;
 mod structure_stats;
 mod tours;
 
 pub(crate) use buggy_tour::buggy_tour;
+pub(crate) use picker_shot::picker_shot;
 pub(crate) use render_bench::render_bench;
 pub(crate) use stats::{geom_stats, road_stats, settlement_stats};
 pub(crate) use structure_stats::structure_stats;

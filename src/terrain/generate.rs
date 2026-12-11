@@ -1,6 +1,7 @@
 //! Building a world: the pregen passes, the road network, the race circuit and the towns along it.
 
 use super::*;
+use crate::loading::{self, Progress, Silent};
 use crate::world::road_geometry::CrossSection;
 
 /// How close a network road may come to the race circuit, in metres, before
@@ -123,73 +124,53 @@ impl Terrain {
         sections
     }
 
-    /// Derives a terrain flavour from the seed, so different seeds give visibly
-    /// different countryside rather than the same hills shuffled around, then
-    /// runs the pregen passes that bake into the field before anything ever
-    /// samples it: erosion and hydrology (see [`crate::world::erosion`]) carve
-    /// the height residual and flow layers, and biome provinces (see
-    /// [`crate::world::biomes`]) fill in the biome and surface layers. The two
-    /// write to disjoint grids, so the order between them does not matter.
+    /// Generates `seed`'s world at the active feature scale: [`Self::sketch`]
+    /// then [`Sketch::finish`].
     pub fn new(seed: u64) -> Self {
         Self::with_scale(seed, WorldScale::active())
     }
 
     /// [`Self::new`], at a given feature scale rather than the active one.
     pub fn with_scale(seed: u64, scale: WorldScale) -> Self {
-        let mut field = WorldField::with_scale(seed, scale);
-        crate::loading::stage(crate::loading::TERRAIN);
-        let traces = crate::world::erosion::generate(&mut field, seed);
-        crate::loading::stage(crate::loading::BIOMES);
-        biomes::generate(&mut field, seed);
-        let watercourses = crate::world::watercourses::build(&mut field, seed, &traces);
-        let mut terrain = Self {
-            seed,
-            params: AnalyticParams::derive(seed, field.scale()),
-            field,
-            road_centrelines: Vec::new(),
-            road_links: Vec::new(),
-            road_ribbons: Vec::new(),
-            race_circuit: None,
-            race_dirt: DirtSectors::default(),
-            towns: Vec::new(),
-            circuit_features: Vec::new(),
-            structures: Structures::default(),
-            watercourses,
-        };
+        Self::sketch(seed, scale).finish()
+    }
+}
 
-        // Roads run as a third, later pass rather than alongside the two
-        // above: unlike erosion and biomes (which only ever write into
-        // their own disjoint grids), routing and stamping need a working
-        // Terrain to query - `roads::generate` reads `Terrain::height` and
-        // `Terrain::steepness`, both already folding in erosion and biome
-        // data - so it has to run against a `Terrain` that already has
-        // those two passes baked in, not the bare `WorldField` erosion and
-        // biomes themselves work from. See `crate::world::roads`'s module
-        // doc for why the network and the corridor stamp are computed
-        // against the *pristine* terrain (no overlay yet) rather than
-        // reading and writing the same field at once.
-        crate::loading::stage(crate::loading::NETWORK);
+impl Sketch {
+    /// [`Self::finish_with`], reporting nowhere.
+    pub fn finish(self) -> Terrain {
+        self.finish_with(&Silent)
+    }
+
+    /// Builds the rest of the world round the sketched track: the road
+    /// network, the circuit and the network stamped into the overlay, the
+    /// ribbons, the towns and the side roads. Nothing the sketch did is done
+    /// again, and the circuit is stamped exactly as it was planned.
+    pub fn finish_with(self, progress: &dyn Progress) -> Terrain {
+        let Sketch {
+            mut terrain,
+            layout,
+            plan,
+            sites,
+        } = self;
+
+        // Routing and stamping need a working Terrain to query -
+        // `roads::generate` reads `Terrain::height` and `Terrain::steepness`,
+        // both already folding in erosion, biome data and the set pieces'
+        // sculpts. See `crate::world::roads`'s module doc for why the network
+        // and the corridor stamp are computed against the *pristine* terrain
+        // (no overlay yet) rather than reading and writing the same field at
+        // once.
+        progress.stage(loading::NETWORK);
         let mut network = crate::world::roads::generate(&terrain, &crate::world::roads::GRADED);
-        // The race circuit is laid out on purpose (see `world::circuit`); the
-        // network's own roads give way to it wherever they would come near,
-        // so the circuit never shares ground with a junction or a crossing.
-        crate::loading::stage(crate::loading::CIRCUIT);
-        let routed = crate::world::circuit::generate(&terrain);
-        // The towns' street grids and the set pieces are spliced into the
-        // routed lap, and the landforms under the set pieces raised into the
-        // ground before anything is built on it.
-        let layout = routed
-            .as_ref()
-            .map(|points| crate::world::circuit::features::plan(&terrain, points))
-            .unwrap_or_default();
-        crate::world::circuit::features::apply_sculpts(&mut terrain.field, &layout.sculpts);
-        terrain.circuit_features = layout.features.clone();
-        let circuit = routed.map(|_| layout.points.clone());
-        // The roads left out are remembered: a fork may run out along one.
-        // A road over a raised landform or through a town's grid goes too:
-        // it was routed over ground that is no longer there.
+        // The network's own roads give way to the circuit wherever they would
+        // come near, so the circuit never shares ground with a junction or a
+        // crossing. The roads left out are remembered: a fork may run out
+        // along one. A road over a raised landform or through a town's grid
+        // goes too.
         let mut former = Vec::new();
-        if let Some(circuit) = &circuit {
+        if plan.is_some() {
+            let circuit = &layout.points;
             let (near, far): (Vec<_>, Vec<_>) = std::mem::take(&mut network.edges)
                 .into_iter()
                 .partition(|edge| {
@@ -199,30 +180,21 @@ impl Terrain {
             network.edges = far;
             former = near.into_iter().map(|edge| edge.polyline).collect();
         }
-        crate::loading::stage(crate::loading::GRADING);
+        progress.stage(loading::GRADING);
         let mut stamped = crate::world::road_geometry::stamp_network_full(
             &terrain,
             &network,
             &crate::world::roads::GRADED,
         );
-        // The towns along the circuit are sited on its cross-sections before
-        // it is stamped, so their main streets can be kept paved, and built
-        // once it is, against the embankment it actually got.
-        let mut sites = Vec::new();
         let mut circuit_sections = None;
-        if let Some(circuit) = &circuit {
+        if let Some(plan) = plan {
             // Stamped last so it wins any tie in the overlay, and listed
             // first so its ribbon wins any overlap in the mesher.
-            let (surface, dirt, structures) = crate::world::road_geometry::stamp_circuit(
+            let (surface, dirt, structures) = crate::world::road_geometry::stamp_planned(
                 &terrain,
-                circuit,
-                &layout.zones,
+                plan,
                 &crate::world::circuit::RACE,
                 &mut stamped.overlay,
-                &mut |sections| {
-                    sites = crate::world::settlements::site(&layout.towns, sections);
-                    sites.iter().map(|site| site.span).collect()
-                },
             );
             circuit_sections = Some(surface.sections.clone());
             terrain.race_circuit = Some(surface.stations.clone());
@@ -275,13 +247,12 @@ impl Terrain {
             terrain.road_links.insert(0, (usize::MAX, usize::MAX));
         }
 
-        // The towns' buildings (#34/#35) and their pads (#36) run as a
-        // fourth pass, after the road overlay above is installed: each
-        // building is placed against the ground the way the circuit's
-        // embankment and every road have already reshaped it, and kept clear
-        // of every road centreline just stored. Each building then reads its
-        // floor level off its own finished pad.
-        crate::loading::stage(crate::loading::TOWNS);
+        // The towns' buildings and their pads run after the road overlay
+        // above is installed: each building is placed against the ground the
+        // way the circuit's embankment and every road have already reshaped
+        // it, and kept clear of every road centreline just stored. Each
+        // building then reads its floor level off its own finished pad.
+        progress.stage(loading::TOWNS);
         if let Some(sections) = &circuit_sections {
             // Each town's side streets first, so its buildings keep off them
             // and line them.
@@ -301,7 +272,7 @@ impl Terrain {
 
             // The forks, last: each side road keeps clear of the towns just
             // built, and runs on to join a network road where one is near.
-            crate::loading::stage(crate::loading::FORKS);
+            progress.stage(loading::FORKS);
             terrain.add_forks(sections, &former, network_lines);
         }
         terrain.structures.build_walls();

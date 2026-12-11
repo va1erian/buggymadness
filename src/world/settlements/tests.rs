@@ -4,7 +4,7 @@ use super::*;
 use crate::world::road_geometry::{self, Pavement};
 
 /// Seeds checked by the tests that build whole worlds.
-const SEEDS: [u64; 3] = [2, 3, 5];
+const SEEDS: [u64; 3] = [2, 4, 5];
 
 fn worlds() -> Vec<Terrain> {
     SEEDS.iter().map(|&seed| Terrain::new(seed)).collect()

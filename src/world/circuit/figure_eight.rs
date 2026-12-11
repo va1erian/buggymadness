@@ -18,7 +18,7 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use super::routing::{route_leg, snap, untangle, world_cell, Crowding};
+use super::routing::{route_leg, snap, untangle, Crowding};
 use super::*;
 use crate::world::road_geometry::{the_crossing, LEVEL_REACH};
 
@@ -32,6 +32,9 @@ const CANDIDATES: usize = 36;
 const ARM: f32 = LEVEL_REACH + 40.0;
 /// Range of the lap length a candidate's outline is scaled to, in metres.
 const LENGTH: (f32, f32) = (2700.0, 3500.0);
+/// Shortest lap a routed eight may build, in metres: a variation cut down
+/// to fit makes a lap too short to race.
+const MIN_LENGTH: f32 = 2400.0;
 /// Range of the angle each pass makes with the eight's long axis, in
 /// radians (34-56 degrees): the crossing is twice that, or its supplement,
 /// between 68 and 90 degrees.
@@ -57,7 +60,7 @@ pub(crate) fn chosen(seed: u64) -> bool {
 /// A figure eight's outline: a lemniscate of Gerono round `centre`, its
 /// lobes `reach` metres out either way along `axis`.
 #[derive(Clone)]
-struct Eight {
+pub(crate) struct Eight {
     centre: Vec2,
     axis: Vec2,
     /// How far each lobe reaches along the axis: towards `+axis`, then `-axis`.
@@ -79,7 +82,7 @@ impl Eight {
         self.centre + self.axis * (r * c) + self.axis.perp() * (r * self.slope * s * c)
     }
 
-    fn outline(&self, samples: usize) -> Vec<Vec2> {
+    fn points(&self, samples: usize) -> Vec<Vec2> {
         (0..samples)
             .map(|i| self.point(i as f32 / samples as f32 * std::f32::consts::TAU))
             .collect()
@@ -90,6 +93,20 @@ impl Eight {
         let a = self.slope.atan();
         let (u, v) = (self.axis, self.axis.perp());
         [-u * a.cos() - v * a.sin(), u * a.cos() - v * a.sin()]
+    }
+
+    /// How far the outline gets from the centre, in metres.
+    pub(crate) fn reach(&self) -> f32 {
+        self.reach[0].max(self.reach[1])
+    }
+
+    /// The point both passes run through.
+    pub(crate) fn centre(&self) -> Vec2 {
+        self.centre
+    }
+
+    pub(crate) fn outline(&self, samples: usize) -> Vec<Vec2> {
+        self.points(samples)
     }
 
     fn perimeter(&self) -> f32 {
@@ -110,46 +127,119 @@ fn random_eight(rng: &mut Rng) -> Eight {
     };
     let scale = rng.range(LENGTH.0, LENGTH.1) / eight.perimeter();
     eight.reach = eight.reach.map(|r| r * scale);
-    let reach = (ROUTE_RESOLUTION as f32 / 2.0 - EDGE_MARGIN_CELLS as f32 - 8.0) * ROUTE_SPACING
-        - eight.reach[0].max(eight.reach[1]);
-    eight.centre = Vec2::new(rng.range(-reach, reach), rng.range(-reach, reach));
+    // Somewhere in the 4 km arena round the origin the circuit is scouted
+    // over, as `random_shape` drops a blob.
+    let reach = Area::DEFAULT.half_extent
+        - (EDGE_MARGIN_CELLS as f32 + 8.0) * ROUTE_SPACING
+        - eight.reach();
+    eight.centre =
+        Area::DEFAULT.centre + Vec2::new(rng.range(-reach, reach), rng.range(-reach, reach));
     eight
 }
 
-/// The circuit's centreline as a figure eight, or `None` if no candidate
-/// could be routed and built crossing itself once: see the module docs.
-pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
-    let mut rng = Rng::new(terrain.seed ^ SHAPE_SALT);
-    let mut shapes: Vec<(f32, Eight)> = (0..CANDIDATES)
-        .map(|_| random_eight(&mut rng))
-        .filter_map(|eight| prescore_outline(terrain, &eight.outline(240)).map(|s| (s, eight)))
+/// Variations on the scouted eight routed alongside it.
+const VARIANTS: usize = 15;
+/// Salt of the variations' own random stream.
+const VARIANT_SALT: u64 = 0xC1C0_17A0_8888_0004;
+
+/// Furthest a variation's crossing moves from the winner's, in metres: the
+/// eight's baked square reaches this much further (see `scout`).
+pub(crate) const VARIANT_SHIFT: f32 = 150.0;
+
+/// [`VARIANTS`] seeded variations on `winner`: the crossing moved up to
+/// [`VARIANT_SHIFT`], a fresh heading, crossing angle and lobe balance, and
+/// no further reach - so all fit in the square baked round it, and one whose
+/// arms miss a river the winner's meet can still be built.
+pub(crate) fn variants(seed: u64, winner: &Eight) -> Vec<Eight> {
+    let mut rng = Rng::new(seed ^ SHAPE_SALT ^ VARIANT_SALT);
+    (0..VARIANTS)
+        .map(|_| {
+            let mut eight = random_eight(&mut rng);
+            let shift = Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * VARIANT_SHIFT;
+            eight.centre = winner.centre + shift;
+            let limit = winner.reach();
+            let out = eight.reach();
+            if out > limit {
+                eight.reach = eight.reach.map(|r| r * limit / out);
+            }
+            eight
+        })
+        .collect()
+}
+
+/// `seed`'s candidate figure eights, for [`super::scout`] to judge on the
+/// analytic ground.
+pub(crate) fn candidates(seed: u64) -> Vec<Eight> {
+    let mut rng = Rng::new(seed ^ SHAPE_SALT);
+    (0..CANDIDATES).map(|_| random_eight(&mut rng)).collect()
+}
+
+/// The circuit's centreline as the best of `eights` that fits the baked
+/// area, judged on the ground baked there, or `None` if none could be
+/// routed and built crossing itself once: see the module docs.
+pub(crate) fn generate(terrain: &Terrain, eights: &[Eight]) -> Option<Vec<Vec2>> {
+    let area = terrain.field().area();
+    let mut shapes: Vec<(f32, Eight)> = eights
+        .iter()
+        .filter_map(|eight| {
+            prescore_outline(terrain, area, &eight.outline(240)).map(|s| (s, eight.clone()))
+        })
         .collect();
     shapes.sort_by(|a, b| b.0.total_cmp(&a.0));
     let cells = RouteCells::build(terrain);
     let cells = &cells;
-    let mut best: Option<Routed> = None;
+    let mut routed_all: Vec<Routed> = Vec::new();
     for (round, batch) in shapes.chunks(ROUTED).enumerate() {
-        let scored: Vec<Option<Routed>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|(_, eight)| scope.spawn(move || route_and_score(terrain, cells, eight)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("figure-eight routing thread panicked"))
-                .collect()
-        });
-        for routed in scored.into_iter().flatten() {
-            if best.as_ref().is_none_or(|b| routed.score > b.score) {
-                best = Some(routed);
-            }
-        }
-        let toured = best.as_ref().is_some_and(|b| b.toured);
-        if toured || (best.is_some() && round + 1 >= TOUR_BATCHES) {
+        let threads = crate::world::generation_threads();
+        let scored: Vec<Option<Routed>> = batch
+            .chunks(threads)
+            .flat_map(|part| {
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = part
+                        .iter()
+                        .map(|(_, eight)| {
+                            scope.spawn(move || route_and_score(terrain, cells, eight))
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("figure-eight routing thread panicked"))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        routed_all.extend(scored.into_iter().flatten());
+        let toured = routed_all.iter().any(|r| r.toured);
+        if toured || (!routed_all.is_empty() && round + 1 >= TOUR_BATCHES) {
             break;
         }
     }
-    best.map(|b| b.points)
+    // Best first, ties to the earlier candidate - and only one that still
+    // crosses itself once the set pieces and towns are spliced in: a splice
+    // whose two ends sit either side of the crossing would cut a lobe away.
+    routed_all.sort_by(|a, b| b.score.total_cmp(&a.score));
+    routed_all
+        .into_iter()
+        .find(|routed| keeps_crossing(terrain, &routed.points))
+        .map(|routed| routed.points)
+}
+
+/// Whether the lap round `points` still crosses itself once, as
+/// [`route_and_score`] required, after [`features::plan`] splices its set
+/// pieces and towns in.
+fn keeps_crossing(terrain: &Terrain, points: &[Vec2]) -> bool {
+    let layout = features::plan(terrain, points);
+    let stations = crate::world::road_geometry::circuit_stations(
+        terrain,
+        &layout.points,
+        &RACE,
+        &layout.zones,
+    );
+    let built: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
+    // And the deck can be planned on it: both passes' ramps clear of the
+    // start line's seam.
+    let sections = crate::world::road_geometry::cross_sections_closed(&stations);
+    the_crossing(&built).is_some() && crate::world::road_geometry::plan_levels(&sections).is_some()
 }
 
 /// Whether the ground at `p` can carry a crossing's arm: dry, clear of a
@@ -173,11 +263,12 @@ fn straight(from: Vec2, to: Vec2) -> Vec<Vec2> {
 /// lobe's control points joined by A*. Returned with how many control points
 /// had to be skipped.
 fn route_eight(terrain: &Terrain, cells: &RouteCells, eight: &Eight) -> Option<(Vec<Vec2>, usize)> {
-    let (cx, cz) = snap(terrain, eight.centre);
-    let centre = roads::cell_world(cx, cz);
+    let grid = *cells.grid();
+    let (cx, cz) = snap(terrain, &grid, eight.centre);
+    let centre = grid.world(cx, cz);
     let passes = eight.passes();
-    let cell_at = |p: Vec2| world_cell(p);
-    let world = |c: (usize, usize)| roads::cell_world(c.0, c.1);
+    let cell_at = |p: Vec2| grid.cell(p);
+    let world = |c: (usize, usize)| grid.world(c.0, c.1);
     let arms: Vec<((usize, usize), (usize, usize))> = passes
         .iter()
         .map(|&d| (cell_at(centre - d * ARM), cell_at(centre + d * ARM)))
@@ -197,12 +288,12 @@ fn route_eight(terrain: &Terrain, cells: &RouteCells, eight: &Eight) -> Option<(
         (0..count)
             .map(|k| eight.point(from + PI * (k as f32 + 1.0) / (count as f32 + 1.0)))
             .filter(|p| p.distance(eight.centre) > ARM + 60.0)
-            .map(|p| snap(terrain, p))
+            .map(|p| snap(terrain, &grid, p))
             .collect()
     };
     let lobes = [lobe(FRAC_PI_2), lobe(FRAC_PI_2 * 3.0)];
 
-    let mut crowding = Crowding::exempting(centre, ARM);
+    let mut crowding = Crowding::exempting(grid, centre, ARM);
     for &(a, b) in &arms {
         crowding.mark(&straight(world(a), world(b)));
     }
@@ -280,12 +371,21 @@ fn route_and_score(terrain: &Terrain, cells: &RouteCells, eight: &Eight) -> Opti
             .iter()
             .map(|s| s.pos)
             .collect();
+    if built
+        .iter()
+        .any(|&p| !terrain.field().inside(p, LAP_MARGIN))
+    {
+        return None;
+    }
     let crossing = the_crossing(&built)?;
     let approach = approach_beyond(&built, crossing.point, ARM);
     if approach < MIN_APPROACH || sharpest_turn(&built) > RACE.max_curvature * MAX_KINK {
         return None;
     }
     let route = Route::new(built.clone(), true)?;
+    if route.length() < MIN_LENGTH {
+        return None;
+    }
     let score = score_lap(terrain, &built, &route, approach) - skipped as f32 * SKIP_PENALTY
         + (crossing.angle - CROSSING_ANGLES_MIN) * SQUARE_BONUS;
     let toured = biome_tour(terrain, &built, TOUR_MIN_RUN).0 >= TOUR_BIOMES;

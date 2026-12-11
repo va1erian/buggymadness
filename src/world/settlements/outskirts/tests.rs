@@ -5,7 +5,7 @@ use macroquad::math::Vec3;
 
 use super::*;
 
-const SEEDS: [u64; 3] = [2, 3, 5];
+const SEEDS: [u64; 3] = [2, 7, 8];
 
 fn worlds() -> Vec<Terrain> {
     SEEDS.iter().map(|&seed| Terrain::new(seed)).collect()

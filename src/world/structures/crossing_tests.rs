@@ -5,8 +5,8 @@ use macroquad::math::Vec3;
 use super::*;
 use crate::world::road_geometry::{self_crossings, LEVEL_GAP, LEVEL_REACH};
 
-/// Seed 9 lays its lap out as a figure eight that crosses itself.
-const CROSSING_SEED: u64 = 9;
+/// Seed 16 lays its lap out as a figure eight that crosses itself.
+const CROSSING_SEED: u64 = 16;
 
 /// The one point where `terrain`'s lap crosses itself, and the direction of
 /// each stretch through it: the deck's first.
@@ -90,11 +90,11 @@ fn both_stretches_hold_the_grade_over_their_ramps() {
 
 /// A car under the deck stands on the road beneath it everywhere, its
 /// body's corners as much as its wheels - along the deck's edge, where the
-/// overlay blends from the deck down to the lower road, too. (On seed 42
-/// that blend once stopped the autopilot dead under the deck.)
+/// overlay blends from the deck down to the lower road, too. (That blend
+/// once stopped the autopilot dead under a deck.)
 #[test]
 fn the_road_under_a_deck_has_no_kerb_at_the_deck_edge() {
-    for seed in [CROSSING_SEED, 42] {
+    for seed in [CROSSING_SEED, 17] {
         let terrain = Terrain::new(seed);
         let (p, _, under) = crossing(&terrain);
         let mut d = -30.0;

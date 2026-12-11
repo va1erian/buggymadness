@@ -188,21 +188,35 @@ fn biome_colour(terrain: &Terrain, p: Vec2) -> Vec3 {
     }
 }
 
-/// Prints the arena's (and the wider region's) lowest and highest ground and how much of it is lake,
-/// so two world scales can be compared by number as well as by picture.
+/// Prints the baked area's (and the wider region's) lowest and highest
+/// ground and how much of it is lake, so two world scales can be compared by
+/// number as well as by picture.
 fn print_relief(terrain: &Terrain) {
     println!("{:?}", terrain.scale());
-    print_relief_over(terrain, "arena", 4096.0);
-    print_relief_over(terrain, "region", 12_000.0);
+    let (centre, area, region) = extents(terrain);
+    print_relief_over(terrain, "baked area", centre, area);
+    print_relief_over(terrain, "region", centre, region);
 }
 
-fn print_relief_over(terrain: &Terrain, label: &str, extent: f32) {
+/// The centre of the field's baked area, its side, and the side of the
+/// region round it the mountain mask reaches over - in metres.
+fn extents(terrain: &Terrain) -> (Vec2, f32, f32) {
+    let field = terrain.field();
+    let (lo, hi) = field.bounds();
+    (
+        (lo + hi) * 0.5,
+        hi.x - lo.x,
+        field.massif().half_extent() * 2.0,
+    )
+}
+
+fn print_relief_over(terrain: &Terrain, label: &str, centre: Vec2, extent: f32) {
     const STEPS: usize = 256;
     let (mut low, mut high, mut wet) = (f32::INFINITY, f32::NEG_INFINITY, 0usize);
     let mut peak = Vec2::ZERO;
     for iz in 0..STEPS {
         for ix in 0..STEPS {
-            let p = (Vec2::new(ix as f32, iz as f32) / (STEPS - 1) as f32 - 0.5) * extent;
+            let p = centre + (Vec2::new(ix as f32, iz as f32) / (STEPS - 1) as f32 - 0.5) * extent;
             let h = terrain.height(p.x, p.y);
             low = low.min(h);
             if h > high {
@@ -220,28 +234,31 @@ fn print_relief_over(terrain: &Terrain, label: &str, extent: f32) {
 }
 
 /// The `--map` entry point: builds the world and course for `seed` and saves
-/// two pictures, the whole arena and a close-up of the race.
+/// three pictures: the baked area, the region round it, and a close-up of
+/// the race.
 pub fn run(seed: u64) {
     let terrain = Terrain::new(seed);
     let course = Course::generate(&terrain);
     let _ = std::fs::create_dir_all("screenshots");
     print_relief(&terrain);
+    let (centre, area, region) = extents(&terrain);
     render(
         seed,
         &format!("screenshots/map_{seed}_world.png"),
         &terrain,
         &course,
-        Vec2::ZERO,
-        4096.0,
+        centre,
+        area,
     );
-    // The mountain mask reaches far past the arena; this shows the horizon.
+    // The mountain mask reaches far past the baked area; this shows the
+    // horizon.
     render(
         seed,
         &format!("screenshots/map_{seed}_region.png"),
         &terrain,
         &course,
-        Vec2::ZERO,
-        12_000.0,
+        centre,
+        region,
     );
     // Close-up framed on the course.
     let mut lo = Vec2::splat(f32::INFINITY);

@@ -83,10 +83,9 @@ fn fits(terrain: &Terrain, building: &Building, roads: &[Road], placed: &[Buildi
         points.push((corners[k] + corners[(k + 1) % 4]) * 0.5);
     }
     points.push(building.centre);
-    let limit = terrain.field().height_residual().half_extent() - ARENA_MARGIN;
     if points
         .iter()
-        .any(|p| p.x.abs() > limit || p.y.abs() > limit)
+        .any(|&p| !terrain.field().inside(p, ARENA_MARGIN))
     {
         return false;
     }

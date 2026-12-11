@@ -71,6 +71,9 @@ use weathering::*;
 /// size and leaves real headroom under the 1.2 s release budget (see the PR
 /// description for the measured number).
 const DROPLET_COUNT: u32 = 350_000;
+/// The grid side [`DROPLET_COUNT`] was tuned on; a field of another size
+/// gets as many droplets per cell.
+const DROPLET_REFERENCE: usize = 1024;
 /// Steps a single droplet takes before it is retired regardless of how much
 /// energy it still has, so a droplet that ends up looping on a saddle cannot
 /// blow the time budget.
@@ -184,14 +187,15 @@ const WATERCOURSE_RISE: f32 = 0.001;
 pub fn generate(field: &mut WorldField, seed: u64) -> Vec<crate::world::watercourses::Trace> {
     let resolution = field.height_residual().resolution();
     let spacing = field.height_residual().spacing();
-    let half = field.height_residual().half_extent();
+    let (x0, z0) = field.height_residual().world_pos(0, 0);
+    let origin = macroquad::math::Vec2::new(x0, z0);
     let params = AnalyticParams::derive(seed, field.scale());
 
     // The analytic shape is expensive (several fBm/value-noise evaluations
     // per sample) but never changes during this pass, so it is evaluated once
     // into a plain grid rather than re-derived on every droplet step and every
     // flow-accumulation lookup.
-    let base = build_base_heights(&params, seed, resolution, spacing, half);
+    let base = build_base_heights(&params, seed, resolution, spacing, origin);
     let mut height = base.clone();
 
     erode_droplets(&mut height, resolution, seed);
@@ -213,7 +217,7 @@ pub fn generate(field: &mut WorldField, seed: u64) -> Vec<crate::world::watercou
         &graded_area,
         resolution,
         spacing,
-        half,
+        origin,
     );
 
     // The channels big enough to hold water are followed downstream before

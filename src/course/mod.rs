@@ -112,6 +112,26 @@ fn jump_spans(route: &Route, terrain: &Terrain) -> Vec<(f32, f32)> {
     spans
 }
 
+impl Course {
+    /// The stretches over each crossing's deck ([`Course::over`]) as lines
+    /// to draw on top of the lap, a point every 4 m.
+    pub fn over_lines(&self) -> Vec<Vec<Vec2>> {
+        self.over
+            .iter()
+            .map(|&(from, to)| {
+                let steps = ((to - from) / 4.0).ceil().max(1.0) as usize;
+                (0..=steps)
+                    .map(|k| {
+                        self.route
+                            .at(from + (to - from) * k as f32 / steps as f32)
+                            .0
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
 /// A stretch of the lap, from and to, in metres along it.
 type Span = (f32, f32);
 
