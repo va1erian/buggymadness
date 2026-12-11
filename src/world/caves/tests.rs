@@ -134,3 +134,36 @@ fn a_chambers_floor_is_driven_on_under_the_hill() {
     );
     assert!(terrain.structures().cave_floor(Vec2::new(p.x, p.z)));
 }
+
+/// A cave's tunnel runs the length of its massif in one bore: on seed 23 a
+/// cave across a valley between two long climbs had its road held up the
+/// valley's sides, and the hill over it came out in two thin tunnels with
+/// no room for a chamber - such a site is now turned down.
+#[test]
+fn a_cave_is_one_long_bore_or_none() {
+    for seed in [16, 23] {
+        let terrain = Terrain::new(seed);
+        for feature in terrain.circuit_features() {
+            if feature.kind != FeatureKind::Cave {
+                continue;
+            }
+            let bored: Vec<&Structure> = terrain
+                .structures()
+                .tunnels()
+                .filter(|t| t.sections.iter().any(|s| feature.zone.contains(s.pos, 0.0)))
+                .collect();
+            assert_eq!(bored.len(), 1, "seed {seed}: the cave is bored in pieces");
+            let bore = bored[0].cave.as_ref().expect("a cave's tunnel is rock");
+            assert!(
+                !bore.chambers.is_empty(),
+                "seed {seed}: a cave with no chamber"
+            );
+            assert!(bored[0].length() > 150.0, "seed {seed}: a short cave");
+        }
+    }
+    let valley = Terrain::new(23);
+    assert!(valley
+        .circuit_features()
+        .iter()
+        .all(|f| f.kind != FeatureKind::Cave));
+}

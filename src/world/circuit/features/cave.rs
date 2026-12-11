@@ -30,6 +30,9 @@ const LENGTH: (f32, f32) = (260.0, 330.0);
 /// Most the lap may turn where it leaves its own line for the cave's, or
 /// rejoins it, in radians.
 const MAX_JOIN: f32 = 0.6;
+/// Least hill the road is expected to have over it along the middle of the
+/// stretch, in metres: a chamber's height and the hill's reach over it.
+const LEAST_COVER: f32 = 18.0;
 
 const SALT: u64 = 0xCA7E_5EED_0000_0001;
 
@@ -149,6 +152,36 @@ pub(super) fn build(
         path,
         score,
     })
+}
+
+/// Whether every cave in `layout` has hill enough over its road: the lap's
+/// profile, worked out as it will be over the ground with every set piece
+/// raised but the caves' massifs, must run at least [`LEAST_COVER`] under
+/// the massif wherever it stands near its full height. A cave across a
+/// valley between two long climbs has its road held up the valley's sides
+/// by the grade limit, and the hill over it comes out too thin to bore.
+pub(super) fn holds(terrain: &Terrain, layout: &Layout) -> bool {
+    let caves: Vec<&Sculpt> = layout
+        .features
+        .iter()
+        .filter_map(|f| f.cave.as_ref()?.sculpt.as_ref())
+        .collect();
+    if caves.is_empty() {
+        return true;
+    }
+    let lift = |p: Vec2| caves.iter().map(|s| s.delta(p)).sum::<f32>();
+    let ground = |p: Vec2| terrain.height(p.x, p.y) + layout.lift(p) - lift(p);
+    let stations = crate::world::road_geometry::stations_over(
+        terrain,
+        &layout.points,
+        &crate::world::circuit::RACE,
+        &layout.zones,
+        &ground,
+    );
+    stations
+        .iter()
+        .filter(|s| lift(s.pos) > MASSIF_RAISE * 0.75)
+        .all(|s| ground(s.pos) + lift(s.pos) - s.height >= LEAST_COVER)
 }
 
 /// How much the caves' massifs raise the ground at `p`, in metres: what the

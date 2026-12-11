@@ -368,8 +368,15 @@ there is still room:
   on about a quarter of seeds (`features::cave::CAVE_CHANCE`, 0.25) right
   after the towns, before the other set pieces, since it needs the longest
   run; a cave is laid as a chord from where it leaves the lap to where it
-  rejoins it, turning no more than about 35 degrees at either end. On seeds
-  1-24 it lands on 9 of them.
+  rejoins it, turning no more than about 35 degrees at either end. Once
+  every set piece is planned, the lap's height profile is worked out as it
+  will come out (`road_geometry::stations_over`, over the ground with the
+  other landforms raised), and the cave is kept only if the road runs at
+  least 18 m under the massif wherever the massif stands near its full
+  height; otherwise the set pieces are planned again without it. A cave
+  across a valley between two long climbs fails this: the grade limit holds
+  its road up the valley's sides, and the hill over it is too thin to bore.
+  On seeds 1-24 a cave lands on 8 of them.
 
 The landforms need not exist already: each set piece raises its own into the
 height residual before the lap is built over it (`features::Sculpt`). The
@@ -491,9 +498,11 @@ past the start and town clearances, the count and the merges), and gets the
 cave's look: one big chamber, a chain of three or four with rock pillars
 either side of the road, or a chamber with an underground pool beside it -
 lit by lamps (posts along the road, floodlights on the chamber walls) or by
-glowing crystal clusters, by the seed. A natural tunnel with at least 9 m of
-hill over most of it is left as rough unlined rock about half the time;
-otherwise it keeps the lining.
+glowing crystal clusters, by the seed. A natural tunnel at least 60 m long
+with at least 9 m of hill over 70% of it is left as rough unlined rock half
+the time; otherwise it keeps the lining. Few natural tunnels are that long
+and deep (two on seeds 1-24, neither of which rolled rock), so most rock is
+a cave's.
 
 Inside, a rock bore is a density field in the tunnel's own frame (`s` along,
 `l` across, `y` up from the road), positive in rock: a rounded bore 11-12 m
@@ -520,9 +529,8 @@ trackside furniture off the structure as before.
 
 `--structure-stats` prints each tunnel's look and light, a `--spawn-at` from
 inside each chamber and one at a pool, the triangles its mesh takes, and a
-tally by look; on seeds 1-24: 9 caves (4 single chambers, 3 chains, 1 with a
-pool, and one whose hill proved too thin for a chamber, left a rock bore; 3
-lit by lamps, 6 by crystals).
+tally by look; on seeds 1-24: 8 caves (4 single chambers, 3 chains, 1 with a
+pool; 3 lit by lamps, 5 by crystals).
 
 **Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
 along each approach) and the barriers across forks and closed town streets are wall segments the buggy collides

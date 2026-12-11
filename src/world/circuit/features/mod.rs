@@ -146,6 +146,18 @@ pub(crate) struct Claim {
 /// splices them in. Every choice is seeded from the terrain seed and made in
 /// a fixed order, so the same seed lays out the same lap.
 pub(crate) fn plan(terrain: &Terrain, points: &[Vec2]) -> Layout {
+    let layout = plan_with(terrain, points, true);
+    // A cave is kept only if the lap's road, as its profile will come out
+    // with every set piece in place, runs deep enough under its massif.
+    if cave::holds(terrain, &layout) {
+        layout
+    } else {
+        plan_with(terrain, points, false)
+    }
+}
+
+/// [`plan`], with or without a cave.
+fn plan_with(terrain: &Terrain, points: &[Vec2], caves: bool) -> Layout {
     let lap = Lap::new(points);
     if lap.len() < 64 {
         return Layout {
@@ -182,6 +194,7 @@ pub(crate) fn plan(terrain: &Terrain, points: &[Vec2]) -> Layout {
                     settlements::plan_town(terrain, &lap, i, kind, &taken)
                 })
             }
+            Plan::Piece(Kind::Cave) if !caves => continue,
             Plan::Piece(kind) => best(terrain, &lap, &claims, &|i| {
                 pieces::build(terrain, &lap, i, kind)
             }),

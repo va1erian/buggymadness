@@ -363,7 +363,11 @@ emitted in slabs of ten cells along, so a long cave never outgrows a mesh's
 `u16` indices, and batched with the other civil works (`townscape::Batcher`),
 so it is culled and drawn with them: a cave on seeds 1-24 is 7-10k
 triangles with its fittings, in one mesh (one draw call); `--structure-stats`
-prints each one's count.
+prints each one's count. `VSYNC=0 PERF_LOG=1` standing in seed 16's middle
+chamber (`--spawn-at -96,15.2,603,34,5`): draw 1.32 ms against 1.09 ms for
+the build before caves at the same spot (inside the hill then), about 400
+against 475 fps; `--render-bench` on seeds 1000 and 16, whose stops see no
+cave, is unchanged (2.1-2.3 ms either build, alternated twice).
 
 There are no dynamic lights, so the light is baked. Lamp posts, floodlights
 and crystal clusters (glowing boxes) each count as a light; every vertex of
