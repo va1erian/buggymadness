@@ -87,7 +87,43 @@ fn overrides_change_only_the_keys_named_and_reject_typos() {
 }
 
 #[test]
-fn sanitising_clamps_rounds_and_keeps_dead_ends_within_forks() {
+fn stepping_a_knob_away_and_back_lands_on_the_default() {
+    for (i, knob) in KNOBS.iter().enumerate() {
+        let start = (knob.get)(&GenParams::DEFAULT);
+        let mut params = GenParams::DEFAULT;
+        for steps in [1, -1] {
+            let mut moved = 0;
+            while (knob.get)(&params) != if steps > 0 { knob.max } else { knob.min } {
+                params = params.with(i, knob.stepped((knob.get)(&params), steps, false));
+                moved += 1;
+                assert!(moved < 100, "{} never reaches its end", knob.key);
+            }
+            for _ in 0..moved {
+                params = params.with(i, knob.stepped((knob.get)(&params), -steps, false));
+            }
+            assert_eq!((knob.get)(&params), start, "{} drifted", knob.key);
+            assert_eq!(params, GenParams::DEFAULT, "{}", knob.key);
+            params = GenParams::DEFAULT;
+        }
+    }
+}
+
+#[test]
+fn a_switch_flips_and_a_number_wraps_only_when_asked() {
+    let switch = KNOBS.iter().find(|k| k.key == "jumps").unwrap();
+    assert_eq!(switch.stepped(1.0, 1, false), 0.0);
+    assert_eq!(switch.stepped(0.0, -1, false), 1.0);
+    let towns = KNOBS.iter().find(|k| k.key == "max-towns").unwrap();
+    assert_eq!(towns.stepped(4.0, 1, false), 4.0);
+    assert_eq!(towns.stepped(4.0, 1, true), 0.0);
+    assert_eq!(towns.stepped(0.0, -1, true), 4.0);
+    let cave = KNOBS.iter().find(|k| k.key == "cave-chance").unwrap();
+    assert_eq!(cave.stepped(0.25, 0, false), 0.25);
+    assert_eq!(cave.stepped(0.2, 1, false), 0.25);
+}
+
+#[test]
+fn sanitising_clamps_and_rounds() {
     let params = GenParams {
         cave_chance: 7.0,
         lap_length: f32::NAN,
@@ -98,7 +134,7 @@ fn sanitising_clamps_rounds_and_keeps_dead_ends_within_forks() {
     .sanitised();
     assert_eq!(params.cave_chance, 1.0);
     assert_eq!(params.lap_length, GenParams::DEFAULT.lap_length);
-    assert_eq!(params.dead_ends, 1);
+    assert_eq!((params.max_forks, params.dead_ends), (1, 5));
     assert_eq!(GenParams::DEFAULT.with(3, 2.6).max_towns, 3);
 }
 

@@ -53,6 +53,7 @@ impl Terrain {
     /// [`crate::world::road_geometry::plan_circuit`]). Should no candidate
     /// route in the best country, the next is baked and tried.
     pub fn sketch_with(seed: u64, spec: WorldSpec, progress: &dyn Progress) -> Sketch {
+        let spec = WorldSpec::new(spec.scale.sanitised(), spec.generation.sanitised());
         progress.stage(loading::SCOUTING);
         let countries = crate::world::circuit::scout(seed, &spec);
         let mut tried = None;
@@ -87,7 +88,7 @@ impl Terrain {
         let watercourses = crate::world::watercourses::build(&mut field, seed, &traces);
         Self {
             seed,
-            generation: spec.generation.sanitised(),
+            generation: spec.generation,
             params: AnalyticParams::derive(seed, field.scale()),
             field,
             road_centrelines: Vec::new(),

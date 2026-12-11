@@ -201,7 +201,7 @@ same structures).
 | `tunnel-cover` (`cover`) | 7.5 | 7.5-30 m | Least hill over the road for a tunnel rather than a cutting |
 | `jumps` | on | on/off | Whether a narrow river on a straight is jumped rather than bridged |
 | `max-forks` (`forks`) | 3 | 0-6 | Most side roads off the lap |
-| `dead-ends` | 2 | 0-6 | Dead-end side roads are tried for while the lap has fewer forks than this (never more than `max-forks`) |
+| `dead-ends` | 2 | 0-6 | Dead-end side roads are tried for while the lap has fewer forks than this (`max-forks` still caps them all) |
 | `dirt` | 1 | 0-2 | Dirt sectors' length, times the usual; 0 is an all-tarmac lap, and below about 0.5 a sector cut by a town is dropped |
 
 The presets are `default`, `set-pieces-galore` (a cave every lap, figure

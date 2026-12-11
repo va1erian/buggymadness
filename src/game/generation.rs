@@ -83,18 +83,14 @@ impl Game {
             Row::Preset if step != 0 => Some(stepped_preset(&params, step)),
             Row::Preset if confirm => Some(stepped_preset(&params, 1)),
             Row::Knob(i) if step != 0 || confirm => {
+                // Left and right step and stop at the ends; Confirm steps
+                // up, wrapping at the top.
                 let knob = &KNOBS[i];
                 let value = (knob.get)(&params);
-                // A switch flips either way; a number steps, and Confirm
-                // steps it up, wrapping at the top.
-                let next = if knob.max - knob.min <= knob.step {
-                    knob.max + knob.min - value
-                } else if step != 0 {
-                    value + step as f32 * knob.step
-                } else if value + knob.step > knob.max + 1e-3 {
-                    knob.min
+                let next = if step != 0 {
+                    knob.stepped(value, step, false)
                 } else {
-                    value + knob.step
+                    knob.stepped(value, 1, true)
                 };
                 Some(params.with(i, next))
             }

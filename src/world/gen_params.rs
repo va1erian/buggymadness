@@ -88,6 +88,29 @@ pub enum Shown {
 }
 
 impl Knob {
+    /// `value` moved `steps` steps along this knob's grid, snapped to it,
+    /// and held in range - or, with `wrap`, round past either end. A switch
+    /// flips whichever way it is stepped. Snapping keeps a value stepped
+    /// away and back exactly what it was, so the default stays the default.
+    pub fn stepped(&self, value: f32, steps: i32, wrap: bool) -> f32 {
+        let last = ((self.max - self.min) / self.step).round() as i32;
+        if last <= 1 && steps != 0 {
+            return if value >= (self.min + self.max) * 0.5 {
+                self.min
+            } else {
+                self.max
+            };
+        }
+        let at = ((value - self.min) / self.step).round() as i32 + steps;
+        let at = if wrap {
+            at.rem_euclid(last + 1)
+        } else {
+            at.clamp(0, last)
+        };
+        // Rounded to a ten-thousandth, so 4 steps of 0.1 is the literal 0.4.
+        ((self.min + at as f32 * self.step) * 10_000.0).round() / 10_000.0
+    }
+
     /// `value` as the screen shows it.
     pub fn format(&self, value: f32) -> String {
         match self.shown {
@@ -270,8 +293,10 @@ impl GenParams {
         Ok(self.sanitised())
     }
 
-    /// Every knob clamped into its range, counts whole, and no more dead
-    /// ends tried for than forks allowed. A NaN falls back to the default.
+    /// Every knob clamped into its range, and counts whole. A NaN falls back
+    /// to the default. Each knob stands alone - more dead ends than forks
+    /// allowed just means any fork may be one - so stepping one never moves
+    /// another.
     pub fn sanitised(self) -> Self {
         let mut out = self;
         for knob in &KNOBS {
@@ -283,7 +308,6 @@ impl GenParams {
             };
             (knob.set)(&mut out, value.clamp(knob.min, knob.max));
         }
-        out.dead_ends = out.dead_ends.min(out.max_forks);
         out
     }
 
