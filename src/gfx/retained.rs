@@ -293,5 +293,6 @@ impl Renderer {
             .f1(detail)
             .f1(self.clip_height)
             .f1(self.exposure)
+            .f1(palette.lamps_on)
     }
 }

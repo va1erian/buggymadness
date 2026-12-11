@@ -14,6 +14,7 @@ use macroquad::models::Mesh;
 use macroquad::prelude::*;
 
 use crate::gpu::GpuMesh;
+use crate::lights::Light;
 use crate::mesh::MeshBuilder;
 use crate::terrain::Terrain;
 
@@ -44,6 +45,8 @@ pub(crate) struct Batcher {
     done: Vec<Section>,
     builder: MeshBuilder,
     points: Vec<Vec3>,
+    /// The lamps among what has been added.
+    lights: Vec<Light>,
 }
 
 impl Batcher {
@@ -52,7 +55,13 @@ impl Batcher {
             done: Vec::new(),
             builder: MeshBuilder::new(),
             points: Vec::new(),
+            lights: Vec::new(),
         }
+    }
+
+    /// Notes a lamp, whose head has been added to the geometry.
+    pub(crate) fn light(&mut self, light: Light) {
+        self.lights.push(light);
     }
 
     /// The builder to add one item around `at` to, starting a new mesh first
@@ -101,15 +110,17 @@ impl Batcher {
             + self.builder.vertices.len()
     }
 
-    fn finish(mut self) -> Vec<Section> {
+    fn finish(mut self) -> (Vec<Section>, Vec<Light>) {
         self.flush();
-        self.done
+        (self.done, self.lights)
     }
 }
 
 /// Every town's meshes.
 pub struct Townscape {
     sections: Vec<Section>,
+    /// Every street and tunnel lamp.
+    lights: Vec<Light>,
     uploaded: bool,
 }
 
@@ -134,10 +145,17 @@ impl Townscape {
         // The circuit's tunnels, bridges and closed side roads are drawn the
         // same way: plain lit surfaces, no facade codes.
         crate::civil::build(&mut batch, terrain);
+        let (sections, lights) = batch.finish();
         Self {
-            sections: batch.finish(),
+            sections,
+            lights,
             uploaded: false,
         }
+    }
+
+    /// Every street and tunnel lamp.
+    pub fn lights(&self) -> &[Light] {
+        &self.lights
     }
 
     /// Puts every mesh on the GPU, once: they never change, so drawing them

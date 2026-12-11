@@ -238,6 +238,7 @@ impl Renderer {
         world.set_uniform("detail_strength", detail);
         world.set_uniform("clip_height", self.clip_height);
         world.set_uniform("exposure", self.exposure);
+        world.set_uniform("lamps_on", palette.lamps_on);
         // Scaled to the shadow map's *actual* texel size this frame - see
         // `shadow_extent`'s doc comment - so the offset stays about a texel
         // wide however the volume is configured, including a live-tuned one.

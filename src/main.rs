@@ -31,6 +31,7 @@ mod gfx;
 mod gpu;
 mod hud;
 mod input;
+mod lights;
 mod loading;
 mod map;
 mod mesh;

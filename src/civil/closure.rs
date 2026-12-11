@@ -46,7 +46,8 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, fork: &Fork) {
                 SIGN_WHITE * 0.85,
             );
             if leg < 0.0 {
-                builder.glowing(|builder| {
+                // A warning light, on day and night.
+                builder.lamp(4.0, false, |builder| {
                     oriented_box(builder, lift(p, y + 1.33), facing, Vec3::splat(0.08), AMBER);
                 });
             }

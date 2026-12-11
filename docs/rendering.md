@@ -142,6 +142,22 @@ that matters:
   chunk-build time: the world rebakes over the next couple of seconds each
   time it has turned 1.5 degrees (`RELIGHT_COS`), while the shadow map and
   the shading follow it continuously.
+- **Lamps** - a lamp is geometry whose `normal.w` (`mesh::light_flag`)
+  carries an HDR gain, so its face burns up to 16 times brighter than its
+  colour and blooms; one flagged *switched* only lights as the palette's
+  `lamps_on` rises at dusk (sun under 5 degrees, full under -2). Street
+  lamps and the cars' head and tail lights (the model statement `light`)
+  are switched; tunnel lamps, the closures' warning lights and the start
+  lights burn whatever the hour, so a tunnel at midday is a dark lining
+  between bright lamps. After dark two windows in five glow with warm room
+  light (`shaders/facade.rs`). Street and tunnel lamps are listed as they
+  are built (`lights::Light`, `Townscape::lights`), and each frame those in
+  reach get a soft camera-facing halo (`lights::halos`) - the glow the
+  bloom gives on a desktop and the only one a handheld, which has none,
+  gets, so there it is drawn half as large again. Every blend keeps the
+  target's alpha (`gfx::keep_alpha`): a handheld draws straight to the
+  screen, and a translucent halo or dust puff must not make it see-through.
+  Unlit dust dims with the light it is seen in (`SkyPalette::unlit`).
 - **Terrain LOD** - two independently-cached rings, not one mesh that
   changes resolution: a fine near ring (`ChunkSpec::LOD0`, full tessellation
   and scenery) for what you are actually driving on, and a coarse far ring

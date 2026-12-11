@@ -36,6 +36,7 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("detail_strength", UniformType::Float1),
     ("clip_height", UniformType::Float1),
     ("exposure", UniformType::Float1),
+    ("lamps_on", UniformType::Float1),
     ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),
 ];

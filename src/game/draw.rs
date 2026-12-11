@@ -338,11 +338,21 @@ impl Game {
         let forward = (camera3d.target - eye).normalize_or(Vec3::Z);
         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
         perf::time("w.dust", || {
-            if let Some(mesh) = self.dust.mesh(right, right.cross(forward)) {
+            if let Some(mesh) = self.dust.mesh(right, right.cross(forward), sky.unlit()) {
                 self.renderer
                     .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
             }
         });
+        // The lamps' halos, last of all: they fade to nothing at their rims
+        // but still write depth there, hiding whatever came after. Larger
+        // without the bloom, which spreads a desktop's further.
+        let basis = (right, right.cross(forward));
+        let lights = self.townscape.lights();
+        let boost = if gfx::tier().bloom() { 1.0 } else { 1.5 };
+        if let Some(mesh) = crate::lights::halos(lights, eye, forward, basis, sky.lamps_on, boost) {
+            self.renderer
+                .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
+        }
 
         self.renderer.unbind();
     }

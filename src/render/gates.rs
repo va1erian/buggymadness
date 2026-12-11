@@ -199,16 +199,18 @@ pub fn start_lights_mesh(
     } else {
         5
     };
-    builder.glowing(|builder| {
-        for k in 0..5 {
-            let on = k < lit;
-            let colour = if countdown <= 0.0 {
-                Vec3::new(0.15, 1.0, 0.25)
-            } else if on {
-                Vec3::new(1.0, 0.12, 0.06)
-            } else {
-                Vec3::new(0.12, 0.04, 0.04)
-            };
+    for k in 0..5 {
+        let on = k < lit;
+        let colour = if countdown <= 0.0 {
+            Vec3::new(0.15, 1.0, 0.25)
+        } else if on {
+            Vec3::new(1.0, 0.12, 0.06)
+        } else {
+            Vec3::new(0.12, 0.04, 0.04)
+        };
+        // A light that is on burns bright enough to bloom.
+        let gain = if on || countdown <= 0.0 { 6.0 } else { 0.0 };
+        builder.lamp(gain, false, |builder| {
             for face in [-1.0f32, 1.0] {
                 builder.box_at(
                     mid,
@@ -219,7 +221,7 @@ pub fn start_lights_mesh(
                     1.0,
                 );
             }
-        }
-    });
+        });
+    }
     Some(builder.finish())
 }

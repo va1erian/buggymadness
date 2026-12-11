@@ -25,8 +25,18 @@ pub(super) fn pipeline(depth: bool) -> PipelineParams {
             BlendFactor::Value(BlendValue::SourceAlpha),
             BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
         )),
+        // Blending leaves the target's alpha whole: a handheld draws
+        // straight to the screen, where a pixel a halo or a puff of dust
+        // made part-transparent would let what is behind the window through.
+        alpha_blend: Some(keep_alpha()),
         ..Default::default()
     }
+}
+
+/// Blends that leave the target's alpha as it was, so a see-through surface
+/// never makes the screen itself see-through.
+pub(crate) fn keep_alpha() -> BlendState {
+    BlendState::new(Equation::Add, BlendFactor::Zero, BlendFactor::One)
 }
 
 /// Compiles a material, reporting rather than panicking on failure so a driver
@@ -84,6 +94,7 @@ pub(super) fn build_world_material() -> Option<Material> {
                 UniformDesc::new("shadow_normal_offset", UniformType::Float1),
                 UniformDesc::new("clip_height", UniformType::Float1),
                 UniformDesc::new("exposure", UniformType::Float1),
+                UniformDesc::new("lamps_on", UniformType::Float1),
                 UniformDesc::new("far_cut", UniformType::Float4),
                 UniformDesc::new("facade", UniformType::Float1),
             ],

@@ -38,6 +38,7 @@
 //! | `suspension rail\|strut damper=`*length* | how the corners are drawn (below) |
 //! | `part` *name* | which part the shapes after it build |
 //! | `colour` *colour* / `gloss` *0..1* | the colour and sheen of the shapes after it |
+//! | `light` *gain* | the shapes after it are lamps that come on at dusk, *gain* times brighter than their colour (up to 16); `0` for none |
 //! | `group` *placement* ... `end` | places everything between as one |
 //! | `define` *name* ... `end`, `use` *name placement* | a named piece, built wherever it is used |
 //!
@@ -84,7 +85,7 @@
 //!
 //! Anchors are read through every open group, so they land in body space;
 //! one whose name ends in `_aim` is a direction and is only turned. A group
-//! or a `use` puts the part, colour and gloss back as they were when it
+//! or a `use` puts the part, colour, gloss and light back as they were when it
 //! closes. Names are global and given once, so name values outside any
 //! `define` that is used more than once.
 

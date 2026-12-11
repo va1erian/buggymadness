@@ -244,6 +244,8 @@ impl Retained {
                 BlendFactor::Value(BlendValue::SourceAlpha),
                 BlendFactor::OneMinusValue(BlendValue::SourceAlpha),
             )),
+            // The target's alpha stays whole - see `gfx::materials::pipeline`.
+            alpha_blend: Some(crate::gfx::keep_alpha()),
             ..Default::default()
         };
         let world = build(
@@ -262,6 +264,7 @@ impl Retained {
             WORLD_SAMPLERS,
             PipelineParams {
                 color_blend: None,
+                alpha_blend: None,
                 ..params
             },
         );

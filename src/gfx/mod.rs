@@ -33,6 +33,7 @@ pub use daylight::{
 };
 use lighting::to_color;
 pub use lighting::{sun_direction, SkyPalette};
+pub(crate) use materials::keep_alpha;
 use materials::{
     build_blur_material, build_bright_material, build_composite_material, build_depth_material,
     build_sky_material, build_water_material, build_world_material,

@@ -107,6 +107,20 @@ pub struct SkyPalette {
     pub night: f32,
     /// What linear colour is multiplied by before tone mapping.
     pub exposure: f32,
+    /// `0` by day to `1` once it is dark enough for lamps: street lamps,
+    /// car lamps and lit windows (`mesh::light_flag`).
+    pub lamps_on: f32,
+}
+
+impl SkyPalette {
+    /// How bright something drawn unlit (dust) should be, `0..1`: the light
+    /// of this sky over a midday one's.
+    pub fn unlit(&self) -> f32 {
+        let light = |palette: (Vec3, Vec3)| (palette.0 + palette.1 * 0.5).dot(Vec3::ONE) / 3.0;
+        let midday = &KEYS[KEYS.len() - 1];
+        (light((self.sky_ambient, self.sun_color)) / light((midday.sky_ambient, SUN_COLOR)))
+            .min(1.0)
+    }
 }
 
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -136,6 +150,7 @@ pub fn sky_palette(elevation_deg: f32) -> SkyPalette {
         haze: a.haze.lerp(b.haze, t),
         night: 1.0 - smoothstep(-14.0, -4.0, elevation_deg),
         exposure: a.exposure + (b.exposure - a.exposure) * t,
+        lamps_on: 1.0 - smoothstep(-2.0, 5.0, elevation_deg),
     }
 }
 
@@ -186,5 +201,7 @@ mod tests {
         assert_eq!(night.night, 1.0);
         assert!(night.zenith.max_element() < 0.05);
         assert_eq!(sky_palette(30.0).night, 0.0);
+        assert_eq!(sky_palette(30.0).lamps_on, 0.0);
+        assert_eq!(night.lamps_on, 1.0);
     }
 }

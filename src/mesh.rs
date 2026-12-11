@@ -12,10 +12,11 @@ use macroquad::models::{Mesh, Vertex};
 pub struct MeshBuilder {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u16>,
-    /// While set, surfaces are flagged emissive and skip lighting entirely.
-    /// Beacons and markers are meant to glow, and shading them makes their far
-    /// side read as solid geometry rather than as light.
-    emissive: bool,
+    /// While above `0`, surfaces are flagged emissive with this `normal.w`
+    /// and skip lighting entirely - `1`, or a [`light_flag`]. Beacons and
+    /// markers are meant to glow, and shading them makes their far side read
+    /// as solid geometry rather than as light.
+    emissive: f32,
     /// How glossy lit surfaces are, `0..=1` - see [`Self::with_gloss`].
     gloss: f32,
     /// The baked sky openness and sun visibility every vertex declares - see
@@ -28,7 +29,7 @@ impl MeshBuilder {
         Self {
             vertices: Vec::new(),
             indices: Vec::new(),
-            emissive: false,
+            emissive: 0.0,
             gloss: 1.0,
             light: (1.0, 1.0),
         }
@@ -69,8 +70,8 @@ impl MeshBuilder {
     /// What `normal.w` carries for the current state: `1` emissive, else
     /// the gloss flag.
     fn flag(&self) -> f32 {
-        if self.emissive {
-            1.0
+        if self.emissive > 0.0 {
+            self.emissive
         } else {
             gloss_flag(self.gloss)
         }
@@ -78,9 +79,16 @@ impl MeshBuilder {
 
     /// Runs `body` with emissive surfaces enabled.
     pub fn glowing(&mut self, body: impl FnOnce(&mut Self)) {
-        self.emissive = true;
+        self.emissive = 1.0;
         body(self);
-        self.emissive = false;
+        self.emissive = 0.0;
+    }
+
+    /// Runs `body` with its surfaces made a light: see [`light_flag`].
+    pub fn lamp(&mut self, gain: f32, switched: bool, body: impl FnOnce(&mut Self)) {
+        self.emissive = light_flag(gain, switched);
+        body(self);
+        self.emissive = 0.0;
     }
 
     pub fn finish(self) -> Mesh {
@@ -335,6 +343,19 @@ impl MeshBuilder {
 /// two never collide.
 pub fn gloss_flag(gloss: f32) -> f32 {
     -0.4 * (1.0 - gloss.clamp(0.0, 1.0))
+}
+
+/// The brightest a light can be over its own colour - see [`light_flag`].
+pub const LIGHT_GAIN_MAX: f32 = 16.0;
+
+/// `normal.w` for a light: an emissive surface `1 + gain` times as bright
+/// as its colour (`gain` up to [`LIGHT_GAIN_MAX`]), bright enough to bloom
+/// and to read as a source at night. A `switched` one - a street lamp, a
+/// car's - only comes on with the dusk (`SkyPalette::lamps_on`) and is an
+/// ordinary lit surface by day. `1` plus up to `0.9` for the gain, plus one
+/// if switched.
+pub fn light_flag(gain: f32, switched: bool) -> f32 {
+    1.0 + 0.9 * (gain / LIGHT_GAIN_MAX).clamp(0.0, 1.0) + if switched { 1.0 } else { 0.0 }
 }
 
 #[cfg(test)]

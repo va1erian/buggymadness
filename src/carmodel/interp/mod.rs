@@ -12,7 +12,7 @@ use super::prims::{loft_statement, shape, SHAPES};
 use super::syntax::{is_name, statements, Args, Env, Statement};
 use super::{Slot, Suspension};
 use crate::config::{WHEEL_RADIUS, WHEEL_WIDTH};
-use crate::mesh::MeshBuilder;
+use crate::mesh::{light_flag, MeshBuilder, LIGHT_GAIN_MAX};
 
 mod blocks;
 mod finish;
@@ -25,14 +25,14 @@ use blocks::Capture;
 const MAX_DEPTH: usize = 16;
 
 /// An open group: how to place what it holds, where that starts in each
-/// part, the line it opened on, and the part, colour, gloss and material to
-/// go back to when it closes - so a group or a definition never changes them
+/// part, the line it opened on, and the part, colour, gloss, material and
+/// light to go back to when it closes - so a group or a definition never changes them
 /// for what follows.
 struct Group {
     placement: Placement,
     starts: [(usize, usize); Slot::COUNT],
     line: usize,
-    state: (Slot, Vec3, f32, f32),
+    state: (Slot, Vec3, f32, f32, f32),
 }
 
 struct Interp {
@@ -45,6 +45,9 @@ struct Interp {
     /// The vertex alpha the shapes after a `material` statement carry: a
     /// facade material code, see [`MATERIALS`].
     material: f32,
+    /// How bright the shapes after a `light` statement shine at night, over
+    /// their colour - a car's lamps; `0` for none. See `mesh::light_flag`.
+    light: f32,
     groups: Vec<Group>,
     defines: HashMap<String, Vec<Statement>>,
     /// A block being read - a definition, a repeat or a condition - with
@@ -77,6 +80,7 @@ impl Interp {
             colour: Vec3::ONE,
             gloss: 0.5,
             material: 1.0,
+            light: 0.0,
             groups: Vec::new(),
             defines: HashMap::new(),
             capturing: None,
@@ -165,6 +169,12 @@ impl Interp {
                     return Err("`gloss` takes one number".to_owned());
                 };
                 self.gloss = self.env.number(text)?.clamp(0.0, 1.0);
+            }
+            "light" => {
+                let [text] = args.positional()[..] else {
+                    return Err("`light` takes one number".to_owned());
+                };
+                self.light = self.env.number(text)?.clamp(0.0, LIGHT_GAIN_MAX);
             }
             "group" => {
                 let placement = Placement::group(&mut args, &self.env)?;
@@ -255,7 +265,13 @@ impl Interp {
 
     fn open(&mut self, placement: Placement) {
         let starts = self.starts();
-        let state = (self.slot, self.colour, self.gloss, self.material);
+        let state = (
+            self.slot,
+            self.colour,
+            self.gloss,
+            self.material,
+            self.light,
+        );
         let line = self.line;
         self.groups.push(Group {
             placement,
@@ -269,7 +285,13 @@ impl Interp {
         for (b, start) in self.parts.iter_mut().zip(group.starts) {
             group.placement.apply(b, start)?;
         }
-        (self.slot, self.colour, self.gloss, self.material) = group.state;
+        (
+            self.slot,
+            self.colour,
+            self.gloss,
+            self.material,
+            self.light,
+        ) = group.state;
         self.check_size()
     }
 
@@ -322,8 +344,12 @@ impl Interp {
         result?;
         args.finish()?;
         let alpha = (self.material * 255.0).round() as u8;
+        let light = (self.light > 0.0).then(|| light_flag(self.light, true));
         for vertex in &mut b.vertices[start.0..] {
             vertex.color[3] = alpha;
+            if let Some(flag) = light {
+                vertex.normal.w = flag;
+            }
             // Only glass reads a pane's own UV; anything else carries the
             // open sky every model declares there.
             if keyword == "pane" && !glass {
