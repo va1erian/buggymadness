@@ -31,12 +31,16 @@ use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
 use crate::world::settlements::{self, TownPlan};
 
+mod fit;
+mod lap;
 mod pieces;
 mod sculpt;
 #[cfg(test)]
 mod tests;
 mod zone;
 
+use fit::best;
+pub(crate) use lap::{round_corners, spans, Lap};
 pub(crate) use sculpt::{apply as apply_sculpts, Sculpt};
 pub(crate) use zone::{sided, smoothstep, Zone};
 
@@ -103,70 +107,6 @@ impl Layout {
     /// How much the set pieces raise the ground at `p`, in metres.
     pub(crate) fn lift(&self, p: Vec2) -> f32 {
         self.sculpts.iter().map(|s| s.delta(p)).sum()
-    }
-}
-
-/// The routed lap as a dense polyline, with arc lengths.
-pub(crate) struct Lap {
-    pub(crate) points: Vec<Vec2>,
-    pub(crate) s: Vec<f32>,
-}
-
-impl Lap {
-    pub(crate) fn new(points: &[Vec2]) -> Self {
-        let points = crate::world::road_geometry::fit_closed(points, STEP);
-        let mut s = vec![0.0];
-        for pair in points.windows(2) {
-            s.push(s.last().unwrap() + pair[0].distance(pair[1]));
-        }
-        Self { points, s }
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.points.len()
-    }
-
-    /// The first point at least `distance` along the lap past `i`, without
-    /// running past its last point.
-    pub(crate) fn ahead(&self, i: usize, distance: f32) -> Option<usize> {
-        (i..self.len()).find(|&j| self.s[j] - self.s[i] >= distance)
-    }
-
-    /// The last point at least `distance` back along the lap from `i`.
-    pub(crate) fn behind(&self, i: usize, distance: f32) -> Option<usize> {
-        (0..=i).rev().find(|&j| self.s[i] - self.s[j] >= distance)
-    }
-
-    /// The lap points within `distance` of point `i` along the lap, going
-    /// `forward` or back and round the loop past its ends, each with its
-    /// distance from `i`.
-    pub(crate) fn walk(&self, i: usize, distance: f32, forward: bool) -> Vec<(usize, f32)> {
-        let n = self.len();
-        let mut out = Vec::new();
-        let (mut k, mut d) = (i, 0.0);
-        for _ in 1..n {
-            let next = if forward {
-                (k + 1) % n
-            } else {
-                (k + n - 1) % n
-            };
-            d += self.points[k].distance(self.points[next]);
-            if d > distance {
-                break;
-            }
-            out.push((next, d));
-            k = next;
-        }
-        out
-    }
-
-    /// The first point at least `chord` metres in a straight line from `i`,
-    /// if the lap gets there within `1.6 * chord` of arc.
-    pub(crate) fn chord(&self, i: usize, chord: f32) -> Option<usize> {
-        let a = self.points[i];
-        (i + 1..self.len())
-            .take_while(|&j| self.s[j] - self.s[i] <= chord * 1.6)
-            .find(|&j| self.points[j].distance(a) >= chord)
     }
 }
 
@@ -248,187 +188,6 @@ enum Plan {
     Piece(Kind),
 }
 
-/// The best-scoring claim `build` makes from any lap point that fits with
-/// `claims`.
-fn best(
-    terrain: &Terrain,
-    lap: &Lap,
-    claims: &[Claim],
-    build: &(dyn Fn(usize) -> Option<Claim> + Sync),
-) -> Option<Claim> {
-    // Candidates are tried on a few threads: each only reads, and the best
-    // is chosen by score and then by lap position, so the pick does not
-    // depend on scheduling.
-    let starts: Vec<usize> = (1..lap.len() - 1).step_by(TRY_EVERY).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-    let chunk = starts.len().div_ceil(threads).max(1);
-    let found: Vec<Option<(usize, Claim)>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = starts
-            .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || {
-                    let mut best: Option<(usize, Claim)> = None;
-                    for &i in part {
-                        let Some(claim) = build(i) else { continue };
-                        if fits(terrain, lap, claims, &claim).is_err() {
-                            continue;
-                        }
-                        if best
-                            .as_ref()
-                            .is_none_or(|(_, b)| claim.score.total_cmp(&b.score).is_gt())
-                        {
-                            best = Some((i, claim));
-                        }
-                    }
-                    best
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("set piece planning thread panicked"))
-            .collect()
-    });
-    found
-        .into_iter()
-        .flatten()
-        .reduce(|a, b| {
-            if b.1.score.total_cmp(&a.1.score).is_gt() {
-                b
-            } else {
-                a
-            }
-        })
-        .map(|(_, claim)| claim)
-}
-
-/// Whether `claim` can be built: on dry ground inside the arena, clear of
-/// every other claim, and with no other stretch of the lap running through
-/// its ground, too close to its path or over its landform - or why not.
-fn fits(terrain: &Terrain, lap: &Lap, claims: &[Claim], claim: &Claim) -> Result<(), &'static str> {
-    let n = lap.len();
-    if claim.lo == 0 || claim.hi + 1 >= n || claim.lo >= claim.hi || claim.path.len() < 2 {
-        return Err("ends");
-    }
-    let length = lap.s[n - 1];
-    let (g0, g1) = claim.guard;
-    if g0 < 0.0 || g1 > length {
-        return Err("ends");
-    }
-    for other in claims {
-        let apart = g1 + GAP <= other.guard.0 || g0 >= other.guard.1 + GAP;
-        if !apart || claim.footprint.overlaps(&other.footprint, 40.0) {
-            return Err("other claim");
-        }
-        // Neither may build its landform under the other's path or ground.
-        let lifts = |sculpt: &Option<Sculpt>, points: &[Vec2]| {
-            sculpt
-                .as_ref()
-                .is_some_and(|s| points.iter().any(|&p| s.delta(p) > MAX_LIFT))
-        };
-        let under = |a: &Claim, b: &Claim| {
-            let path: Vec<Vec2> = b.path.iter().step_by(4).copied().collect();
-            lifts(&a.sculpt, &path) || lifts(&a.sculpt, &area(&b.footprint))
-        };
-        // Nor may either's path run through the other's ground or beside
-        // its path: a town has no landform to catch that by.
-        let crosses = claim.path.iter().step_by(2).any(|&p| {
-            other.footprint.contains(p, 20.0)
-                || other
-                    .path
-                    .iter()
-                    .step_by(2)
-                    .any(|q| q.distance_squared(p) < CLEARANCE * CLEARANCE)
-        });
-        if crosses {
-            return Err("path crosses another claim");
-        }
-        if under(claim, other) || under(other, claim) {
-            return Err("landform under another");
-        }
-    }
-    let lift = |p: Vec2| {
-        claim.sculpt.as_ref().map_or(0.0, |s| s.delta(p))
-            + claims
-                .iter()
-                .filter_map(|c| c.sculpt.as_ref())
-                .map(|s| s.delta(p))
-                .sum::<f32>()
-    };
-    let limit = terrain.field().height_residual().half_extent() - 150.0;
-    for &p in claim.path.iter().step_by(2) {
-        if p.x.abs() > limit || p.y.abs() > limit {
-            return Err("arena");
-        }
-        if terrain.height(p.x, p.y) + lift(p) < WATER_LEVEL + 1.5 {
-            return Err("water");
-        }
-    }
-    let (lo, hi) = claim.footprint.bounds();
-    let (lo, hi) = (lo - CLEARANCE, hi + CLEARANCE);
-    let path: Vec<Vec2> = claim.path.iter().step_by(2).copied().collect();
-    for (j, &p) in lap.points.iter().enumerate().step_by(2) {
-        let s = lap.s[j];
-        if s >= g0 && s <= g1 {
-            continue;
-        }
-        let raised = claim.raises.iter().any(|&(a, b)| s >= a && s <= b);
-        if let Some(sculpt) = claim.sculpt.as_ref().filter(|_| !raised) {
-            if sculpt.delta(p) > MAX_LIFT {
-                return Err("lifts the lap");
-            }
-        }
-        if s > g0 - JOINING && s < g1 + JOINING {
-            continue;
-        }
-        if p.cmplt(lo).any() || p.cmpgt(hi).any() {
-            continue;
-        }
-        if claim.footprint.contains(p, 25.0)
-            || path
-                .iter()
-                .any(|q| q.distance_squared(p) < CLEARANCE * CLEARANCE)
-        {
-            return Err("lap too close");
-        }
-    }
-    Ok(())
-}
-
-/// The arc-length spans the lap points `walked` (from [`Lap::walk`]) cover,
-/// split where they run round past the loop's ends.
-pub(crate) fn spans(lap: &Lap, walked: &[(usize, f32)]) -> Vec<(f32, f32)> {
-    let mut out: Vec<(f32, f32)> = Vec::new();
-    let mut prev: Option<usize> = None;
-    for &(k, _) in walked {
-        let s = lap.s[k];
-        match (prev, out.last_mut()) {
-            (Some(p), Some(span)) if p.abs_diff(k) == 1 => {
-                span.0 = span.0.min(s);
-                span.1 = span.1.max(s);
-            }
-            _ => out.push((s, s)),
-        }
-        prev = Some(k);
-    }
-    out
-}
-
-/// Points spread over `zone`'s box, for checking what lies under it.
-fn area(zone: &Zone) -> Vec<Vec2> {
-    const SAMPLES: usize = 6;
-    (0..(SAMPLES + 1) * (SAMPLES + 1))
-        .map(|k| {
-            let t =
-                Vec2::new((k % (SAMPLES + 1)) as f32, (k / (SAMPLES + 1)) as f32) / SAMPLES as f32;
-            zone.world(Vec2::new(
-                zone.u.0 + (zone.u.1 - zone.u.0) * t.x,
-                zone.w.0 + (zone.w.1 - zone.w.0) * t.y,
-            ))
-        })
-        .collect()
-}
-
 /// The lap with every claim's path in place of the stretch it replaces.
 fn splice(lap: Lap, mut claims: Vec<Claim>) -> Layout {
     claims.sort_by_key(|c| c.lo);
@@ -447,40 +206,4 @@ fn splice(lap: Lap, mut claims: Vec<Claim>) -> Layout {
     // Joins can leave two points almost on top of each other.
     layout.points.dedup_by(|a, b| a.distance(*b) < 0.5);
     layout
-}
-
-/// `nodes` as a polyline every `step` metres, each interior node's corner
-/// rounded into an arc of the radius given for it (`0.0` leaves it sharp).
-/// A radius too big for the legs either side is cut down to fit.
-pub(crate) fn round_corners(nodes: &[Vec2], radii: &[f32], step: f32) -> Vec<Vec2> {
-    let n = nodes.len();
-    let mut out = vec![nodes[0]];
-    let push_line = |out: &mut Vec<Vec2>, to: Vec2| {
-        let from = *out.last().unwrap();
-        let count = (from.distance(to) / step).ceil().max(1.0) as usize;
-        for k in 1..=count {
-            out.push(from.lerp(to, k as f32 / count as f32));
-        }
-    };
-    for i in 1..n - 1 {
-        let (a, b, c) = (nodes[i - 1], nodes[i], nodes[i + 1]);
-        let (din, dout) = ((b - a).normalize_or_zero(), (c - b).normalize_or_zero());
-        let turn = din.perp_dot(dout).atan2(din.dot(dout));
-        if radii[i] <= 0.0 || turn.abs() < 1e-3 {
-            push_line(&mut out, b);
-            continue;
-        }
-        let room = (b.distance(a) * 0.5).min(b.distance(c) * 0.5);
-        let tangent = (radii[i] * (turn.abs() * 0.5).tan()).min(room);
-        let radius = tangent / (turn.abs() * 0.5).tan();
-        push_line(&mut out, b - din * tangent);
-        let centre = b - din * tangent + din.perp() * radius * turn.signum();
-        let count = ((radius * turn.abs()) / step).ceil().max(1.0) as usize;
-        let from = out.last().copied().unwrap() - centre;
-        for k in 1..=count {
-            out.push(centre + Vec2::from_angle(turn * k as f32 / count as f32).rotate(from));
-        }
-    }
-    push_line(&mut out, nodes[n - 1]);
-    out
 }
