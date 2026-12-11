@@ -36,6 +36,10 @@ cargo run --release
 | `--buggy-tour` | Screenshot the player's car close up from seven angles, then exit |
 | `--car <name>` | Race in this car (`buggy` or `stratos`) instead of the one chosen on the options screen; models are in `assets/models` |
 | `--textures` | Save the baked detail textures' channels as PNGs, then exit |
+| `--world <preset>` | Generate every world at a feature-scale preset (`classic`, `grand`, `epic`) instead of the tuning panel's "World" group |
+| `--world-scale key=value,...` | Override single world-scale knobs, e.g. `mountain=600,lake-size=4`, on top of `--world` |
+| `--gen <preset>` | Build every track from a generation preset (`default`, `set-pieces-galore`, `tunnels-and-caves`, `figure-eights`, `quiet-country`) instead of the custom generation screen's |
+| `--gen-params key=value,...` | Override single generation knobs, e.g. `cave=1,crossing=1,dirt=0`, on top of `--gen` - see [World generation](docs/world-generation.md)'s "Generation parameters" |
 | `--picker-shot` | Screenshot the title screen's track picker filling in and after paging, print how long each page took, then race the selected track; `PICKER_TOUCH=1` shows the touch layout, `PICKER_WORKERS=n` sets the worker count |
 
 ## Controls
@@ -77,10 +81,12 @@ spinner turns while it is being generated, a few at a time in the background.
 | `Tab` | `Y` | Nine random seeds |
 | `Enter` | `A` | Race the selected track, with its fly-over first |
 | `O` / `Esc` | `B` | Options |
+| `G` | `X` | Custom generation: how long the lap is and how often figure eights, caves, set pieces, towns, tunnels, bridges, jumps, side roads and dirt appear - see [World generation](docs/world-generation.md)'s "Generation parameters". The picker regrows its tiles with them, and its header says so while they are not the default |
 
 The track picked starts straight from the world already grown for its tile
 when that is still held, so only the race and its scenery are built.
-Fastest times are stored per seed in `records.txt` next to the executable.
+Fastest times are stored per seed (and world scale and generation params) in
+`records.txt` next to the executable.
 
 ### The race
 
@@ -123,7 +129,7 @@ and its "Settlements" for the towns.
 The same game builds as an Android app (arm64 phones, and the x86_64
 emulator) - see [`android/README.md`](android/README.md). On a touchscreen
 the title screen's tiles are big enough to tap - a tap selects - and along
-the bottom are page buttons (or swipe sideways), random, options, race and a
+the bottom are page buttons (or swipe sideways), random, custom, options, race and a
 keypad for the seed. On a handheld with a second screen, the selected
 track's map shows there, large. The picker grows one track at a time on a
 phone, three on a desktop; in the race a stick under the left thumb

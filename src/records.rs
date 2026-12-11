@@ -3,8 +3,10 @@
 //! The file is a plain `road:<seed>@<world><tab>seconds` table next to the
 //! executable's working directory. Human-readable and trivially editable on
 //! purpose - it is a lap time table, not a save game worth protecting. The
-//! `@<world>` suffix is [`WorldScale::fingerprint`], since the same seed at
-//! another world scale is another course; a `road:` line without one dates
+//! `@<world>` suffix is [`WorldSpec::fingerprint`], since the same seed at
+//! another world scale, or built with other generation params, is another
+//! course (with the default params it is the scale's own fingerprint, so
+//! records from before the params existed still count); a `road:` line without one dates
 //! from before the world grew, was set on terrain that no longer exists, and is
 //! kept in the file but never matched. Lines without the `road:` prefix are
 //! times from the flag rally the game used to have; they are no longer read,
@@ -14,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::world::WorldScale;
+use crate::world::WorldSpec;
 
 const FILE_NAME: &str = "records.txt";
 /// Written before the seed of a race time.
@@ -68,14 +70,14 @@ impl Records {
         Self { best, legacy, path }
     }
 
-    pub fn best(&self, seed: u64, scale: &WorldScale) -> Option<f32> {
-        self.best.get(&(seed, Some(scale.fingerprint()))).copied()
+    pub fn best(&self, seed: u64, spec: &WorldSpec) -> Option<f32> {
+        self.best.get(&(seed, Some(spec.fingerprint()))).copied()
     }
 
-    /// Records `time` for `seed`, on a world of `scale`, if it beats the stored
-    /// one. Returns true when a new record was set.
-    pub fn submit(&mut self, seed: u64, scale: &WorldScale, time: f32) -> bool {
-        let key = (seed, Some(scale.fingerprint()));
+    /// Records `time` for `seed`, on a world made as `spec`, if it beats the
+    /// stored one. Returns true when a new record was set.
+    pub fn submit(&mut self, seed: u64, spec: &WorldSpec, time: f32) -> bool {
+        let key = (seed, Some(spec.fingerprint()));
         let improved = self.best.get(&key).is_none_or(|&best| time < best);
         if improved {
             self.best.insert(key, time);

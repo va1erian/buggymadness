@@ -15,7 +15,7 @@ fn a_sketch_describes_the_finished_track_exactly() {
     // Seed 10 has a cave, whose tunnel the sketch plans before its massif
     // is bored.
     for seed in SEEDS.into_iter().chain([10]) {
-        let sketch = Terrain::sketch(seed, WorldScale::active());
+        let sketch = Terrain::sketch(seed, WorldSpec::active());
         assert!(sketch.has_circuit(), "seed {seed}: no circuit");
         let lap = sketch.lap().to_vec();
         let length = sketch.length();
@@ -77,12 +77,12 @@ fn sketches_built_at_once_match_one_built_alone() {
     };
     let alone: Vec<_> = SEEDS
         .iter()
-        .map(|&seed| fingerprint(&Terrain::sketch(seed, WorldScale::active())))
+        .map(|&seed| fingerprint(&Terrain::sketch(seed, WorldSpec::active())))
         .collect();
     let at_once: Vec<_> = std::thread::scope(|scope| {
         let handles: Vec<_> = SEEDS
             .iter()
-            .map(|&seed| scope.spawn(move || Terrain::sketch(seed, WorldScale::active())))
+            .map(|&seed| scope.spawn(move || Terrain::sketch(seed, WorldSpec::active())))
             .collect();
         handles
             .into_iter()
@@ -98,7 +98,7 @@ fn sketches_built_at_once_match_one_built_alone() {
 #[test]
 fn the_baked_area_holds_the_lap() {
     for seed in SEEDS.into_iter().chain([55, 72, 93]) {
-        let sketch = Terrain::sketch(seed, WorldScale::active());
+        let sketch = Terrain::sketch(seed, WorldSpec::active());
         let (lo, hi) = sketch.bounds();
         assert!(
             hi.x - lo.x < 3_000.0,

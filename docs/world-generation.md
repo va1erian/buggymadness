@@ -179,6 +179,62 @@ cost per metre of massif and go round through the valleys. A candidate road
 whose relaxed profile cannot hold its grade, or needs more than 16 m of cut or
 fill, is never built.
 
+## Generation parameters
+
+What the track is built *with* comes from `GenParams`
+([`src/world/gen_params.rs`](../src/world/gen_params.rs)), as the land's size
+comes from `WorldScale`. Each knob replaced a constant in the generator that
+reads it, and `GenParams::DEFAULT` holds exactly those constants: with the
+defaults, every seed builds the world it always did (same field content hash,
+same structures).
+
+| Key | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `lap-length` (`lap`) | 3000 | 2000-4500 m | Lap length the circuit's scoring aims for. Candidate loops' radii, figure eights' lengths and the "too long" penalty scale with it, so a longer lap also bakes a bigger country |
+| `crossing-chance` (`crossing`, `eight`) | 0.4 | 0-1 | Chance a seed tries for a figure eight first |
+| `cave-chance` (`cave`) | 0.25 | 0-1 | Chance a lap tries for a cave |
+| `max-towns` (`towns`) | 3 | 0-4 | Most towns along the lap (a city, a town, villages) |
+| `switchbacks`, `hairpin`, `corkscrew` | on | on/off | Whether the lap may take each set piece |
+| `max-tunnels` (`tunnels`) | 3 | 0-8 | Most tunnels through natural hills; a cave is always bored |
+| `max-bridges` (`bridges`) | 4 | 0-8 | Most bridges over dry ground or a lake; a river is always crossed |
+| `min-tunnel` | 30 | 15-120 m | Shortest tunnel worth boring |
+| `tunnel-cover` (`cover`) | 7.5 | 7.5-30 m | Least hill over the road for a tunnel rather than a cutting |
+| `jumps` | on | on/off | Whether a narrow river on a straight is jumped rather than bridged |
+| `max-forks` (`forks`) | 3 | 0-6 | Most side roads off the lap |
+| `dead-ends` | 2 | 0-6 | Dead-end side roads are tried for while the lap has fewer forks than this (never more than `max-forks`) |
+| `dirt` | 1 | 0-2 | Dirt sectors' length, times the usual; 0 is an all-tarmac lap, and below about 0.5 a sector cut by a town is dropped |
+
+The presets are `default`, `set-pieces-galore` (a cave every lap, figure
+eights more often, two towns), `tunnels-and-caves` (a cave every lap, up to
+six tunnels from 20 m), `figure-eights` (every seed tries one) and
+`quiet-country` (a 3.5 km lap, no set pieces, eights or caves, few structures,
+more dirt). A chance of 1 is an attempt every time, not a guarantee: an eight
+that will not route, or a cave whose road the lap holds up, still falls back.
+
+The params travel with the world: `Terrain::sketch(seed, spec)` takes a
+`WorldSpec` (scale and params together), the terrain keeps it, and every
+generator reads its knob from `terrain.generation()` - or, before any ground
+is baked, from the spec the scouting is handed. Nothing reads a global, so
+the track picker's workers can each grow a world from other params. A world's
+identity is `WorldSpec::fingerprint`: the scale's own fingerprint with the
+default params (so lap records keep their key), and a different one with any
+other. The picker's cache and the records file are keyed by it.
+
+In the game, `G` on the title screen (`X` / west on a pad, or `CUSTOM` on the
+touchscreen) opens the **custom generation** screen: a preset row, every
+knob stepped with left and right (`TAB` / north / `DEFAULT` puts one back),
+and a reset. The params are the tuning's "Generation" group, saved with the
+rest of the tuning in `tuning.txt` (on Android, in the app's files). Back on
+the title the picker sees the new fingerprint and regrows its nine tiles; its
+header says `GEN: ...` while the params are not the default. On the command
+line, `--gen <preset>` and `--gen-params key=value,...` override them for the
+run, as `--world` and `--world-scale` do the scale:
+
+```sh
+buggymadness --gen quiet-country
+buggymadness --gen-params cave=1,crossing=1 --structure-stats 24
+```
+
 ## Road network
 
 `Terrain::new` runs two more passes after erosion and biomes finish, both
@@ -403,7 +459,7 @@ second:
    are alike and none can cross itself - dropped at seeded spots across a
    4 km arena round the origin.
 
-   About two seeds in five (`figure_eight::CROSSING_CHANCE`, 0.4; `CROSSING=1`
+   About two seeds in five (`GenParams::crossing_chance`, 0.4 by default; `CROSSING=1`
    or `0` forces it either way) try a **figure eight** first
    ([`figure_eight.rs`](../src/world/circuit/figure_eight.rs)): a lemniscate
    of 2.7-3.5 km whose two lobes cross at 68-90 degrees. Its candidates are
@@ -455,7 +511,7 @@ there is still room:
   cover deep enough for a cavern is rare, so the cave raises its own: a ridge
   46 m over the ground, full height out to 40 m either side of the road and
   gone by 108 m, falling away to nothing at the stretch's ends. It is tried
-  on about a quarter of seeds (`features::cave::CAVE_CHANCE`, 0.25) right
+  on about a quarter of seeds (`GenParams::cave_chance`, 0.25 by default) right
   after the towns, before the other set pieces, since it needs the longest
   run; a cave is laid as a chord from where it leaves the lap to where it
   rejoins it, turning no more than about 35 degrees at either end. Once
@@ -526,7 +582,8 @@ past either edge of the carriageway: a run where the hill stands at least
 run where the road stands at least 5 m over the ground right across it, or
 over open water, at least 16 m long, becomes a bridge (short gaps that nearly
 qualify are joined over). None is built within 160 m of the start or 70 m of
-a town's main street, a lap gets at most three tunnels and four bridges, and
+a town's main street, a lap gets at most three tunnels and four bridges (by default - see
+"Generation parameters"), and
 structures are kept paved (the dirt sectors give way). Over open water the
 circuit's floor is raised to 3.2 m above it, so a bridge clears the water.
 

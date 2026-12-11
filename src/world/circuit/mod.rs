@@ -37,7 +37,7 @@ use macroquad::math::Vec2;
 
 use super::biomes::ARCHETYPES;
 use super::roads::{self, RoadProfile, RouteCells, RouteGrid, EDGE_MARGIN_CELLS, ROUTE_SPACING};
-use super::Area;
+use super::{Area, GenParams};
 use crate::config::WATER_LEVEL;
 use crate::noise::Rng;
 use crate::route::Route;
@@ -70,12 +70,11 @@ pub(crate) const RACE: RoadProfile = RoadProfile {
 const CANDIDATES: usize = 48;
 /// How many of the best pre-scored candidates are routed for real.
 const ROUTED: usize = 6;
-/// Range of a candidate's base radius, in metres.
+/// Range of a candidate's base radius, in metres, for the default lap
+/// length: scaled by [`GenParams::lap_scale`].
 const RADIUS: (f32, f32) = (340.0, 520.0);
 /// Spacing of a candidate's control points along its outline, in metres.
 const CONTROL_SPACING: f32 = 230.0;
-/// Lap length the scoring prefers, in metres.
-const TARGET_LENGTH: f32 = 3000.0;
 /// How far a control point may move to find better ground, in metres.
 const SNAP_RADIUS: f32 = 64.0;
 /// Ground an earlier leg took is this expensive per metre to a later leg...
@@ -238,9 +237,9 @@ fn prescore_outline(ground: &dyn Ground, area: Area, outline: &[Vec2]) -> Option
 }
 
 /// A seeded candidate somewhere in the 4 km arena round the origin the
-/// circuit is scouted over.
-fn random_shape(rng: &mut Rng) -> Shape {
-    let radius = rng.range(RADIUS.0, RADIUS.1);
+/// circuit is scouted over, sized `lap_scale` times the default.
+fn random_shape(rng: &mut Rng, lap_scale: f32) -> Shape {
+    let radius = rng.range(RADIUS.0 * lap_scale, RADIUS.1 * lap_scale);
     let reach = Area::DEFAULT.half_extent
         - (EDGE_MARGIN_CELLS as f32 + 8.0) * ROUTE_SPACING
         - radius * 1.45;
@@ -306,9 +305,11 @@ fn score_lap(terrain: &Terrain, points: &[Vec2], route: &Route, approach: f32) -
     if biomes >= TOUR_BIOMES {
         score += TOUR_BONUS;
     }
-    score -= (length - TARGET_LENGTH).abs() / 400.0;
-    // A lap much past 4 km is a slog, whatever it passes through.
-    score -= ((length - 4000.0).max(0.0) / 250.0).powi(2);
+    // The lap length the params ask for; and a lap much past 4 km (at the
+    // default length) is a slog, whatever it passes through.
+    let params = terrain.generation();
+    score -= (length - params.lap_length).abs() / 400.0;
+    score -= ((length - 4000.0 * params.lap_scale()).max(0.0) / 250.0).powi(2);
     score -= wet / 25.0;
     if approach < 60.0 {
         score -= (60.0 - approach) * 0.4;

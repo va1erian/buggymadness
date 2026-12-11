@@ -246,6 +246,29 @@ tuning! {
         world_snow_line = 260.0, 0.0, 2_000.0, "snow line m";
     }
 
+    "Generation (next world)" {
+        /// What the track is built with - see `world::GenParams`, whose
+        /// `DEFAULT` these defaults match, and whose knobs give the ranges
+        /// (a count is rounded, a switch is on from 0.5). Each field is
+        /// `gen_` and its knob's key. The custom generation screen edits
+        /// them; `--gen` and `--gen-params` override every one of them.
+        gen_lap_length = 3_000.0, 2_000.0, 4_500.0, "lap length m";
+        gen_crossing_chance = 0.4, 0.0, 1.0, "figure eights";
+        gen_cave_chance = 0.25, 0.0, 1.0, "caves";
+        gen_max_towns = 3.0, 0.0, 4.0, "most towns";
+        gen_switchbacks = 1.0, 0.0, 1.0, "switchbacks";
+        gen_hairpin = 1.0, 0.0, 1.0, "hairpin";
+        gen_corkscrew = 1.0, 0.0, 1.0, "corkscrew";
+        gen_max_tunnels = 3.0, 0.0, 8.0, "most tunnels";
+        gen_max_bridges = 4.0, 0.0, 8.0, "most bridges";
+        gen_min_tunnel = 30.0, 15.0, 120.0, "shortest tunnel m";
+        gen_tunnel_cover = 7.5, 7.5, 30.0, "tunnel cover m";
+        gen_jumps = 1.0, 0.0, 1.0, "river jumps";
+        gen_max_forks = 3.0, 0.0, 6.0, "most side roads";
+        gen_dead_ends = 2.0, 0.0, 6.0, "dead ends until";
+        gen_dirt = 1.0, 0.0, 2.0, "dirt x";
+    }
+
     "LOD" {
         /// Near-ring (LOD0: full tessellation, shadows, scenery) tiles kept
         /// loaded in every direction, in `CHUNK_SIZE` (64 m) units - this is
@@ -353,6 +376,39 @@ impl Tuning {
         )
     }
 
+    /// The generation params the next generated world should use: the
+    /// "Generation" group, unless the command line set them.
+    pub fn gen_params(&self) -> crate::world::GenParams {
+        crate::world::GenParams::active_or(self.saved_gen_params())
+    }
+
+    /// The "Generation" group's params, whatever the command line says:
+    /// what the custom generation screen edits.
+    pub fn saved_gen_params(&self) -> crate::world::GenParams {
+        let mut params = crate::world::GenParams::DEFAULT;
+        let mut this = *self;
+        for field in this.fields() {
+            if let Some(knob) = gen_knob(field.name) {
+                (knob.set)(&mut params, *field.value);
+            }
+        }
+        params.sanitised()
+    }
+
+    /// Stores `params` in the "Generation" group.
+    pub fn set_gen_params(&mut self, params: &crate::world::GenParams) {
+        for field in self.fields() {
+            if let Some(knob) = gen_knob(field.name) {
+                *field.value = (knob.get)(params);
+            }
+        }
+    }
+
+    /// Everything the next generated world is made from besides its seed.
+    pub fn world_spec(&self) -> crate::world::WorldSpec {
+        crate::world::WorldSpec::new(self.world_scale(), self.gen_params())
+    }
+
     /// How far trees are carried on the far ring, or `0` for not at all -
     /// see `far_tree_radius`.
     ///
@@ -371,6 +427,12 @@ impl Tuning {
             self.far_tree_radius
         }
     }
+}
+
+/// The generation knob a "Generation" field holds: `gen_` and its key.
+fn gen_knob(field: &str) -> Option<&'static crate::world::Knob> {
+    let key = field.strip_prefix("gen_")?.replace('_', "-");
+    crate::world::KNOBS.iter().find(|knob| knob.key == key)
 }
 
 #[cfg(test)]

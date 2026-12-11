@@ -1,4 +1,4 @@
-//! The options screen and the track preview's overlay.
+//! The options screen (and the custom generation screen, drawn the same way) and the track preview's overlay.
 
 use super::*;
 
@@ -19,6 +19,8 @@ pub enum OptionsRow {
 
 /// Everything the options screen draws, snapshotted for one frame.
 pub struct OptionsView<'a> {
+    /// The heading.
+    pub title: &'static str,
     pub rows: Vec<OptionsRow>,
     pub selected: usize,
     /// The selected binding slot, on a binding row.
@@ -27,10 +29,13 @@ pub struct OptionsView<'a> {
     pub key_slots: usize,
     /// Waiting for a key or pad input to bind to the selected slot.
     pub listening: bool,
-    /// The connected gamepad's name, if there is one.
-    pub pad: Option<String>,
+    /// A line over the help: the connected gamepad, say.
+    pub note: String,
     /// The footer: how to drive the screen, or finish a rebind.
     pub help: String,
+    /// Laid out for the touchscreen: the row of touch buttons along the
+    /// bottom says how to drive it, so the help gives way to them.
+    pub touch: bool,
     pub fonts: &'a Fonts,
 }
 
@@ -38,13 +43,28 @@ pub fn draw_options(view: &OptionsView) {
     let (width, height) = (screen_width(), screen_height());
     let fonts = view.fonts;
     draw_overlay();
-    centred_text("OPTIONS", height * 0.1, 62.0, ACCENT, fonts);
+    // Rows end clear of the note and the help at the bottom. More rows than
+    // that holds at full height take a smaller heading first, then close up.
+    let buttons = 84.0 * crate::input::ui_scale(height);
+    let bottom = if view.touch {
+        height - buttons - 36.0
+    } else {
+        height - 92.0
+    };
+    let rows = view.rows.len().max(1) as f32;
+    let roomy = height * 0.1 + 70.0 + 12.0 + rows * 34.0 <= bottom;
+    let (title_y, title_size, top) = if roomy {
+        (height * 0.1, 62.0, height * 0.1 + 70.0)
+    } else {
+        (height * 0.06 + 20.0, 44.0, height * 0.06 + 44.0)
+    };
+    centred_text(view.title, title_y, title_size, ACCENT, fonts);
 
     let label_x = (width * 0.5 - 520.0).max(24.0);
     let slot_x = label_x + 300.0;
     let slot_w = ((width - slot_x - 24.0) / 5.0).clamp(80.0, 150.0);
-    let row_h = 34.0;
-    let top = height * 0.1 + 70.0;
+    let row_h = ((bottom - top - 12.0) / rows).clamp(20.0, 34.0);
+    let size = (row_h * 0.75).min(22.0);
 
     // Column headings over the binding slots.
     let slot_count = view.rows.iter().find_map(|row| match row {
@@ -83,16 +103,16 @@ pub fn draw_options(view: &OptionsView) {
         let baseline = y + row_h * 0.6;
         match row {
             OptionsRow::Value { label, value } => {
-                text(label, label_x, baseline, 22.0, ink, fonts);
+                text(label, label_x, baseline, size, ink, fonts);
                 let shown = if selected {
                     format!("<  {value}  >")
                 } else {
                     value.clone()
                 };
-                text(&shown, slot_x + 8.0, baseline, 22.0, ACCENT, fonts);
+                text(&shown, slot_x + 8.0, baseline, size, ACCENT, fonts);
             }
             OptionsRow::Binding { label, slots } => {
-                text(label, label_x, baseline, 22.0, ink, fonts);
+                text(label, label_x, baseline, size, ink, fonts);
                 for (column, slot) in slots.iter().enumerate() {
                     let x = slot_x + column as f32 * slot_w;
                     let active = selected && column == view.column;
@@ -106,7 +126,7 @@ pub fn draw_options(view: &OptionsView) {
                         slot
                     };
                     let colour = if slot == "-" { DIM } else { ink };
-                    text(shown, x + 8.0, baseline, 20.0, colour, fonts);
+                    text(shown, x + 8.0, baseline, size - 2.0, colour, fonts);
                 }
             }
             OptionsRow::Button(label) => {
@@ -114,7 +134,7 @@ pub fn draw_options(view: &OptionsView) {
                     label,
                     label_x,
                     baseline,
-                    22.0,
+                    size,
                     if selected { ACCENT } else { ink },
                     fonts,
                 );
@@ -122,12 +142,12 @@ pub fn draw_options(view: &OptionsView) {
         }
     }
 
-    let pad = match &view.pad {
-        Some(name) => format!("gamepad: {name}"),
-        None => "no gamepad connected".to_owned(),
-    };
-    centred_text(&pad, height - 70.0, 20.0, DIM, fonts);
-    centred_text(&view.help, height - 38.0, 22.0, DIM, fonts);
+    if view.touch {
+        centred_text(&view.note, height - buttons - 10.0, 20.0, DIM, fonts);
+    } else {
+        centred_text(&view.note, height - 70.0, 20.0, DIM, fonts);
+        centred_text(&view.help, height - 38.0, 22.0, DIM, fonts);
+    }
 }
 
 /// What the track preview's overlay shows.

@@ -47,22 +47,22 @@ impl Game {
     /// Keeps the picker growing the page showing - and summing up the world
     /// already loaded without growing it again.
     pub(super) fn feed_picker(&mut self, dt: f32) {
-        let scale = self.tuning.world_scale();
-        if *self.terrain.scale() == scale {
+        let spec = self.tuning.world_spec();
+        if self.terrain.spec() == spec {
             let loaded = Loaded::new(self.terrain.clone());
-            self.picker.offer_loaded(self.seed, &scale, loaded);
+            self.picker.offer_loaded(self.seed, &spec, loaded);
         }
-        self.picker.update(dt, &scale);
+        self.picker.update(dt, &spec);
     }
 
     /// Races the selected tile, fly-over first: the world already loaded if
     /// it is that one, the picker's own if it holds it, or grown afresh.
     pub(super) fn race_picked(&mut self) {
         let seed = self.picker.selected_seed();
-        let scale = self.tuning.world_scale();
-        let keep = self.picker.take_keep(seed, &scale);
+        let spec = self.tuning.world_spec();
+        let keep = self.picker.take_keep(seed, &spec);
         self.picker.suspend();
-        let loaded = seed == self.seed && *self.terrain.scale() == scale;
+        let loaded = seed == self.seed && self.terrain.spec() == spec;
         match keep {
             Some(keep) if !loaded => {
                 self.preview_after_load = true;
@@ -95,9 +95,19 @@ impl Game {
     /// already held - for `--picker-shot`.
     pub(crate) fn picker_race(&mut self) -> bool {
         let seed = self.picker.selected_seed();
-        let held = self.picker.holds(seed, &self.tuning.world_scale());
+        let held = self.picker.holds(seed, &self.tuning.world_spec());
         self.race_picked();
         held
+    }
+
+    /// Opens the custom generation screen, or goes back to the title from it
+    /// without saving - for `--picker-shot`.
+    pub(crate) fn show_generation(&mut self, open: bool) {
+        if open {
+            self.open_generation();
+        } else {
+            self.screen = Screen::Title;
+        }
     }
 
     /// Whether the fly-over is showing - for `--picker-shot`.
@@ -131,7 +141,7 @@ impl Game {
         let device = self.input.device();
         let (width, height) = (screen_width(), screen_height());
         let layout = layout(width, height, device == Device::Touch);
-        let scale = self.tuning.world_scale();
+        let spec = self.tuning.world_spec();
         let tiles = (0..TILES)
             .map(|index| {
                 let seed = self.picker.base() + index as u64;
@@ -148,7 +158,7 @@ impl Game {
                     seed,
                     thumbnail,
                     lines,
-                    best: self.records.best(seed, &scale),
+                    best: self.records.best(seed, &spec),
                     status,
                     selected: index == self.picker.selected(),
                 }
@@ -169,6 +179,7 @@ impl Game {
                 tiles,
                 seeds,
                 typing: self.seed_typed.is_some(),
+                badge: super::generation::badge(&spec.generation),
                 help,
                 time: get_time() as f32,
             },
@@ -180,7 +191,7 @@ impl Game {
         }
         if let Some(summary) = self.picker.selected_summary() {
             let t = &summary.thumbnail;
-            let id = summary.seed ^ (u64::from(scale.fingerprint()) << 40);
+            let id = summary.seed ^ (u64::from(spec.fingerprint()) << 40);
             self.second_screen
                 .show_still(id, t.width, t.height, &t.rgba);
         }

@@ -3,7 +3,8 @@
 //! A page shows seeds `base` to `base + 8`. Each tile's track is grown on a
 //! small pool of worker threads ([`pool`]), most wanted first, and summed up
 //! through [`source`] - the one module here that knows how a world is made.
-//! Summaries are cached by seed and world scale; the heavy [`Keep`] that lets
+//! Summaries are cached by seed and world (its scale and generation
+//! params, see [`WorldSpec::fingerprint`]); the heavy [`Keep`] that lets
 //! a picked track start without being grown again is held only for the
 //! selected tile and the one before it (just the selected one on a handheld).
 
@@ -21,7 +22,7 @@ use lru::Lru;
 use pool::{Job, Pool, Source};
 pub(crate) use source::{Keep, Loaded, TrackStats, TrackSummary};
 
-use crate::world::WorldScale;
+use crate::world::WorldSpec;
 
 /// Tiles on a page, and how many to a row.
 pub(crate) const TILES: usize = 9;
@@ -32,7 +33,7 @@ pub(crate) const MAX_SEED: u64 = 999_999_999_999;
 /// before that world is grown again, in seconds.
 const DWELL: f32 = 0.6;
 
-/// A track's identity: its seed, and the world scale's fingerprint.
+/// A track's identity: its seed, and its [`WorldSpec::fingerprint`].
 pub(crate) type Key = (u64, u32);
 
 /// How many keeps to hold: two on a desktop, one on a handheld, since each
@@ -80,7 +81,7 @@ pub(crate) struct Picker {
     dwell: f32,
     /// What was last asked of the pool, so it is only told of changes.
     asked: Option<(Vec<Key>, Option<Key>)>,
-    /// The world scale tiles are being grown at.
+    /// The fingerprint of the world tiles are being grown as.
     fingerprint: u32,
     /// When the page now showing started filling, and how long all nine
     /// took once they had.
@@ -211,22 +212,22 @@ impl Picker {
 
     /// Offers the world the game has loaded, so its tile is summed up from
     /// it rather than grown again.
-    pub(crate) fn offer_loaded(&mut self, seed: u64, scale: &WorldScale, loaded: Loaded) {
-        let key = (seed, scale.fingerprint());
+    pub(crate) fn offer_loaded(&mut self, seed: u64, spec: &WorldSpec, loaded: Loaded) {
+        let key = (seed, spec.fingerprint());
         if !self.summaries.contains_key(&key) && self.loaded.as_ref().is_none_or(|l| l.0 != key) {
             self.loaded = Some((key, loaded));
             self.asked = None;
         }
     }
 
-    /// Whether the keep for `seed` at `scale` is held.
-    pub(crate) fn holds(&self, seed: u64, scale: &WorldScale) -> bool {
-        self.keeps.contains(&(seed, scale.fingerprint()))
+    /// Whether the keep for `seed` as `spec` is held.
+    pub(crate) fn holds(&self, seed: u64, spec: &WorldSpec) -> bool {
+        self.keeps.contains(&(seed, spec.fingerprint()))
     }
 
-    /// Takes the keep for `seed` at `scale`, if one is held.
-    pub(crate) fn take_keep(&mut self, seed: u64, scale: &WorldScale) -> Option<Keep> {
-        self.keeps.take(&(seed, scale.fingerprint()))
+    /// Takes the keep for `seed` as `spec`, if one is held.
+    pub(crate) fn take_keep(&mut self, seed: u64, spec: &WorldSpec) -> Option<Keep> {
+        self.keeps.take(&(seed, spec.fingerprint()))
     }
 
     /// Stops asking for tracks and lets every keep go - a race is starting,
@@ -245,11 +246,12 @@ impl Picker {
     }
 
     /// Once a frame on the title screen: collects finished tracks, uploads
-    /// the page's thumbnails and tells the pool what is wanted now.
-    pub(crate) fn update(&mut self, dt: f32, scale: &WorldScale) {
+    /// the page's thumbnails and tells the pool what is wanted now. A new
+    /// scale or new params re-key every tile, so the page grows afresh.
+    pub(crate) fn update(&mut self, dt: f32, spec: &WorldSpec) {
         self.dwell += dt;
-        if scale.fingerprint() != self.fingerprint {
-            self.fingerprint = scale.fingerprint();
+        if spec.fingerprint() != self.fingerprint {
+            self.fingerprint = spec.fingerprint();
             self.asked = None;
             self.textures.clear();
             self.suspend();
@@ -272,7 +274,7 @@ impl Picker {
         let visible: Vec<Key> = (0..TILES as u64).map(|i| self.key(self.base + i)).collect();
         self.upload(&visible);
         self.evict();
-        self.ask(scale, visible);
+        self.ask(spec, visible);
         self.time_fill();
     }
 
@@ -310,7 +312,7 @@ impl Picker {
     /// selected tile, then the rest of the page in order, and last - once
     /// the selection has rested on it - the selected tile's world again, if
     /// it was let go.
-    fn ask(&mut self, scale: &WorldScale, visible: Vec<Key>) {
+    fn ask(&mut self, spec: &WorldSpec, visible: Vec<Key>) {
         let selected = visible[self.selected];
         let missing = |key: &Key| !self.summaries.contains_key(key);
         let mut order: Vec<Key> = std::iter::once(selected)
@@ -338,7 +340,7 @@ impl Picker {
             .into_iter()
             .map(|key| Job {
                 key,
-                source: Source::Grow(*scale),
+                source: Source::Grow(*spec),
             })
             .collect();
         if let Some((key, loaded)) = loaded {

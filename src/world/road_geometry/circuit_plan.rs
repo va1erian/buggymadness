@@ -119,7 +119,8 @@ pub(crate) fn plan_circuit(
             *slot = Some(earthwork);
         }
     }
-    let dirt = DirtSectors::generate(terrain.seed, length).clear_of(&paved);
+    let dirt =
+        DirtSectors::generate(terrain.seed, length, terrain.generation().dirt).clear_of(&paved);
     CircuitPlan {
         stations: positions,
         sections,

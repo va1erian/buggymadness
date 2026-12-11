@@ -87,6 +87,10 @@ impl Game {
             self.draw_title_screen();
             return;
         }
+        if self.screen == Screen::Generation {
+            self.draw_generation_screen();
+            return;
+        }
         if self.screen == Screen::Loading {
             let (stage, fraction) = self.loading_progress();
             let seed = self.loading.as_ref().map_or(self.seed, |l| l.seed);
@@ -346,7 +350,7 @@ impl Game {
         let fonts = &self.fonts;
         let device = self.input.device();
         match self.screen {
-            Screen::Title | Screen::Loading => {}
+            Screen::Title | Screen::Loading | Screen::Generation => {}
             Screen::Preview => self.draw_preview_hud(),
             Screen::Options => hud::draw_options(&self.options_view()),
             Screen::Racing => self.draw_race_hud(camera3d),
@@ -355,7 +359,7 @@ impl Game {
                 hud::draw_results(
                     self.final_position,
                     self.finish_time,
-                    self.records.best(self.seed, self.terrain.scale()),
+                    self.records.best(self.seed, &self.terrain.spec()),
                     self.new_record,
                     &splits,
                     &help::results(device),
@@ -397,7 +401,7 @@ impl Game {
             flags_total: self.course.flags.len(),
             target_noun: crate::course::TARGET_NOUN,
             seed: self.seed,
-            best: self.records.best(self.seed, self.terrain.scale()),
+            best: self.records.best(self.seed, &self.terrain.spec()),
             target: self.course.target().map(|flag| flag.pos),
             buggy: self.vehicle.pos,
             camera: camera3d,
@@ -464,7 +468,7 @@ impl Game {
             length_m: preview.length(),
             stops: self.course.flags.len(),
             target_noun: crate::course::TARGET_NOUN,
-            best: self.records.best(self.seed, self.terrain.scale()),
+            best: self.records.best(self.seed, &self.terrain.spec()),
             minimap: hud::Minimap {
                 line: preview.line(),
                 over: &[],

@@ -264,7 +264,10 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
         bridges += structures.bridges().count();
         jumps += structures.jumps().count();
         crossings += structures.overpasses().count();
-        eights += usize::from(crate::world::circuit::figure_eight::chosen(seed));
+        eights += usize::from(crate::world::circuit::figure_eight::chosen(
+            seed,
+            terrain.generation(),
+        ));
         forks += structures.forks.len();
         closed_streets += structures.closed_streets.len();
         seeds_with[0] += usize::from(structures.tunnels().count() > 0);

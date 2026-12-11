@@ -226,17 +226,22 @@ impl Game {
             })
             .collect();
         OptionsView {
+            title: "OPTIONS",
             rows,
             selected: self.options.row,
             column: self.options.column,
             key_slots: KEY_SLOTS,
             listening: self.options.listening,
-            pad: self.input.pad_name(),
+            note: match self.input.pad_name() {
+                Some(name) => format!("gamepad: {name}"),
+                None => "no gamepad connected".to_owned(),
+            },
             help: help::options(
                 self.input.device(),
                 self.options.listening,
                 self.options.column >= KEY_SLOTS,
             ),
+            touch: self.input.device() == crate::input::Device::Touch,
             fonts: &self.fonts,
         }
     }

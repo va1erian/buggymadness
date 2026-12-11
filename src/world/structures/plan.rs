@@ -2,8 +2,6 @@
 
 use super::*;
 
-/// Shortest tunnel worth boring, in metres: a shorter hump stays a cutting.
-const MIN_TUNNEL: f32 = 30.0;
 /// Shortest bridge worth building, in metres: a shorter dip stays a fill.
 const MIN_BRIDGE: f32 = 16.0;
 /// A gap this short between two runs that qualify, in metres, is bridged
@@ -20,10 +18,6 @@ const GAP_BRIDGE_DROP: f32 = 2.0;
 const START_CLEAR: f32 = 160.0;
 /// Clear road kept between a structure and a town's main street, in metres.
 const TOWN_CLEAR: f32 = 70.0;
-/// Most of each kind one lap gets, the longest kept. A crossing of water is
-/// built whatever the count.
-const MAX_TUNNELS: usize = 3;
-const MAX_BRIDGES: usize = 4;
 /// Longest gap over a river, bank to bank along the road, that the circuit
 /// jumps rather than bridges, in metres. At the field's pace (well over
 /// 20 m/s on the circuit) the kicker throws a car twice as far.
@@ -81,12 +75,17 @@ pub(crate) fn plan(
                 .all(|&(lo, hi)| b < lo - TOWN_CLEAR || a > hi + TOWN_CLEAR)
     };
 
+    // The params set the shortest tunnel worth boring (a shorter hump stays
+    // a cutting), the least hill over one, and how many of each kind one lap
+    // gets, the longest kept; a crossing of water is built whatever the
+    // count.
+    let params = terrain.generation();
     type Runs = Vec<(usize, usize)>;
     let tunnels = runs(
         &along,
-        |i| cover[i] >= TUNNEL_COVER,
+        |i| cover[i] >= params.tunnel_cover,
         |i| cover[i] >= GAP_TUNNEL_COVER,
-        MIN_TUNNEL,
+        params.min_tunnel,
     );
     let (wet_runs, dry_runs): (Runs, Runs) = runs(
         &along,
@@ -120,13 +119,13 @@ pub(crate) fn plan(
             .iter()
             .any(|&(lo, hi)| along[a] <= hi && along[b] >= lo)
     });
-    keep(tunnels, &|_, _| Kind::Tunnel, MAX_TUNNELS);
+    keep(tunnels, &|_, _| Kind::Tunnel, params.max_tunnels);
     keep(
         dry_runs,
         &|a, b| Kind::Bridge {
             over_water: water[a..=b].iter().any(|&w| w),
         },
-        MAX_BRIDGES,
+        params.max_bridges,
     );
     out.extend(caved.into_iter().map(|(a, b)| (Kind::Tunnel, a, b, true)));
     // Over a river, always - a fill would dam it.

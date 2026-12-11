@@ -25,6 +25,7 @@ pub(crate) mod biomes;
 pub(crate) mod caves;
 pub(crate) mod circuit;
 pub(crate) mod erosion;
+mod gen_params;
 mod grid;
 mod overlay;
 pub(crate) mod road_geometry;
@@ -43,6 +44,7 @@ use std::hash::{Hash, Hasher};
 pub use grid::Grid;
 // #32's road_geometry pass is OverlayCell's first real constructor - #36
 // (terrain adaptation) will be the second.
+pub use gen_params::{GenParams, Knob, WorldSpec, KNOBS};
 pub use overlay::{Overlay, OverlayCell};
 pub use scale::WorldScale;
 

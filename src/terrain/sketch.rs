@@ -35,8 +35,8 @@ pub struct SketchStructure {
 
 impl Terrain {
     /// [`Self::sketch_with`], reporting nowhere.
-    pub fn sketch(seed: u64, scale: WorldScale) -> Sketch {
-        Self::sketch_with(seed, scale, &Silent)
+    pub fn sketch(seed: u64, spec: WorldSpec) -> Sketch {
+        Self::sketch_with(seed, spec, &Silent)
     }
 
     /// Generates `seed`'s world as far as its race track - see [`Sketch`].
@@ -52,12 +52,12 @@ impl Terrain {
     /// profile and structures planned (see
     /// [`crate::world::road_geometry::plan_circuit`]). Should no candidate
     /// route in the best country, the next is baked and tried.
-    pub fn sketch_with(seed: u64, scale: WorldScale, progress: &dyn Progress) -> Sketch {
+    pub fn sketch_with(seed: u64, spec: WorldSpec, progress: &dyn Progress) -> Sketch {
         progress.stage(loading::SCOUTING);
-        let countries = crate::world::circuit::scout(seed, &scale);
+        let countries = crate::world::circuit::scout(seed, &spec);
         let mut tried = None;
         for country in &countries {
-            let terrain = Self::bake(seed, scale, country.area, progress);
+            let terrain = Self::bake(seed, spec, country.area, progress);
             // The race circuit is laid out on purpose (see `world::circuit`).
             progress.stage(loading::CIRCUIT);
             let routed = crate::world::circuit::generate(&terrain, country);
@@ -69,7 +69,7 @@ impl Terrain {
         }
         let (terrain, routed) = tried.unwrap_or_else(|| {
             (
-                Self::bake(seed, scale, crate::world::Area::DEFAULT, progress),
+                Self::bake(seed, spec, crate::world::Area::DEFAULT, progress),
                 None,
             )
         });
@@ -77,14 +77,9 @@ impl Terrain {
     }
 
     /// A terrain with its field baked over `area`, and nothing built on it.
-    fn bake(
-        seed: u64,
-        scale: WorldScale,
-        area: crate::world::Area,
-        progress: &dyn Progress,
-    ) -> Self {
+    fn bake(seed: u64, spec: WorldSpec, area: crate::world::Area, progress: &dyn Progress) -> Self {
         progress.stage(loading::TERRAIN);
-        let mut field = WorldField::over(seed, scale, area);
+        let mut field = WorldField::over(seed, spec.scale, area);
         let traces = crate::world::erosion::generate(&mut field, seed);
         progress.stage(loading::BIOMES);
         biomes::generate(&mut field, seed);
@@ -92,6 +87,7 @@ impl Terrain {
         let watercourses = crate::world::watercourses::build(&mut field, seed, &traces);
         Self {
             seed,
+            generation: spec.generation.sanitised(),
             params: AnalyticParams::derive(seed, field.scale()),
             field,
             road_centrelines: Vec::new(),
@@ -151,6 +147,11 @@ impl Sketch {
 
     pub fn scale(&self) -> &WorldScale {
         self.terrain.scale()
+    }
+
+    /// Everything the sketch was generated from besides its seed.
+    pub fn spec(&self) -> WorldSpec {
+        self.terrain.spec()
     }
 
     /// Whether a circuit could be laid out on this seed at all.

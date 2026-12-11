@@ -35,16 +35,18 @@ pub(crate) struct DirtSectors {
 }
 
 impl DirtSectors {
-    /// Seeded dirt sectors for a lap `length` metres long. A lap too short to
-    /// fit one clear of the start gets none.
-    pub(crate) fn generate(seed: u64, length: f32) -> Self {
+    /// Seeded dirt sectors for a lap `length` metres long, each `share`
+    /// times as long as usual ([`crate::world::GenParams::dirt`]; `0` is
+    /// none). A lap too short to fit one clear of the start gets none.
+    pub(crate) fn generate(seed: u64, length: f32, share: f32) -> Self {
         let mut rng = Rng::new(seed ^ SALT);
         let lo = CLEAR_AFTER_START;
         let hi = length - CLEAR_BEFORE_START;
         let span = hi - lo;
         let mut sectors = Vec::new();
-        if span >= SECTOR_LENGTH.0 {
-            let count = if span >= 2.0 * SECTOR_LENGTH.1 && rng.next_f32() < 0.6 {
+        let sector = (SECTOR_LENGTH.0 * share, SECTOR_LENGTH.1 * share);
+        if share > 0.0 && span >= sector.0 {
+            let count = if span >= 2.0 * sector.1 && rng.next_f32() < 0.6 {
                 2
             } else {
                 1
@@ -56,8 +58,8 @@ impl DirtSectors {
                 let slot_lo = lo + slot * k as f32 + if k > 0 { SECTOR_GAP } else { 0.0 };
                 let slot_hi = lo + slot * (k + 1) as f32;
                 let room = slot_hi - slot_lo;
-                let longest = SECTOR_LENGTH.1.min(room);
-                let len = rng.range(SECTOR_LENGTH.0.min(longest), longest);
+                let longest = sector.1.min(room);
+                let len = rng.range(sector.0.min(longest), longest);
                 let start = slot_lo + rng.range(0.0, room - len);
                 sectors.push((start, start + len));
             }
@@ -131,7 +133,7 @@ mod tests {
     fn sectors_stay_clear_of_the_start_and_of_each_other() {
         for seed in 0..200 {
             let length = 1500.0 + (seed as f32 * 37.0) % 3000.0;
-            let dirt = DirtSectors::generate(seed, length);
+            let dirt = DirtSectors::generate(seed, length, 1.0);
             assert!(
                 !dirt.sectors.is_empty(),
                 "seed {seed}: no dirt on a {length} m lap"
@@ -177,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_lap_too_short_gets_no_dirt() {
-        let dirt = DirtSectors::generate(1, 600.0);
+        let dirt = DirtSectors::generate(1, 600.0, 1.0);
         assert!(dirt.sectors.is_empty());
         assert_eq!(dirt.dirtiness(400.0), 0.0);
     }

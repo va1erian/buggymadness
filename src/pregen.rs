@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::loading::Progress;
 use crate::terrain::Terrain;
-use crate::world::WorldScale;
+use crate::world::WorldSpec;
 
 /// The ceiling a representative seed's pregeneration should stay under on a
 /// developer's own machine - what `--pregen-bench` warns about.
@@ -96,7 +96,7 @@ pub fn run(seed: u64) {
 
     let clock = StageClock::new();
     let start = Instant::now();
-    let sketch = Terrain::sketch_with(seed, WorldScale::active(), &clock);
+    let sketch = Terrain::sketch_with(seed, WorldSpec::active(), &clock);
     let sketched = Instant::now();
     let sketch_stages = clock.take(sketched);
     let (lo, hi) = sketch.bounds();

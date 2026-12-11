@@ -33,6 +33,9 @@ pub struct PickerView<'a> {
     pub seeds: String,
     /// Whether a seed is being typed, for the caret.
     pub typing: bool,
+    /// Said in the header when the tracks are not generated the default
+    /// way, e.g. "GEN: TUNNELS AND CAVES".
+    pub badge: Option<String>,
     /// The controls, a line each; empty on a touchscreen, whose buttons say it.
     pub help: Vec<String>,
     /// Seconds, for the spinners.
@@ -121,6 +124,13 @@ fn draw_header(view: &PickerView, fonts: &Fonts) {
         ""
     };
     let seeds = format!("{}{caret}", view.seeds);
+    if let Some(badge) = &view.badge {
+        // Small, over the seeds, in the corner: it never crowds the title.
+        let size = snap_size((h.h * 0.22).min(24.0));
+        let w = text_width(badge, size, fonts);
+        let x = (h.right() - w - margin).max(h.x + margin);
+        text(badge, x, h.y + h.h * 0.26, size, GOOD, fonts);
+    }
     let title_size = snap_size((h.h * 0.55).min(84.0));
     let seeds_size = snap_size((h.h * 0.4).min(48.0));
     let title_w = text_width("BUGGY MADNESS", title_size, fonts);

@@ -67,6 +67,8 @@ pub(crate) enum MenuAction {
     /// The title's track picker: the page of seeds before or after.
     PagePrev,
     PageNext,
+    /// The title's way into the custom generation screen.
+    Custom,
 }
 
 impl MenuAction {
@@ -82,6 +84,7 @@ impl MenuAction {
             MenuAction::Alternate => &[KeyCode::Tab],
             MenuAction::PagePrev => &[KeyCode::PageUp],
             MenuAction::PageNext => &[KeyCode::PageDown],
+            MenuAction::Custom => &[KeyCode::G],
         }
     }
 
@@ -96,6 +99,7 @@ impl MenuAction {
             MenuAction::Alternate => &[PadInput::North],
             MenuAction::PagePrev => &[PadInput::LeftBumper],
             MenuAction::PageNext => &[PadInput::RightBumper],
+            MenuAction::Custom => &[PadInput::West],
         }
     }
 
@@ -113,6 +117,7 @@ impl MenuAction {
                 MenuAction::Alternate => "TAB",
                 MenuAction::PagePrev => "PG UP",
                 MenuAction::PageNext => "PG DN",
+                MenuAction::Custom => "G",
             },
         }
     }

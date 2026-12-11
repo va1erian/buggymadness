@@ -61,8 +61,6 @@ const CLEARANCE: f32 = 48.0;
 const JOINING: f32 = 90.0;
 /// Most another stretch of the lap may be lifted by a claim's landform.
 const MAX_LIFT: f32 = 1.5;
-/// How many towns a lap gets, at most.
-const MAX_TOWNS: usize = 3;
 
 /// What a set piece is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +182,7 @@ fn plan_with(terrain: &Terrain, points: &[Vec2], caves: bool) -> Layout {
         let claim = match step {
             Plan::Town(kind) => {
                 let towns = claims.iter().filter_map(|c| c.town.as_ref());
-                if towns.clone().count() >= MAX_TOWNS
+                if towns.clone().count() >= terrain.generation().max_towns
                     || (kind != Village && towns.clone().any(|t| t.kind == kind))
                 {
                     continue;
@@ -195,6 +193,7 @@ fn plan_with(terrain: &Terrain, points: &[Vec2], caves: bool) -> Layout {
                 })
             }
             Plan::Piece(Kind::Cave) if !caves => continue,
+            Plan::Piece(kind) if !allowed(terrain.generation(), kind) => continue,
             Plan::Piece(kind) => best(terrain, &lap, &claims, &|i| {
                 pieces::build(terrain, &lap, i, kind)
             }),
@@ -202,6 +201,16 @@ fn plan_with(terrain: &Terrain, points: &[Vec2], caves: bool) -> Layout {
         claims.extend(claim);
     }
     splice(lap, claims)
+}
+
+/// Whether the params let the lap take a set piece of `kind`.
+fn allowed(params: &crate::world::GenParams, kind: Kind) -> bool {
+    match kind {
+        Kind::Switchbacks => params.switchbacks,
+        Kind::Hairpin => params.hairpin,
+        Kind::Corkscrew => params.corkscrew,
+        Kind::Cave => true,
+    }
 }
 
 /// One step of [`plan`].

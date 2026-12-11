@@ -40,7 +40,7 @@ use crate::noise::{fbm, ridged_multifractal, value_noise, Rng};
 use crate::ribbon::Ribbon;
 use crate::world::circuit::DirtSectors;
 use crate::world::structures::Structures;
-use crate::world::{biomes, WorldField, WorldScale};
+use crate::world::{biomes, GenParams, WorldField, WorldScale, WorldSpec};
 
 mod generate;
 mod layers;
@@ -223,6 +223,8 @@ pub(crate) fn pregen_height(
 
 pub struct Terrain {
     pub seed: u64,
+    /// What the track was built with - see [`GenParams`].
+    generation: GenParams,
     /// Seed-derived hill shape, shared with the erosion pregen pass. See
     /// [`AnalyticParams`].
     params: AnalyticParams,
@@ -331,6 +333,16 @@ impl Terrain {
     /// How big this world's natural features are.
     pub fn scale(&self) -> &WorldScale {
         self.field.scale()
+    }
+
+    /// What this world's track was built with.
+    pub fn generation(&self) -> &GenParams {
+        &self.generation
+    }
+
+    /// Everything this world was generated from besides its seed.
+    pub fn spec(&self) -> WorldSpec {
+        WorldSpec::new(*self.scale(), self.generation)
     }
 
     /// The baked residual field, for a generation pass to read.

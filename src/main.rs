@@ -150,6 +150,9 @@ async fn main() {
     if let Some(scale) = options.world_scale {
         world::WorldScale::set_override(scale);
     }
+    if let Some(params) = options.gen_params {
+        world::GenParams::set_override(params);
+    }
     // Android has no command line, so a profiling build fixes the seed at
     // compile time: `BM_SEED=1000 android/build.sh`.
     let built_in_seed = option_env!("BM_SEED")
@@ -268,7 +271,7 @@ async fn main() {
     let tuning = Tuning::load();
     let (near, far) = ring_caches(&tuning, seed);
     let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-    let loading = spawn_world(seed, tuning.world_scale(), near, far, sun);
+    let loading = spawn_world(seed, tuning.world_spec(), near, far, sun);
     hud::warm_font(&fonts);
     while !loading.handle.is_finished() {
         let (stage, fraction) = loading::current();

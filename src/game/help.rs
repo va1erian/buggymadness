@@ -26,17 +26,19 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
     let keys = |action| bound(device, bindings, action);
     let menu_line = match device {
         Device::Keyboard => format!(
-            "{}    [ARROWS] pick    [PG UP / PG DN] page    [0-9] seed    {}    [O] options",
+            "{}    [ARROWS] pick    [PG UP / PG DN] page    [0-9] seed    {}    [O] options    {}",
             menu(device, M::Confirm, "race"),
             menu(device, M::Alternate, "random"),
+            menu(device, M::Custom, "custom"),
         ),
         Device::Pad => format!(
-            "{}    [D-PAD] pick    [{} / {}] page (hold to wind)    {}    {}",
+            "{}    [D-PAD] pick    [{} / {}] page (hold to wind)    {}    {}    {}",
             menu(device, M::Confirm, "race"),
             M::PagePrev.label(device),
             M::PageNext.label(device),
             menu(device, M::Alternate, "random"),
             menu(device, M::Back, "options"),
+            menu(device, M::Custom, "custom"),
         ),
         Device::Touch => String::new(),
     };
@@ -151,6 +153,26 @@ pub(super) fn options(device: Device, listening: bool, pad_column: bool) -> Stri
         M::Left.label(device),
         M::Right.label(device),
         menu(device, M::Confirm, "change"),
+        menu(device, M::Back, "back"),
+    )
+}
+
+/// The custom generation screen's help.
+pub(super) fn generation(device: Device) -> String {
+    use MenuAction as M;
+    if device == Device::Touch {
+        return "UP / DOWN choose    LEFT / RIGHT change    DEFAULT resets one    BACK".to_owned();
+    }
+    let default = match device {
+        Device::Keyboard => "[TAB] default".to_owned(),
+        _ => menu(device, M::Alternate, "default"),
+    };
+    format!(
+        "[{} / {}] choose    [{} / {}] change    {default}    {}",
+        M::Up.label(device),
+        M::Down.label(device),
+        M::Left.label(device),
+        M::Right.label(device),
         menu(device, M::Back, "back"),
     )
 }

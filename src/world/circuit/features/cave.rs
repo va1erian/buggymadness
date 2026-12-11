@@ -14,9 +14,6 @@ use super::*;
 use crate::noise::Rng;
 use crate::world::caves::{CaveSite, Light, Style};
 
-/// How often a lap tries for a cave, `0..=1` - a world parameter in all but
-/// name.
-pub(crate) const CAVE_CHANCE: f32 = 0.25;
 /// How far the massif stands over the ground it is raised on, at its crown,
 /// in metres: the tallest chamber, the rock over it and the slack the road's
 /// blurred profile needs.
@@ -36,12 +33,13 @@ const LEAST_COVER: f32 = 18.0;
 
 const SALT: u64 = 0xCA7E_5EED_0000_0001;
 
-/// The cave this seed's lap would get, if it tries for one at all: its
-/// length and its look, drawn from the terrain seed alone so every candidate
-/// point is offered the same cave.
-pub(super) fn site(seed: u64) -> Option<(f32, CaveSite)> {
+/// The cave this seed's lap would get, if it tries for one at all (at
+/// [`crate::world::GenParams::cave_chance`]): its length and its look, drawn
+/// from the terrain seed alone so every candidate point is offered the same
+/// cave.
+pub(super) fn site(seed: u64, chance: f32) -> Option<(f32, CaveSite)> {
     let mut rng = Rng::new(seed ^ SALT);
-    if rng.next_f32() >= CAVE_CHANCE {
+    if rng.next_f32() >= chance {
         return None;
     }
     let length = rng.range(LENGTH.0, LENGTH.1);

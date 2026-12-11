@@ -22,18 +22,16 @@ use super::routing::{route_leg, snap, untangle, Crowding};
 use super::*;
 use crate::world::road_geometry::{the_crossing, LEVEL_REACH};
 
-/// Chance a seed lays its lap out as a figure eight. One constant, so a
-/// later step can make it a generation parameter.
-pub(crate) const CROSSING_CHANCE: f32 = 0.4;
 /// Seeded candidate figure eights considered.
 const CANDIDATES: usize = 36;
 /// Length of each straight arm out of the crossing, in metres: the ramps
 /// that part the two levels, and room past them for the lobes to turn.
 const ARM: f32 = LEVEL_REACH + 40.0;
-/// Range of the lap length a candidate's outline is scaled to, in metres.
+/// Range of the lap length a candidate's outline is scaled to, in metres,
+/// at the default lap length: scaled by [`GenParams::lap_scale`].
 const LENGTH: (f32, f32) = (2700.0, 3500.0);
 /// Shortest lap a routed eight may build, in metres: a variation cut down
-/// to fit makes a lap too short to race.
+/// to fit makes a lap too short to race. Scaled as [`LENGTH`] is.
 const MIN_LENGTH: f32 = 2400.0;
 /// Range of the angle each pass makes with the eight's long axis, in
 /// radians (34-56 degrees): the crossing is twice that, or its supplement,
@@ -47,13 +45,14 @@ const SQUARE_BONUS: f32 = 2.0;
 const CHOICE_SALT: u64 = 0xC1C0_17A0_8888_0002;
 const SHAPE_SALT: u64 = 0xC1C0_17A0_8888_0003;
 
-/// Whether `seed` lays its lap out as a figure eight: [`CROSSING_CHANCE`],
-/// or always (`CROSSING=1`) or never (`CROSSING=0`) when that is set.
-pub(crate) fn chosen(seed: u64) -> bool {
+/// Whether `seed` lays its lap out as a figure eight: at the params'
+/// [`GenParams::crossing_chance`], or always (`CROSSING=1`) or never
+/// (`CROSSING=0`) when that is set.
+pub(crate) fn chosen(seed: u64, params: &GenParams) -> bool {
     match std::env::var("CROSSING").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
-        _ => Rng::new(seed ^ CHOICE_SALT).next_f32() < CROSSING_CHANCE,
+        _ => Rng::new(seed ^ CHOICE_SALT).next_f32() < params.crossing_chance,
     }
 }
 
@@ -117,7 +116,7 @@ impl Eight {
     }
 }
 
-fn random_eight(rng: &mut Rng) -> Eight {
+fn random_eight(rng: &mut Rng, lap_scale: f32) -> Eight {
     let angle = rng.range(0.0, std::f32::consts::TAU);
     let mut eight = Eight {
         centre: Vec2::ZERO,
@@ -125,7 +124,7 @@ fn random_eight(rng: &mut Rng) -> Eight {
         reach: [1.0, rng.range(0.75, 1.3)],
         slope: rng.range(HALF_ANGLE.0, HALF_ANGLE.1).tan(),
     };
-    let scale = rng.range(LENGTH.0, LENGTH.1) / eight.perimeter();
+    let scale = rng.range(LENGTH.0 * lap_scale, LENGTH.1 * lap_scale) / eight.perimeter();
     eight.reach = eight.reach.map(|r| r * scale);
     // Somewhere in the 4 km arena round the origin the circuit is scouted
     // over, as `random_shape` drops a blob.
@@ -150,11 +149,11 @@ pub(crate) const VARIANT_SHIFT: f32 = 150.0;
 /// [`VARIANT_SHIFT`], a fresh heading, crossing angle and lobe balance, and
 /// no further reach - so all fit in the square baked round it, and one whose
 /// arms miss a river the winner's meet can still be built.
-pub(crate) fn variants(seed: u64, winner: &Eight) -> Vec<Eight> {
+pub(crate) fn variants(seed: u64, winner: &Eight, lap_scale: f32) -> Vec<Eight> {
     let mut rng = Rng::new(seed ^ SHAPE_SALT ^ VARIANT_SALT);
     (0..VARIANTS)
         .map(|_| {
-            let mut eight = random_eight(&mut rng);
+            let mut eight = random_eight(&mut rng, lap_scale);
             let shift = Vec2::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * VARIANT_SHIFT;
             eight.centre = winner.centre + shift;
             let limit = winner.reach();
@@ -169,9 +168,11 @@ pub(crate) fn variants(seed: u64, winner: &Eight) -> Vec<Eight> {
 
 /// `seed`'s candidate figure eights, for [`super::scout`] to judge on the
 /// analytic ground.
-pub(crate) fn candidates(seed: u64) -> Vec<Eight> {
+pub(crate) fn candidates(seed: u64, lap_scale: f32) -> Vec<Eight> {
     let mut rng = Rng::new(seed ^ SHAPE_SALT);
-    (0..CANDIDATES).map(|_| random_eight(&mut rng)).collect()
+    (0..CANDIDATES)
+        .map(|_| random_eight(&mut rng, lap_scale))
+        .collect()
 }
 
 /// The circuit's centreline as the best of `eights` that fits the baked
@@ -398,7 +399,7 @@ fn route_and_score(terrain: &Terrain, cells: &RouteCells, eight: &Eight) -> Opti
         return None;
     }
     let route = Route::new(built.clone(), true)?;
-    if route.length() < MIN_LENGTH {
+    if route.length() < MIN_LENGTH * terrain.generation().lap_scale() {
         return None;
     }
     let score = score_lap(terrain, &built, &route, approach) - skipped as f32 * SKIP_PENALTY

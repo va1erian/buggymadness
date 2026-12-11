@@ -27,7 +27,7 @@ pub(super) fn build(terrain: &Terrain, lap: &Lap, i: usize, kind: Kind) -> Optio
             tiers: if rng.next_f32() < 0.5 { 4 } else { 5 },
         },
         Kind::Cave => {
-            let (length, site) = super::cave::site(terrain.seed)?;
+            let (length, site) = super::cave::site(terrain.seed, terrain.generation().cave_chance)?;
             return super::cave::build(terrain, lap, i, length, &site);
         }
     };

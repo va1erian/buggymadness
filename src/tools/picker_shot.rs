@@ -12,8 +12,8 @@ const PATIENCE: f32 = 300.0;
 
 /// Runs the title screen on `game`, saving a screenshot while the first page
 /// fills and once it is full, then pages on and does the same again,
-/// printing how long each page took to fill, then races the selected tile
-/// and times it to the fly-over. `PICKER_TOUCH=1` shows the
+/// printing how long each page took to fill, shoots the custom generation
+/// screen, then races the selected tile and times it to the fly-over. `PICKER_TOUCH=1` shows the
 /// touchscreen's layout.
 pub(crate) async fn picker_shot(mut game: Game) {
     if std::env::var("PICKER_TOUCH").is_ok_and(|v| v != "0") {
@@ -49,6 +49,15 @@ pub(crate) async fn picker_shot(mut game: Game) {
             game.picker_page(1);
         }
     }
+    // The custom generation screen, and back.
+    game.show_generation(true);
+    for _ in 0..3 {
+        game.draw();
+        next_frame().await;
+    }
+    game.draw();
+    shot("picker_custom");
+    game.show_generation(false);
     // Race the selected tile, and time it to the fly-over.
     let started = Instant::now();
     let held = game.picker_race();

@@ -15,13 +15,13 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use super::source::{summarise, summarise_loaded, Keep, Loaded, TrackSummary};
 use super::Key;
-use crate::world::WorldScale;
+use crate::world::WorldSpec;
 
 /// Where a job's world comes from.
 #[derive(Clone)]
 pub(crate) enum Source {
-    /// Grown from nothing, at this scale.
-    Grow(WorldScale),
+    /// Grown from nothing, from this scale and these params.
+    Grow(WorldSpec),
     /// Already loaded by the game: only summed up.
     Loaded(Loaded),
 }
@@ -171,8 +171,8 @@ fn work(shared: &Shared, send: &Sender<Done>) {
         };
         let seed = job.key.0;
         let built = catch_unwind(AssertUnwindSafe(|| match &job.source {
-            Source::Grow(scale) => {
-                let (summary, keep) = summarise(seed, *scale);
+            Source::Grow(spec) => {
+                let (summary, keep) = summarise(seed, *spec);
                 (summary, Some(keep))
             }
             Source::Loaded(loaded) => (summarise_loaded(seed, loaded), None),

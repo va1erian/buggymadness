@@ -171,7 +171,10 @@ fn no_gate_stands_at_a_crossing_and_walls_leave_the_road_under_it_open() {
 #[test]
 fn a_lap_that_does_not_draw_a_figure_eight_never_crosses_itself() {
     let seed = 1;
-    assert!(!crate::world::circuit::figure_eight::chosen(seed));
+    assert!(!crate::world::circuit::figure_eight::chosen(
+        seed,
+        &crate::world::GenParams::DEFAULT
+    ));
     let terrain = Terrain::new(seed);
     let ring = terrain.race_circuit().expect("a circuit");
     assert!(self_crossings(&ring[..ring.len() - 1]).is_empty());

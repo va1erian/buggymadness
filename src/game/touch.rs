@@ -27,17 +27,18 @@ fn title_buttons(width: f32, height: f32) -> Vec<TouchButton> {
     let mut actions = button_row(
         width,
         top,
-        Vec2::new(fit(5.0, gap, 210.0 * u), 76.0 * u),
+        Vec2::new(fit(6.0, gap, 210.0 * u), 76.0 * u),
         gap,
         vec![
             ("<".into(), Tap::Menu(MenuAction::PagePrev)),
             ("RANDOM".into(), Tap::Menu(MenuAction::Alternate)),
+            ("CUSTOM".into(), Tap::Menu(MenuAction::Custom)),
             ("OPTIONS".into(), Tap::Menu(MenuAction::Back)),
             ("RACE".into(), Tap::Menu(MenuAction::Confirm)),
             (">".into(), Tap::Menu(MenuAction::PageNext)),
         ],
     );
-    if let Some(race) = actions.get_mut(3) {
+    if let Some(race) = actions.get_mut(4) {
         race.primary = true;
     }
     all.extend(actions);
@@ -63,9 +64,10 @@ fn menu_row(width: f32, height: f32, y: f32, items: Vec<(&str, Tap)>) -> Vec<Tou
     row
 }
 
-/// The options screen: a d-pad and the confirm, clear and back buttons along
-/// the bottom, since the rows themselves are too small to aim a thumb at.
-fn options_buttons(width: f32, height: f32) -> Vec<TouchButton> {
+/// The options screen (and the custom generation screen): a d-pad and the
+/// confirm, `alternate` (clear, or default) and back buttons along the
+/// bottom, since the rows themselves are too small to aim a thumb at.
+fn options_buttons(width: f32, height: f32, alternate: &str) -> Vec<TouchButton> {
     let u = ui_scale(height);
     let items = [
         ("UP", MenuAction::Up),
@@ -73,7 +75,7 @@ fn options_buttons(width: f32, height: f32) -> Vec<TouchButton> {
         ("LEFT", MenuAction::Left),
         ("RIGHT", MenuAction::Right),
         ("OK", MenuAction::Confirm),
-        ("CLEAR", MenuAction::Alternate),
+        (alternate, MenuAction::Alternate),
         ("BACK", MenuAction::Back),
     ]
     .map(|(label, action)| (label.to_owned(), Tap::Menu(action)))
@@ -128,7 +130,8 @@ impl Game {
                     ("MENU", Tap::Menu(MenuAction::Back)),
                 ],
             ),
-            Screen::Options => options_buttons(width, height),
+            Screen::Options => options_buttons(width, height, "CLEAR"),
+            Screen::Generation => options_buttons(width, height, "DEFAULT"),
         }
     }
 
@@ -183,7 +186,7 @@ mod tests {
             (720.0, 1280.0),
         ] {
             no_overlap(&title_buttons(w, h), w, h);
-            no_overlap(&options_buttons(w, h), w, h);
+            no_overlap(&options_buttons(w, h, "DEFAULT"), w, h);
         }
     }
 

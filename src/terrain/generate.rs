@@ -127,12 +127,17 @@ impl Terrain {
     /// Generates `seed`'s world at the active feature scale: [`Self::sketch`]
     /// then [`Sketch::finish`].
     pub fn new(seed: u64) -> Self {
-        Self::with_scale(seed, WorldScale::active())
+        Self::with_spec(seed, WorldSpec::active())
     }
 
     /// [`Self::new`], at a given feature scale rather than the active one.
     pub fn with_scale(seed: u64, scale: WorldScale) -> Self {
-        Self::sketch(seed, scale).finish()
+        Self::with_spec(seed, WorldSpec::with_scale(scale))
+    }
+
+    /// [`Self::new`], from a given scale and params.
+    pub fn with_spec(seed: u64, spec: WorldSpec) -> Self {
+        Self::sketch(seed, spec).finish()
     }
 }
 

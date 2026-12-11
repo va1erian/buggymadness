@@ -1,6 +1,6 @@
 //! Command line option parsing.
 
-use crate::world::WorldScale;
+use crate::world::{GenParams, WorldScale};
 
 /// Command line options.
 pub(crate) struct Options {
@@ -69,6 +69,10 @@ pub(crate) struct Options {
     /// <preset>` and/or `--world-scale key=value,...`, overriding the
     /// tuning panel's "World" group. `None` leaves the panel in charge.
     pub(crate) world_scale: Option<WorldScale>,
+    /// Generation params for every world this run generates, from `--gen
+    /// <preset>` and/or `--gen-params key=value,...`, overriding the saved
+    /// ones. `None` leaves the custom generation screen in charge.
+    pub(crate) gen_params: Option<GenParams>,
     /// The car to drive, by model name (`--car stratos`), over the saved
     /// choice.
     pub(crate) car: Option<String>,
@@ -100,11 +104,14 @@ pub(crate) fn parse_args() -> Options {
         race_tour: false,
         textures: false,
         world_scale: None,
+        gen_params: None,
         car: None,
     };
     let mut args = std::env::args().skip(1).peekable();
     let mut world_preset: Option<WorldScale> = None;
     let mut world_overrides: Vec<String> = Vec::new();
+    let mut gen_preset: Option<GenParams> = None;
+    let mut gen_overrides: Vec<String> = Vec::new();
     // Holds an argument consumed while probing for an optional value.
     let mut leftover: Option<String> = None;
 
@@ -169,6 +176,18 @@ pub(crate) fn parse_args() -> Options {
             // Collected and applied after the preset, so the two combine in
             // either order on the command line.
             "--world-scale" => world_overrides.push(args.next().unwrap_or_default()),
+            "--gen" => {
+                let name = args.next().unwrap_or_default();
+                match GenParams::preset(&name) {
+                    Some(preset) => gen_preset = Some(preset),
+                    None => eprintln!(
+                        "--gen: unknown preset `{name}`, expected one of {}",
+                        gen_preset_names()
+                    ),
+                }
+            }
+            // Like `--world-scale`: applied after the preset, in any order.
+            "--gen-params" => gen_overrides.push(args.next().unwrap_or_default()),
             "--seconds" => {
                 options.bench_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(60.0);
             }
@@ -189,7 +208,26 @@ pub(crate) fn parse_args() -> Options {
         }
         options.world_scale = Some(scale);
     }
+    if gen_preset.is_some() || !gen_overrides.is_empty() {
+        let mut params = gen_preset.unwrap_or_default();
+        for spec in &gen_overrides {
+            match params.apply_overrides(spec) {
+                Ok(applied) => params = applied,
+                Err(error) => eprintln!("--gen-params: {error}"),
+            }
+        }
+        options.gen_params = Some(params);
+    }
     options
+}
+
+/// The `--gen` presets' names, for an error message.
+fn gen_preset_names() -> String {
+    GenParams::PRESETS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The `--world` presets' names, for an error message.

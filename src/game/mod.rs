@@ -21,6 +21,7 @@ use crate::{config, course, gfx, townscape, trackside};
 
 mod draw;
 mod font;
+mod generation;
 mod help;
 mod options;
 mod pause;
@@ -49,6 +50,8 @@ enum Screen {
     Results,
     /// Controls and race settings - see [`options::OptionsMenu`].
     Options,
+    /// The custom generation screen - see [`generation::GenerationMenu`].
+    Generation,
 }
 
 pub(crate) struct Game {
@@ -137,6 +140,8 @@ pub(crate) struct Game {
     bindings: Bindings,
     /// The options screen's cursor.
     options: options::OptionsMenu,
+    /// The custom generation screen's cursor.
+    generation: generation::GenerationMenu,
     /// The fly-over shown on [`Screen::Preview`].
     preview: Option<preview::Preview>,
     /// Whether the world being loaded opens on the preview rather than

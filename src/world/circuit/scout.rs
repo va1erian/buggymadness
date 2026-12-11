@@ -17,7 +17,7 @@
 use super::*;
 use crate::terrain::{alpine_ridge, analytic_height, AnalyticParams};
 use crate::world::biomes::{bake_mask, dominant_archetype, Provinces, MASK_ONE};
-use crate::world::{Grid, WorldScale};
+use crate::world::{GenParams, Grid, WorldScale, WorldSpec};
 
 /// How far past a candidate's outline the baked square reaches, in metres:
 /// [`OUTLINE_MARGIN`] (so the candidate fits once baked) plus the most
@@ -136,10 +136,13 @@ pub(crate) struct Country {
 /// round one of the seed's candidate loops that pre-scores best on the
 /// analytic ground, and no two round the same candidate. Up to [`COUNTRIES`],
 /// in case nothing routes in the first.
-pub(crate) fn scout(seed: u64, scale: &WorldScale) -> Vec<Country> {
-    let ground = Analytic::new(seed, scale);
+pub(crate) fn scout(seed: u64, spec: &WorldSpec) -> Vec<Country> {
+    let ground = Analytic::new(seed, &spec.scale);
+    let params = &spec.generation;
     let mut rng = Rng::new(seed ^ SALT);
-    let candidates: Vec<Shape> = (0..CANDIDATES).map(|_| random_shape(&mut rng)).collect();
+    let candidates: Vec<Shape> = (0..CANDIDATES)
+        .map(|_| random_shape(&mut rng, params.lap_scale()))
+        .collect();
     // Each candidate is scored on its own thread: they only read, and the
     // results come back in candidate order.
     let threads = crate::world::generation_threads();
@@ -204,8 +207,8 @@ pub(crate) fn scout(seed: u64, scale: &WorldScale) -> Vec<Country> {
         });
     }
     // A seed that lays out a figure eight bakes round the best one first.
-    if figure_eight::chosen(seed) {
-        if let Some(country) = eight_country(ground, seed) {
+    if figure_eight::chosen(seed, params) {
+        if let Some(country) = eight_country(ground, seed, params) {
             countries.insert(0, country);
         }
     }
@@ -214,8 +217,8 @@ pub(crate) fn scout(seed: u64, scale: &WorldScale) -> Vec<Country> {
 
 /// The country round `seed`'s best figure eight on the analytic `ground`,
 /// with every eight to route there, or `None` if no eight pre-scores.
-fn eight_country(ground: &Analytic, seed: u64) -> Option<Country> {
-    let eights = figure_eight::candidates(seed);
+fn eight_country(ground: &Analytic, seed: u64, params: &GenParams) -> Option<Country> {
+    let eights = figure_eight::candidates(seed, params.lap_scale());
     let (_, best) = eights
         .iter()
         .enumerate()
@@ -227,7 +230,7 @@ fn eight_country(ground: &Analytic, seed: u64) -> Option<Country> {
     let reach = winner.reach() + figure_eight::VARIANT_SHIFT * std::f32::consts::SQRT_2;
     let area = Area::around(winner.centre(), reach + LOOP_MARGIN);
     let mut ordered = vec![winner.clone()];
-    ordered.extend(figure_eight::variants(seed, winner));
+    ordered.extend(figure_eight::variants(seed, winner, params.lap_scale()));
     ordered.extend(
         eights
             .iter()

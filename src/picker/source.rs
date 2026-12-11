@@ -12,7 +12,7 @@ use macroquad::prelude::*;
 use crate::course::Course;
 use crate::loading::Progress;
 use crate::terrain::{Sketch, Terrain};
-use crate::world::WorldScale;
+use crate::world::WorldSpec;
 
 /// Thumbnail size, in pixels. The map's line widths and margin are tuned
 /// for an image about this big (see `second_screen::basemap`), and it has
@@ -77,8 +77,8 @@ impl Loaded {
 
 /// Sketches `seed`'s world at `scale` and sums it up. A few hundred
 /// milliseconds on a desktop, so it belongs on a worker thread.
-pub(crate) fn summarise(seed: u64, scale: WorldScale) -> (TrackSummary, Keep) {
-    let sketch = Terrain::sketch_with(seed, scale, &crate::loading::Silent);
+pub(crate) fn summarise(seed: u64, spec: WorldSpec) -> (TrackSummary, Keep) {
+    let sketch = Terrain::sketch_with(seed, spec, &crate::loading::Silent);
     (summarise_sketch(seed, &sketch), Keep(Box::new(sketch)))
 }
 

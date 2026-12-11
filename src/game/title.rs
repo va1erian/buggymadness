@@ -78,6 +78,10 @@ impl Game {
             self.open_options();
             return;
         }
+        if self.input.menu(MenuAction::Custom) {
+            self.open_generation();
+            return;
+        }
         self.feed_picker(dt);
     }
 
