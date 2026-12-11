@@ -29,12 +29,12 @@ const VERSIONS: &[(&str, &[&str])] = &[
 const HEADER: &str = VERSIONS[VERSIONS.len() - 1].0;
 
 impl Tuning {
-    /// The defaults on this platform. A handheld's GPU pays for every pass, so
+    /// The defaults for this quality tier. A handheld's GPU pays for every pass, so
     /// there far fewer tiles are drawn, scenery stops sooner and the shadow
     /// volume is tighter. Saved settings and the panel's reset both use these.
     pub(super) fn platform_default() -> Self {
         let mut tuning = Self::default();
-        if cfg!(target_os = "android") {
+        if crate::gfx::tier().is_handheld() {
             tuning.handheld();
         }
         tuning

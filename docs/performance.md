@@ -27,6 +27,15 @@ of the above can be A/B'd within one binary. `--spawn-at x,y,z,yaw,pitch
 --shot` saves one screenshot from exactly that pose (the five numbers a
 screenshot's own filename carries) and exits.
 
+`--tier ultra|high|handheld` picks the graphics quality tier (`gfx::Tier`):
+shadow map size, multisampling, bloom, and whether the scene shaders tone map
+straight to the screen. A desktop defaults to `ultra` and Android to
+`handheld`, so `--tier handheld` runs the Duo's frame on a desktop. That is
+useful for checking that it looks right and that its shaders compile, but the
+timings are not the Duo's. Draw distances follow the tier only through the
+tuning defaults: a saved tuning file wins until the `F2` panel is reset. On
+the Duo, `adb shell setprop debug.bm.tier high` does the same thing.
+
 ## On a handheld (Retroid Pocket Duo)
 
 Android has no command line or environment, so both switches are read at

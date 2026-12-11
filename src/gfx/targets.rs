@@ -15,6 +15,7 @@ pub(super) fn screen_size() -> (u32, u32) {
 
 pub(super) fn build_scene_targets(
     (width, height): (u32, u32),
+    tier: Tier,
 ) -> (RenderTarget, [RenderTarget; 2], RenderTarget) {
     // The scene target carries depth and multisampling, and is rendered larger
     // than the window; the bloom targets are plain colour buffers at a fraction
@@ -24,11 +25,11 @@ pub(super) fn build_scene_targets(
         (height as f32 * SUPERSAMPLE) as u32,
         RenderTargetParams {
             depth: true,
-            sample_count: if cfg!(target_os = "android") { 1 } else { 4 },
+            sample_count: tier.scene_samples(),
         },
     );
     scene.texture.set_filter(FilterMode::Linear);
-    deepen_scene_depth(&scene);
+    deepen_scene_depth(&scene, tier.scene_samples());
 
     let bloom = [(); 2].map(|()| {
         let target = render_target(
@@ -43,8 +44,8 @@ pub(super) fn build_scene_targets(
     // camera reuses the main camera's projection, which macroquad derives from
     // the window rather than from whatever it is drawing into.
     let reflection = render_target_ex(
-        (width / REFLECTION_DIVISOR).max(1),
-        (height / REFLECTION_DIVISOR).max(1),
+        (width / tier.reflection_divisor()).max(1),
+        (height / tier.reflection_divisor()).max(1),
         RenderTargetParams {
             depth: true,
             sample_count: 1,
@@ -70,14 +71,15 @@ pub(super) fn build_scene_targets(
 /// renderbuffer, the last one made, which miniquad leaves bound. Only where
 /// that holds - desktop OpenGL with multisampling; a handheld keeps the 16
 /// bits it has, at its much shorter draw distances.
-fn deepen_scene_depth(scene: &RenderTarget) {
+fn deepen_scene_depth(scene: &RenderTarget, samples: i32) {
     #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
     {
         use macroquad::window::miniquad::{gl, Backend};
         const GL_RENDERBUFFER_BINDING: u32 = 0x8CA7;
-        const SAMPLES: i32 = 4;
         let ctx = unsafe { get_internal_gl() }.quad_context;
-        if !matches!(ctx.info().backend, Backend::OpenGl) {
+        // Without multisampling the depth is not a renderbuffer, and the one
+        // bound is someone else's.
+        if samples <= 1 || !matches!(ctx.info().backend, Backend::OpenGl) {
             return;
         }
         let (width, height) = (scene.texture.width() as i32, scene.texture.height() as i32);
@@ -87,7 +89,7 @@ fn deepen_scene_depth(scene: &RenderTarget) {
             if bound != 0 {
                 gl::glRenderbufferStorageMultisample(
                     gl::GL_RENDERBUFFER,
-                    SAMPLES,
+                    samples,
                     gl::GL_DEPTH_COMPONENT24,
                     width,
                     height,
@@ -96,7 +98,7 @@ fn deepen_scene_depth(scene: &RenderTarget) {
         }
     }
     #[cfg(any(target_os = "android", target_arch = "wasm32"))]
-    let _ = scene;
+    let _ = (scene, samples);
 }
 
 /// Runs one full-screen pass: draws `source` through `material` into `target`,

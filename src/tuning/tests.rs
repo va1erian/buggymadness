@@ -66,7 +66,7 @@ fn only_the_draw_distances_change_on_a_handheld() {
 
 #[test]
 fn platform_default_is_the_plain_default_off_a_handheld() {
-    if !cfg!(target_os = "android") {
+    if !crate::gfx::tier().is_handheld() {
         assert_eq!(Tuning::platform_default(), Tuning::default());
     }
 }

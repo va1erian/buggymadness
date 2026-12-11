@@ -83,6 +83,7 @@ pub(super) fn build_world_material() -> Option<Material> {
                 UniformDesc::new("detail_strength", UniformType::Float1),
                 UniformDesc::new("shadow_normal_offset", UniformType::Float1),
                 UniformDesc::new("clip_height", UniformType::Float1),
+                UniformDesc::new("exposure", UniformType::Float1),
                 UniformDesc::new("far_cut", UniformType::Float4),
                 UniformDesc::new("facade", UniformType::Float1),
             ],
@@ -117,11 +118,13 @@ pub(super) fn build_sky_material() -> Option<Material> {
                 UniformDesc::new("zenith_color", UniformType::Float3),
                 UniformDesc::new("fog_color", UniformType::Float4),
                 UniformDesc::new("camera_position", UniformType::Float3),
+                UniformDesc::new("exposure", UniformType::Float1),
             ]
             .into_iter()
             // The dome finishes its own colour only in the main pass.
             .chain(
-                crate::shaders::DIRECT.then(|| UniformDesc::new("display_on", UniformType::Float1)),
+                crate::shaders::direct()
+                    .then(|| UniformDesc::new("display_on", UniformType::Float1)),
             )
             .collect(),
             ..Default::default()
@@ -197,6 +200,7 @@ pub(super) fn build_water_material() -> Option<Material> {
                 UniformDesc::new("view_projection", UniformType::Mat4),
                 UniformDesc::new("grid_box", UniformType::Float3),
                 UniformDesc::new("far_sheet", UniformType::Float1),
+                UniformDesc::new("exposure", UniformType::Float1),
             ],
         },
     )

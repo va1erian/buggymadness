@@ -242,6 +242,7 @@ impl Renderer {
             .f3(DEEP_WATER)
             .f1(if self.reflection_ready { 1.0 } else { 0.0 })
             .f1(REFLECTION_REACH)
+            .f1(self.exposure)
             // The mirrored camera reuses the main camera's projection, so
             // this is the matrix the reflection buffer was drawn with as well.
             .mat4(camera.matrix())
@@ -274,7 +275,7 @@ impl Renderer {
             .mat4(self.projection)
             .mat4(Mat4::IDENTITY)
             .mat4(self.light_matrix)
-            .f1(2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5)
+            .f1(2.0 * self.shadow_extent / self.tier.shadow_resolution() as f32 * 2.5)
             .f2(self.morph_centre)
             .f4(self.morph_band)
             .f2(self.tree_fade)
@@ -287,9 +288,10 @@ impl Renderer {
             .f3(camera_position)
             .f4(palette.haze.extend(1.0))
             .f2(fog_range)
-            .f2(Vec2::splat(1.0 / SHADOW_RESOLUTION as f32))
+            .f2(Vec2::splat(1.0 / self.tier.shadow_resolution() as f32))
             .f1(specular)
             .f1(detail)
             .f1(self.clip_height)
+            .f1(self.exposure)
     }
 }

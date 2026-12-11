@@ -140,6 +140,21 @@ pub extern "C" fn quad_main() {
 #[macroquad::main(window_conf)]
 async fn main() {
     let options = parse_args();
+    // Before anything sizes a render target or compiles a shader. Android
+    // has no command line: `adb shell setprop debug.bm.tier high`.
+    if let Some(name) = options.tier.clone().or_else(|| devprops::get("tier")) {
+        let Some(tier) = gfx::Tier::parse(&name) else {
+            let names: Vec<&str> = gfx::Tier::ALL.iter().map(|t| t.name()).collect();
+            // Logged rather than printed: Android's goes to logcat.
+            macroquad::miniquad::error!(
+                "--tier: no tier called `{}` (try {})",
+                name,
+                names.join(", ")
+            );
+            return;
+        };
+        gfx::set_tier(tier);
+    }
     if let Some(name) = &options.car {
         if name.is_empty() || !carmodel::Car::choose(name) {
             let names: Vec<&str> = carmodel::Car::ALL.iter().map(|c| c.name()).collect();

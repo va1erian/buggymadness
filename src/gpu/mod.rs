@@ -463,7 +463,14 @@ impl Retained {
         ctx.apply_viewport(0, 0, width as i32, height as i32);
         ctx.apply_scissor_rect(0, 0, width as i32, height as i32);
         for (mut uniforms, meshes) in groups {
-            debug_assert_eq!(uniforms.0.len(), program.uniform_floats);
+            // A block a float out shifts every uniform after it: the ground
+            // goes black or is cut away, with nothing to say why. One
+            // comparison a group, so it is checked in release builds too.
+            assert_eq!(
+                uniforms.0.len(),
+                program.uniform_floats,
+                "uniform block does not match its layout"
+            );
             let mut uniforms_applied = false;
             for (mesh, model) in meshes {
                 ctx.apply_bindings_from_slice(

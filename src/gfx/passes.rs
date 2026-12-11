@@ -33,7 +33,7 @@ impl Renderer {
     ) {
         self.shadow_extent = extent;
         let depth = extent * SHADOW_DEPTH_RATIO;
-        let texel = 2.0 * extent / SHADOW_RESOLUTION as f32;
+        let texel = 2.0 * extent / self.tier.shadow_resolution() as f32;
 
         let forward = (-sun).normalize();
         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -179,7 +179,8 @@ impl Renderer {
         sky.set_uniform("zenith_color", palette.zenith);
         sky.set_uniform("fog_color", palette.haze.extend(1.0));
         sky.set_uniform("camera_position", camera_position);
-        if crate::shaders::DIRECT {
+        sky.set_uniform("exposure", self.exposure);
+        if self.tier.direct_display() {
             // Not in the reflection pass, whose colour stays linear for the water.
             sky.set_uniform(
                 "display_on",
@@ -228,16 +229,20 @@ impl Renderer {
         world.set_uniform("camera_position", camera_position);
         world.set_uniform("fog_color", palette.haze.extend(1.0));
         world.set_uniform("fog_range", fog_range);
-        world.set_uniform("shadow_texel", Vec2::splat(1.0 / SHADOW_RESOLUTION as f32));
+        world.set_uniform(
+            "shadow_texel",
+            Vec2::splat(1.0 / self.tier.shadow_resolution() as f32),
+        );
         world.set_uniform("specular_strength", specular);
         world.set_uniform("detail_strength", detail);
         world.set_uniform("clip_height", self.clip_height);
+        world.set_uniform("exposure", self.exposure);
         // Scaled to the shadow map's *actual* texel size this frame - see
         // `shadow_extent`'s doc comment - so the offset stays about a texel
         // wide however the volume is configured, including a live-tuned one.
         world.set_uniform(
             "shadow_normal_offset",
-            2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5,
+            2.0 * self.shadow_extent / self.tier.shadow_resolution() as f32 * 2.5,
         );
         world.set_texture("shadow_map", self.shadow_map.texture.clone());
         world.set_texture("ground_tex", self.detail.ground.clone());
@@ -338,6 +343,7 @@ impl Renderer {
         water.set_uniform("view_projection", camera.matrix());
         water.set_texture("reflection", self.reflection.texture.clone());
         water.set_uniform("grid_box", self.water_box);
+        water.set_uniform("exposure", self.exposure);
 
         gl_use_material(water);
         // The far sheet first, cut away under the grid, then the grid.
