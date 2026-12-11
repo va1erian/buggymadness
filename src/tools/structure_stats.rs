@@ -85,10 +85,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             );
         }
         for structure in &structures.list {
-            let style = structure
-                .cave
-                .as_ref()
-                .map_or(Style::Lined, |c| c.style);
+            let style = structure.cave.as_ref().map_or(Style::Lined, |c| c.style);
             if structure.is_tunnel() {
                 *styles.entry(style).or_insert(0) += 1;
             }
@@ -108,13 +105,16 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 structure.length()
             );
             if let Some(cave) = &structure.cave {
+                let (triangles, meshes) = crate::civil::cave_budget(structure);
                 println!(
-                    "    {}, lit by {}: {} chambers, {} pillars{}",
+                    "    {}, lit by {}: {} chambers, {} pillars{}; {} triangles in {} meshes",
                     cave.style.label(),
                     cave.light.label(),
                     cave.chambers.len(),
                     cave.pillars.len(),
-                    if cave.pool.is_some() { ", a pool" } else { "" }
+                    if cave.pool.is_some() { ", a pool" } else { "" },
+                    triangles,
+                    meshes
                 );
                 for chamber in &cave.chambers {
                     println!(
@@ -123,6 +123,21 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                         2.0 * chamber.radii.y,
                         chamber.top(),
                         cave_view(cave, chamber.s - chamber.radii.x * 0.8, chamber.s + chamber.radii.x)
+                    );
+                }
+                if let Some(pool) = &cave.pool {
+                    let side = pool.l.signum();
+                    println!(
+                        "    at the pool: --seed {seed} {}",
+                        cave_look(
+                            cave,
+                            Vec3::new(
+                                pool.s - pool.half.x * 0.9,
+                                pool.l - side * pool.half.y * 1.4,
+                                3.0
+                            ),
+                            Vec3::new(pool.s, pool.l, pool.level),
+                        )
                     );
                 }
             } else if structure.is_tunnel() {
@@ -254,8 +269,14 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
         let tally = |map: &dyn Fn() -> Vec<String>| map().join(", ");
         println!(
             "caves on {caves} seeds; tunnels by look: {}; rock lit by {}",
-            tally(&|| styles.iter().map(|(k, n)| format!("{n} {}", k.label())).collect()),
-            tally(&|| lights.iter().map(|(k, n)| format!("{n} {}", k.label())).collect())
+            tally(&|| styles
+                .iter()
+                .map(|(k, n)| format!("{n} {}", k.label()))
+                .collect()),
+            tally(&|| lights
+                .iter()
+                .map(|(k, n)| format!("{n} {}", k.label()))
+                .collect())
         );
     }
 }
@@ -263,8 +284,14 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
 /// A `--spawn-at` argument from the middle of a cave's road at `from` along
 /// it, looking along it to `to`, from a little over a car's roof.
 fn cave_view(cave: &Bore, from: f32, to: f32) -> String {
-    let eye = cave.frames.world(from, 0.0, 3.5);
-    let look = cave.frames.world(to, 0.0, 3.0) - eye;
+    cave_look(cave, Vec3::new(from, 0.0, 3.5), Vec3::new(to, 0.0, 3.0))
+}
+
+/// A `--spawn-at` argument from `eye` looking at `at`, both `(s, l, y)` in
+/// the cave's own frame.
+fn cave_look(cave: &Bore, eye: Vec3, at: Vec3) -> String {
+    let eye = cave.frames.world(eye.x, eye.y, eye.z);
+    let look = cave.frames.world(at.x, at.y, at.z) - eye;
     format!(
         "--spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
         eye.x,

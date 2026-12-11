@@ -34,7 +34,9 @@ mod slice;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use field::{Bore, Chamber, Fitting, Fixture, Pillar, Pool, GRID_L, GRID_S, GRID_Y};
+pub(crate) use field::{
+    noise3 as noise, Bore, Chamber, Fitting, Fixture, Pillar, Pool, GRID_L, GRID_S, GRID_Y,
+};
 pub(crate) use layout::bore_tunnels;
 
 /// Length of the lined stub kept behind each portal of a rock bore, in

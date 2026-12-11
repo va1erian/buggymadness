@@ -204,7 +204,10 @@ impl Structure {
             at.s >= 0.0
                 && at.s <= self.length()
                 && (at.lateral.abs() <= at.extent
-                    || self.cave.as_ref().is_some_and(|c| c.holds(at.s, at.lateral)))
+                    || self
+                        .cave
+                        .as_ref()
+                        .is_some_and(|c| c.holds(at.s, at.lateral)))
         })
     }
 }

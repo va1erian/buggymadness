@@ -86,7 +86,9 @@ fn bridges_and_tunnels_are_driven_on_their_own_surface() {
             structure.kind,
             mid.height
         );
-        let beside = mid.pos + mid.normal * (mid.extent + 1.0);
+        // Beside a rock bore, past the floor stamped across its chambers.
+        let reach = structure.cave.as_ref().map_or(0.0, |c| c.widest() + 2.0);
+        let beside = mid.pos + mid.normal * (mid.extent + 1.0).max(reach);
         let ground = terrain.height(beside.x, beside.y);
         let natural = terrain.natural_height(beside.x, beside.y);
         assert!(

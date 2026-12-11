@@ -141,7 +141,10 @@ fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
 fn rounded_box(l: f32, y: f32, half: f32, top: f32, round: f32) -> f32 {
     let centre = (top - BELOW) * 0.5;
     let half_height = (top + BELOW) * 0.5;
-    let q = Vec2::new(l.abs() - half + round, (y - centre).abs() - half_height + round);
+    let q = Vec2::new(
+        l.abs() - half + round,
+        (y - centre).abs() - half_height + round,
+    );
     q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - round
 }
 
@@ -212,7 +215,7 @@ impl Bore {
             let k = pool.rim(s, l);
             // A low lip round the water, then the basin.
             floor += 0.45 * (1.0 - smoothstep((k - 1.05).abs() / 0.2));
-            floor -= pool.depth * (1.0 - smoothstep((k - 0.5) / 0.5));
+            floor -= pool.depth * (1.0 - smoothstep((k - 0.65) / 0.35));
         }
         floor
     }

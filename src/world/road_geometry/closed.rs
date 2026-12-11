@@ -401,7 +401,11 @@ pub(crate) fn stamp_circuit(
         .filter(|f| f.cave.is_some())
         .map(|f| f.zone)
         .collect();
-    let plain: Vec<Zone> = zones.iter().filter(|z| !caves.contains(z)).copied().collect();
+    let plain: Vec<Zone> = zones
+        .iter()
+        .filter(|z| !caves.contains(z))
+        .copied()
+        .collect();
     towns.extend(zone_spans(&sections, &along, &plain));
     // The crossings the stations were held over as jumps, not bridges.
     let ring: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();

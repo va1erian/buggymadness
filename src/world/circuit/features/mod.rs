@@ -41,7 +41,7 @@ mod sculpt;
 mod tests;
 mod zone;
 
-pub(crate) use cave::{bore_lift, CAVE_CHANCE, MASSIF_RAISE};
+pub(crate) use cave::bore_lift;
 use fit::best;
 pub(crate) use lap::{round_corners, spans, Lap};
 pub(crate) use sculpt::{apply as apply_sculpts, Sculpt};
@@ -153,16 +153,17 @@ pub(crate) fn plan(terrain: &Terrain, points: &[Vec2]) -> Layout {
             ..Layout::default()
         };
     }
-    // The big towns first, as they need the most room; then the set pieces;
+    // The big towns first, as they need the most room; then the set pieces,
+    // a cave first (it needs a long straight run);
     // then villages wherever there is still room.
     use settlements::Kind::{City, Town, Village};
     let order = [
         Plan::Town(City),
         Plan::Town(Town),
+        Plan::Piece(Kind::Cave),
         Plan::Piece(Kind::Switchbacks),
         Plan::Piece(Kind::Hairpin),
         Plan::Piece(Kind::Corkscrew),
-        Plan::Piece(Kind::Cave),
         Plan::Town(Village),
         Plan::Town(Village),
     ];

@@ -16,20 +16,20 @@ use crate::world::caves::{CaveSite, Light, Style};
 
 /// How often a lap tries for a cave, `0..=1` - a world parameter in all but
 /// name.
-pub(crate) const CAVE_CHANCE: f32 = 0.6;
+pub(crate) const CAVE_CHANCE: f32 = 0.25;
 /// How far the massif stands over the ground it is raised on, at its crown,
 /// in metres: the tallest chamber, the rock over it and the slack the road's
 /// blurred profile needs.
 pub(crate) const MASSIF_RAISE: f32 = 46.0;
 /// Out to how far from the lap's line the massif stands at full height, and
 /// by how far it has fallen away to nothing, in metres.
-const MASSIF_INNER: f32 = 48.0;
-const MASSIF_OUTER: f32 = 135.0;
+const MASSIF_INNER: f32 = 40.0;
+const MASSIF_OUTER: f32 = 108.0;
 /// How long a stretch of lap a cave takes, in metres.
-const LENGTH: (f32, f32) = (400.0, 470.0);
-/// Most the stretch may turn, all told, in radians: chambers are laid out
-/// across the road's own frame, which folds over itself on a tight bend.
-const MAX_TURNING: f32 = 0.75;
+const LENGTH: (f32, f32) = (260.0, 330.0);
+/// Most the lap may turn where it leaves its own line for the cave's, or
+/// rejoins it, in radians.
+const MAX_JOIN: f32 = 0.6;
 
 const SALT: u64 = 0xCA7E_5EED_0000_0001;
 
@@ -71,22 +71,24 @@ pub(super) fn build(
     length: f32,
     site: &CaveSite,
 ) -> Option<Claim> {
-    let j = lap.ahead(i, length)?;
-    let path: Vec<Vec2> = lap.points[i..=j].to_vec();
-    let turning: f32 = path
-        .windows(3)
-        .map(|w| {
-            let (a, b) = ((w[1] - w[0]).normalize_or_zero(), (w[2] - w[1]).normalize_or_zero());
-            a.perp_dot(b).atan2(a.dot(b)).abs()
-        })
-        .sum();
-    if turning > MAX_TURNING {
+    // Straight through, chord to chord: the routed lap wanders, and the
+    // bore is laid out across the road's own frame.
+    let j = lap.chord(i, length)?;
+    let (from, to) = (lap.points[i], lap.points[j]);
+    let axis = (to - from).normalize_or_zero();
+    // It leaves the lap's line and rejoins it at no worse than a gentle
+    // bend either way.
+    let heading = |a: usize, b: usize| (lap.points[b] - lap.points[a]).normalize_or_zero();
+    let into = heading(lap.behind(i, 24.0)?, i);
+    let out = heading(j, lap.ahead(j, 24.0)?);
+    let turning = into.angle_between(axis).abs() + axis.angle_between(out).abs();
+    if into.dot(axis) < MAX_JOIN.cos() || out.dot(axis) < MAX_JOIN.cos() {
         return None;
     }
+    let path = round_corners(&[from, to], &[0.0, 0.0], STEP);
     // Dry ground under the whole cavern, well clear of the lakes and
     // rivers: the road runs at the ground's own height under the massif.
-    let ends = (lap.points[i], lap.points[j]);
-    let axis = (ends.1 - ends.0).normalize_or_zero();
+    let ends = (from, to);
     for (k, &p) in path.iter().enumerate().step_by(4) {
         let normal = (path[(k + 1).min(path.len() - 1)] - path[k.saturating_sub(1)])
             .normalize_or(axis)
@@ -124,7 +126,7 @@ pub(super) fn build(
     let zone = Zone::boxed(ends.0, axis, (0.0, chord), (-40.0, 40.0));
     let footprint = Zone::boxed(ends.0, axis, (40.0, chord - 40.0), (-70.0, 70.0));
     // Lower, gentler ground is better, and a stretch that is straighter.
-    let score = pieces::ground(terrain, &path) - turning * 4.0;
+    let score = pieces::ground(terrain, &path) - turning * 2.0;
     Some(Claim {
         lo: i,
         hi: j,

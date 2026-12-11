@@ -127,6 +127,8 @@ fn set_pieces_are_built_into_the_lap_as_designed() {
             let wanted = match feature.kind {
                 Kind::Hairpin | Kind::Switchbacks => 32.0,
                 Kind::Corkscrew => 40.0,
+                // A cave runs straight through its massif.
+                Kind::Cave => continue,
             };
             assert!(
                 radius < wanted,

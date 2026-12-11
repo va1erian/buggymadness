@@ -63,12 +63,7 @@ impl Bore {
         let rows = ((s1 - s0) / GRID_S * 2.0).ceil() as usize;
         let ds = (s1 - s0) / rows as f32;
         let cols = (2.0 * self.lateral / SLICE_L).round() as usize;
-        let at = |r: usize, c: usize| {
-            (
-                s0 + r as f32 * ds,
-                c as f32 * SLICE_L - self.lateral,
-            )
-        };
+        let at = |r: usize, c: usize| (s0 + r as f32 * ds, c as f32 * SLICE_L - self.lateral);
         let values: Vec<f32> = (0..=rows)
             .flat_map(|r| (0..=cols).map(move |c| (r, c)))
             .map(|(r, c)| {
@@ -79,7 +74,10 @@ impl Bore {
         let value = |r: usize, c: usize| values[r * (cols + 1) + c];
         let mut walls = Vec::new();
         let mut wall = |(sa, la): (f32, f32), (sb, lb): (f32, f32)| {
-            let (a, b) = (self.frames.world(sa, la, 0.0), self.frames.world(sb, lb, 0.0));
+            let (a, b) = (
+                self.frames.world(sa, la, 0.0),
+                self.frames.world(sb, lb, 0.0),
+            );
             let road = a.y.min(b.y);
             walls.push(Wall {
                 a: Vec2::new(a.x, a.z),
@@ -98,7 +96,10 @@ impl Bore {
                     let (i, j) = (k, (k + 1) % 4);
                     if (d[i] > 0.0) != (d[j] > 0.0) {
                         let t = d[i] / (d[i] - d[j]);
-                        let (pa, pb) = (at(corners[i].0, corners[i].1), at(corners[j].0, corners[j].1));
+                        let (pa, pb) = (
+                            at(corners[i].0, corners[i].1),
+                            at(corners[j].0, corners[j].1),
+                        );
                         cuts.push((pa.0 + (pb.0 - pa.0) * t, pa.1 + (pb.1 - pa.1) * t));
                     }
                 }

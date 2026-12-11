@@ -13,11 +13,11 @@ use crate::world::Overlay;
 const SALT: u64 = 0xB0E5_CA7E_0000_0001;
 /// How often a tunnel found in the natural ground, rather than bored through
 /// a cave's massif, is left as unlined rock, `0..=1`.
-const ROCK_CHANCE: f32 = 0.45;
+const ROCK_CHANCE: f32 = 0.5;
 /// Least natural cover over a tunnel's road, across most of its length, for
 /// it to be left as rock, in metres: a rough bore needs more headroom than a
 /// lining's crown, and the rock over it.
-const ROCK_COVER: f32 = 10.5;
+const ROCK_COVER: f32 = 9.0;
 /// Shortest tunnel left as rock, in metres: two stubs and some rock between.
 const ROCK_LENGTH: f32 = 60.0;
 /// The lowest chamber worth opening, crown over road, in metres.
@@ -91,7 +91,7 @@ fn rock_worthy(terrain: &Terrain, frames: &Frames) -> bool {
         count += 1;
         s += 4.0;
     }
-    count > 0 && deep * 10 >= count * 8
+    count > 0 && deep * 10 >= count * 7
 }
 
 impl Bore {
@@ -171,16 +171,22 @@ impl Bore {
                 };
                 bore.chambers = bore.place(vec![chamber], 0.0, (lo, hi));
                 if let Some(c) = bore.chambers.first().copied() {
-                    let half = Vec2::new((a * 0.55).min(rng.range(15.0, 24.0)), rng.range(5.0, 7.0));
+                    let half =
+                        Vec2::new((a * 0.55).min(rng.range(15.0, 24.0)), rng.range(5.0, 7.0));
                     bore.pool = Some(Pool {
                         s: c.s,
                         l: side * (HALF_WIDTH + 3.5 + half.y),
                         half,
-                        depth: 1.4,
+                        depth: 3.2,
                         level: -0.5,
                     });
                 }
             }
+        }
+        // A cave whose hill turned out too thin for any chamber is a rough
+        // bore all the same.
+        if bore.chambers.is_empty() {
+            bore.style = Style::Rock;
         }
         // The grid shrinks to what the bore and its chambers need.
         let reach = bore

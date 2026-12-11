@@ -85,6 +85,12 @@ impl Batcher {
         });
     }
 
+    /// The finished meshes' triangles, and how many meshes (draw calls).
+    pub(crate) fn triangles(&self) -> (usize, usize) {
+        let triangles = self.done.iter().map(|s| s.mesh.indices.len() / 3).sum();
+        (triangles, self.done.len())
+    }
+
     /// How many vertices it has collected, finished meshes and all.
     #[cfg(test)]
     pub(crate) fn vertex_count(&self) -> usize {

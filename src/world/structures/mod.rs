@@ -130,7 +130,12 @@ impl Structures {
             for &wall in structure.cave.iter().flat_map(|c| &c.walls) {
                 walls.push(wall);
             }
-            for (pair, _) in structure.sections.windows(2).zip(&lined).filter(|(_, &l)| l) {
+            for (pair, _) in structure
+                .sections
+                .windows(2)
+                .zip(&lined)
+                .filter(|(_, &l)| l)
+            {
                 let (a, b) = (&pair[0], &pair[1]);
                 for side in [-1.0f32, 1.0] {
                     walls.push(Wall {

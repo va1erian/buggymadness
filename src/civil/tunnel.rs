@@ -1,4 +1,5 @@
-//! A tunnel: its lining, lamps and the two portals.
+//! A tunnel: its lining, lamps and the two portals - for a rock bore, the
+//! lining of the stubs behind its portals only (see [`super::cave`]).
 
 use super::*;
 use crate::world::structures::{Structure, HALF_WIDTH, TUNNEL_CLEAR};
@@ -44,7 +45,12 @@ const LAMP: Vec3 = Vec3::new(1.0, 0.92, 0.72);
 
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, tunnel: &Structure) {
     let sections = &tunnel.sections;
+    // A rock bore keeps its lining only in the stubs behind its portals.
+    let lined = crate::world::caves::lined_strips(tunnel);
     for (k, pair) in sections.windows(2).enumerate() {
+        if !lined[k] {
+            continue;
+        }
         let (a, b) = (&pair[0], &pair[1]);
         let axis = (at(a, 0.0, 3.0) + at(b, 0.0, 3.0)) * 0.5;
         let along = (b.pos - a.pos).normalize_or_zero();
