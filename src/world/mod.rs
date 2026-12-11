@@ -7,19 +7,19 @@
 //! a road needs to know where it is going before it knows its height here. None
 //! of that fits in a function with no memory of anywhere else.
 //!
-//! `WorldField` is the memory. It is a coarse grid, written once by a
-//! pre-generation pass over a bounded arena and sampled as a second term added
-//! to the analytic height - so the physics still calls one function, that
-//! function just gained a residual on top of the noise. Outside the arena the
-//! residual fades to zero and the world reverts to pure analytic terrain: still
-//! infinite, just uninhabited.
+//! `WorldField` is the memory. It is a set of coarse grids, written once by
+//! the pre-generation passes over a bounded [`Area`] and sampled as a second
+//! term added to the analytic height - so the physics still calls one
+//! function, that function just gained a residual on top of the noise.
+//! Outside the area the residual fades to zero and the world reverts to pure
+//! analytic terrain: still infinite, just uninhabited.
 //!
-//! Nothing populates the field yet - erosion, biome provinces, roads and
-//! buildings are later issues - so every layer starts at its zero value and
-//! [`Terrain::height`](crate::terrain::Terrain::height) is, for now, exactly
-//! what it always was. What this module settles is the shape everything after
-//! it writes into: the grid resolutions and units, the interpolation the
-//! physics can trust, and the sparse overlay road and building stamps will use.
+//! The area is not fixed: it is a square round the country the race circuit
+//! was scouted in (see [`circuit::scout`]), a few hundred metres past the
+//! lap's own extent, so only the ground the race can reach is baked. What
+//! this module settles is the shape every pass writes into: the grid
+//! resolutions and units, the interpolation the physics can trust, and the
+//! sparse overlay road and building stamps use.
 
 pub(crate) mod biomes;
 pub(crate) mod caves;
@@ -36,6 +36,8 @@ pub(crate) mod terrain_adapt;
 pub(crate) mod watercourses;
 
 use std::collections::hash_map::DefaultHasher;
+
+use macroquad::math::Vec2;
 use std::hash::{Hash, Hasher};
 
 pub use grid::Grid;
@@ -44,23 +46,56 @@ pub use grid::Grid;
 pub use overlay::{Overlay, OverlayCell};
 pub use scale::WorldScale;
 
-/// Cells across one edge of the coarse height, flow and surface grids.
-///
-/// At [`COARSE_SPACING`] this covers a ~4 km square - comfortably outside any
-/// course's 150-240 m flag ring and the 320 m chunk-streaming radius, with
-/// room to spare for a road network to wander.
-const COARSE_RESOLUTION: usize = 1024;
-/// Spacing of the coarse grids, in metres.
+/// Spacing of the coarse height, flow and surface grids, in metres.
 const COARSE_SPACING: f32 = 4.0;
 
-/// Cells across one edge of the biome grid.
+/// Spacing of the biome grid, in metres.
 ///
 /// Coarser than the other layers - biome identity does not need metre
-/// precision - but at the same total extent, so a lookup on one layer always
+/// precision - but over the same square, so a lookup on one layer always
 /// has a corresponding lookup on every other.
-const BIOME_RESOLUTION: usize = 256;
-/// Spacing of the biome grid, in metres.
 const BIOME_SPACING: f32 = 16.0;
+
+/// How far past the baked area the mountain mask reaches, in metres: as far
+/// as the far terrain ring draws from anywhere near the lap, so the massifs
+/// stand on the horizon too, not only inside the area.
+const MASSIF_REACH: f32 = 4_000.0;
+
+/// The square a world's field is baked over - see [`WorldField`]. Its centre
+/// and half-side are whole multiples of [`Area::SNAP`] metres, so every
+/// grid's sample points fall on the same world lattice whatever the area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub centre: Vec2,
+    pub half_extent: f32,
+}
+
+impl Area {
+    /// What an area's centre and half-side are rounded to, in metres: the
+    /// mountain mask's spacing, a multiple of every other grid's.
+    pub const SNAP: f32 = 32.0;
+
+    /// The ~4 km square centred on the origin a test field is built over.
+    pub const DEFAULT: Area = Area {
+        centre: Vec2::ZERO,
+        half_extent: 2048.0,
+    };
+
+    /// The square centred near `centre`, at least `half_extent` metres
+    /// half-side, snapped to [`Self::SNAP`].
+    pub fn around(centre: Vec2, half_extent: f32) -> Self {
+        let snap = |v: f32| (v / Self::SNAP).round() * Self::SNAP;
+        Self {
+            centre: Vec2::new(snap(centre.x), snap(centre.y)),
+            half_extent: (half_extent / Self::SNAP).ceil() * Self::SNAP,
+        }
+    }
+
+    /// Sample points across a grid of `spacing` metres over this area.
+    fn resolution(&self, spacing: f32) -> usize {
+        (self.half_extent * 2.0 / spacing).round() as usize + 1
+    }
+}
 
 /// Distance in from the arena's edge over which the height residual fades back
 /// to zero, in metres.
@@ -68,11 +103,11 @@ const BIOME_SPACING: f32 = 16.0;
 /// A hard cutoff would show as a visible seam where the world flips from
 /// "generated" to "wild"; fading it out over a few hundred metres means
 /// nothing ever gets close enough to see that edge.
-const EDGE_FADE: f32 = 300.0;
+pub(crate) const EDGE_FADE: f32 = 300.0;
 
 /// How much of [`EDGE_FADE`]'s taper remains at `(x, z)` for an arena of
-/// `half_extent` metres, from `1.0` deep inside to `0.0` at and past the
-/// edge - the same treatment [`WorldField::height_residual_at`] applies to
+/// `half_extent` metres round `centre`, from `1.0` deep inside to `0.0` at
+/// and past the edge - the same treatment [`WorldField::height_residual_at`] applies to
 /// the coarse grid, generalised so anything else keyed to the "outside the
 /// arena, reverts to pure analytic terrain" boundary (the alpine ridge term
 /// and the biome colour tint, both reading the biome grid's own,
@@ -81,9 +116,25 @@ const EDGE_FADE: f32 = 300.0;
 /// invisible as long as nothing ever rendered far enough to reach it; the
 /// long-distance terrain ring (`chunks::ChunkSpec::LOD1`) is the first thing
 /// that does.
-pub(crate) fn edge_fade(half_extent: f32, x: f32, z: f32) -> f32 {
-    let distance_from_edge = half_extent - x.abs().max(z.abs());
+pub(crate) fn edge_fade(centre: Vec2, half_extent: f32, x: f32, z: f32) -> f32 {
+    let distance_from_edge = half_extent - (x - centre.x).abs().max((z - centre.y).abs());
     (distance_from_edge / EDGE_FADE).clamp(0.0, 1.0)
+}
+
+/// How many threads a generation pass may fan out over: every core, or
+/// `GEN_THREADS` if it is set (`--pregen-bench` uses it to time a sketch
+/// the way a phone's one or two spare cores would build one). Every pass
+/// that fans out joins its results in a fixed order, so the world never
+/// depends on it.
+pub(crate) fn generation_threads() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| {
+        std::env::var("GEN_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+            .max(1)
+    })
 }
 
 /// The baked residual field. See the module documentation for what problem
@@ -123,22 +174,67 @@ impl WorldField {
         Self::with_scale(seed, WorldScale::default())
     }
 
-    /// [`Self::empty`], for a world of the given feature scale.
+    /// [`Self::empty`], for a world of the given feature scale, over
+    /// [`Area::DEFAULT`].
     pub fn with_scale(seed: u64, scale: WorldScale) -> Self {
+        Self::over(seed, scale, Area::DEFAULT)
+    }
+
+    /// [`Self::empty`], for a world of the given feature scale baked over
+    /// `area`. The mountain mask reaches [`MASSIF_REACH`] further.
+    pub fn over(seed: u64, scale: WorldScale, area: Area) -> Self {
+        let coarse = area.resolution(COARSE_SPACING);
+        let biome = area.resolution(BIOME_SPACING);
+        let massif = Area {
+            centre: area.centre,
+            half_extent: area.half_extent + MASSIF_REACH,
+        }
+        .resolution(biomes::MASSIF_SPACING);
         Self {
             seed,
-            height_residual: Grid::filled(COARSE_RESOLUTION, COARSE_SPACING, 0i16),
-            flow: Grid::filled(COARSE_RESOLUTION, COARSE_SPACING, 0u16),
-            surface: Grid::filled(COARSE_RESOLUTION, COARSE_SPACING, 0u8),
-            biome: Grid::filled(BIOME_RESOLUTION, BIOME_SPACING, [0u8; 4]),
-            massif: Grid::filled(biomes::MASSIF_RESOLUTION, biomes::MASSIF_SPACING, 0i16),
+            height_residual: Grid::filled_around(area.centre, coarse, COARSE_SPACING, 0i16),
+            flow: Grid::filled_around(area.centre, coarse, COARSE_SPACING, 0u16),
+            surface: Grid::filled_around(area.centre, coarse, COARSE_SPACING, 0u8),
+            biome: Grid::filled_around(area.centre, biome, BIOME_SPACING, [0u8; 4]),
+            massif: Grid::filled_around(area.centre, massif, biomes::MASSIF_SPACING, 0i16),
             overlay: Overlay::new(),
             scale: scale.sanitised(),
         }
     }
 
+    /// The square the field was baked over.
+    pub fn area(&self) -> Area {
+        Area {
+            centre: self.height_residual.centre(),
+            half_extent: self.height_residual.half_extent(),
+        }
+    }
+
+    /// Whether `p` lies at least `margin` metres inside the baked area.
+    pub fn inside(&self, p: Vec2, margin: f32) -> bool {
+        let area = self.area();
+        let d = (p - area.centre).abs();
+        d.x.max(d.y) <= area.half_extent - margin
+    }
+
     pub fn scale(&self) -> &WorldScale {
         &self.scale
+    }
+
+    /// What the coarse grids and the mountain mask take in memory, in bytes.
+    pub fn grid_bytes(&self) -> usize {
+        self.height_residual.bytes()
+            + self.flow.bytes()
+            + self.surface.bytes()
+            + self.biome.bytes()
+            + self.massif.bytes()
+    }
+
+    /// The square the coarse layers cover, as its least and greatest corners.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        let area = self.area();
+        let half = Vec2::splat(area.half_extent);
+        (area.centre - half, area.centre + half)
     }
 
     /// How strongly a mountain massif claims `(x, z)`, `0.0..=1.0`: a C1
@@ -150,7 +246,7 @@ impl WorldField {
         // `sample_height_metres` reads centimetres; the mask stores
         // `MASK_ONE` for full strength.
         let mask = (raw * 100.0 / biomes::MASK_ONE).clamp(0.0, 1.0);
-        mask * edge_fade(self.massif.half_extent(), x, z)
+        mask * self.massif.fade(x, z)
     }
 
     pub fn massif(&self) -> &Grid<i16> {
@@ -175,7 +271,7 @@ impl WorldField {
         let Some(raw) = self.height_residual.sample_height_metres(x, z) else {
             return 0.0;
         };
-        raw * edge_fade(self.height_residual.half_extent(), x, z)
+        raw * self.height_residual.fade(x, z)
     }
 
     pub fn height_residual(&self) -> &Grid<i16> {

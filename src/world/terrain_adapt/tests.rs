@@ -105,7 +105,7 @@ fn a_pads_interior_is_perfectly_flat() {
 /// No footprint the adaptation pass is fed sits over water.
 #[test]
 fn no_footprint_fed_to_adaptation_sits_over_water() {
-    let (terrain, footprints) = footprints_for(3);
+    let (terrain, footprints) = footprints_for(4);
     assert!(footprints.len() > 20, "too few footprints to judge this on");
     for footprint in &footprints {
         for corner in footprint {

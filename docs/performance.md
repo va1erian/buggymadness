@@ -13,7 +13,7 @@ convention). A benchmark whose seed moves is not a benchmark.
 
 | What | Command | Measures |
 | --- | --- | --- |
-| Chunk geometry size | `--geom-stats` | Vertex/index counts of the streamed chunks. CPU only, no window. **Centred on the origin**, so it says nothing about a road that is not near it (seed 1000's nearest road is 1.4 km away). |
+| Chunk geometry size | `--geom-stats` | Vertex/index counts of the streamed chunks. CPU only, no window. **Centred on the middle of the baked area** (inside the lap), so it says nothing about a stretch of road that is not near it. |
 | Standing frame time | `--road-tour` | Average and worst frame time at six road spots (bend, steepest grade, nearest road; high and low views), 60 frames each after 30 settle frames, and saves a screenshot of each. |
 | **Frame time while streaming** | `--road-flight` | Flies a camera along the longest road at 30 m/s for 900 frames, chunks streaming in as it goes, and prints frame-time percentiles (mean, median, p95, p99, worst, count over 25 ms) plus **`game.update` CPU time** (physics + chunk streaming) separately. This is the one that sees hitching. |
 | Chunk build cost | `cargo test --release -- --ignored time_road_chunks --nocapture` | Wall time of `build_chunk` over 48 chunks a road runs through, ribbon on versus off: mean, median, p90, max. |

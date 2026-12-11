@@ -7,12 +7,12 @@ use crate::terrain::{Terrain, HILL_REACH};
 /// vertex under the hill by more than [`HILL_REACH`].
 #[test]
 fn a_caves_mesh_is_modest_and_stays_under_the_hill() {
-    let terrain = Terrain::new(16);
+    let terrain = Terrain::new(19);
     let tunnel = terrain
         .structures()
         .tunnels()
         .find(|t| t.cave.is_some())
-        .expect("seed 16 has a cave");
+        .expect("seed 19 has a cave");
     let bore = tunnel.cave.as_ref().unwrap();
     let samples = nets::Samples::new(bore);
     let (mut triangles, mut first) = (0, 0);

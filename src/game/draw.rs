@@ -4,7 +4,7 @@ use super::*;
 use crate::chunks;
 use crate::gpu::GpuMesh;
 use crate::hud::HudInfo;
-use crate::{camera, debugview, gfx, hud, loading, perf, render, tuning};
+use crate::{camera, debugview, gfx, hud, perf, render, tuning};
 
 /// This frame's cars - see [`Game::buggies`].
 pub(super) struct Buggies {
@@ -83,8 +83,12 @@ impl Game {
             self.draw_field_view();
             return;
         }
+        if self.screen == Screen::Title {
+            self.draw_title_screen();
+            return;
+        }
         if self.screen == Screen::Loading {
-            let (stage, fraction) = loading::current();
+            let (stage, fraction) = self.loading_progress();
             let seed = self.loading.as_ref().map_or(self.seed, |l| l.seed);
             hud::draw_loading(seed, stage, fraction, get_time() as f32, &self.fonts);
             return;
@@ -342,19 +346,7 @@ impl Game {
         let fonts = &self.fonts;
         let device = self.input.device();
         match self.screen {
-            Screen::Title => {
-                // Blink the caret twice a second while the seed is being typed.
-                let blink = (get_time() * 2.0) as i64 % 2 == 0;
-                hud::draw_title(
-                    &self.seed_input,
-                    self.records
-                        .best(self.parsed_seed(), &self.tuning.world_scale()),
-                    blink,
-                    &help::title(device, &self.bindings),
-                    fonts,
-                );
-            }
-            Screen::Loading => {}
+            Screen::Title | Screen::Loading => {}
             Screen::Preview => self.draw_preview_hud(),
             Screen::Options => hud::draw_options(&self.options_view()),
             Screen::Racing => self.draw_race_hud(camera3d),
@@ -446,10 +438,10 @@ impl Game {
         clear_background(BLACK);
 
         let field = self.terrain.field();
-        let half_extent = debugview::layer_half_extent(field, self.field_view.layer);
+        let (centre, half_extent) = debugview::layer_extent(field, self.field_view.layer);
         let mesh = debugview::build_mesh(field, self.field_view.layer);
 
-        set_camera(&debugview::top_down_camera(half_extent));
+        set_camera(&debugview::top_down_camera(centre, half_extent));
         draw_mesh(&mesh);
         set_default_camera();
 
@@ -486,9 +478,5 @@ impl Game {
     /// The "3 / 2 / 1" banner, which takes priority over any other message.
     fn countdown_message(&self) -> Option<(String, f32)> {
         (self.countdown > 0.0).then(|| (format!("{}", self.countdown.ceil() as i32), 1.0))
-    }
-
-    fn parsed_seed(&self) -> u64 {
-        self.seed_input.parse().unwrap_or(0)
     }
 }

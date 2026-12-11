@@ -47,7 +47,7 @@ fn deep_water(terrain: &Terrain, depth: f32) -> (f32, f32) {
 
 #[test]
 fn a_submerged_buggy_floats_back_up() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = deep_water(&terrain, 6.0);
 
     let bed = terrain.height(x, z);
@@ -74,7 +74,7 @@ fn a_submerged_buggy_floats_back_up() {
 
 #[test]
 fn a_drowning_buggy_is_recovered_onto_dry_land() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = deep_water(&terrain, 6.0);
 
     let mut vehicle = Vehicle::new(Vec3::new(x, WATER_LEVEL - 4.0, z), 0.0);
@@ -107,7 +107,7 @@ fn run_with(
 
 #[test]
 fn tuning_changes_reach_the_simulation() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
     let start = Vec3::new(x, terrain.height(x, z) + 1.0, z);
     let throttle = Controls {
@@ -138,7 +138,7 @@ fn tuning_changes_reach_the_simulation() {
 
 #[test]
 fn the_buggy_holds_a_line_under_power() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
 
     let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
@@ -182,7 +182,7 @@ fn the_buggy_holds_a_line_under_power() {
 
 #[test]
 fn the_buggy_slides_before_it_tips() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
     let tuning = Tuning::default();
 
@@ -217,7 +217,7 @@ fn the_buggy_slides_before_it_tips() {
 
 #[test]
 fn a_bump_does_not_turn_steering_into_a_roll() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
 
     let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
@@ -243,7 +243,7 @@ fn a_bump_does_not_turn_steering_into_a_roll() {
 
 #[test]
 fn a_drowned_buggy_is_returned_well_clear_of_the_water() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
 
     // Drive on dry land first, so there is a safe spot to go back to.
@@ -280,7 +280,7 @@ fn a_drowned_buggy_is_returned_well_clear_of_the_water() {
 
 #[test]
 fn a_buggy_on_its_roof_rights_itself() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
     let ground = terrain.height(x, z);
 
@@ -299,7 +299,7 @@ fn a_buggy_on_its_roof_rights_itself() {
 
 #[test]
 fn the_buggy_settles_on_its_suspension_rather_than_its_floor() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
 
     let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 2.0, z), 0.0);
@@ -329,7 +329,7 @@ fn the_buggy_settles_on_its_suspension_rather_than_its_floor() {
 
 #[test]
 fn throttle_accelerates_the_buggy_forwards() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
 
     let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
@@ -350,7 +350,7 @@ fn throttle_accelerates_the_buggy_forwards() {
 
 #[test]
 fn steering_right_yaws_the_buggy_to_the_right() {
-    let terrain = Terrain::new(1337);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
 
     let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.0, z), 0.0);
@@ -436,7 +436,7 @@ fn road_surfaces_drag_less_than_baseline_and_wetland_drags_more() {
 /// `Terrain::surface_class` in the first place.
 #[test]
 fn a_wheel_on_the_ground_picks_up_the_terrain_surface_class_under_it() {
-    let terrain = Terrain::new(7);
+    let terrain = Terrain::new(4);
     let (x, z) = flat_ground(&terrain);
     let mut vehicle = Vehicle::new(
         Vec3::new(x, terrain.height(x, z) + 3.0, z),

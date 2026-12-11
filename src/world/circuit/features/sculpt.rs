@@ -260,10 +260,12 @@ pub(crate) fn apply(field: &mut WorldField, sculpts: &[Sculpt]) {
     let n = grid.resolution();
     for sculpt in sculpts {
         let (lo, hi) = sculpt.bounds();
-        let (Some(a), Some(b)) = (
-            grid.index_at(lo.x.max(-grid.half_extent()), lo.y.max(-grid.half_extent())),
-            grid.index_at(hi.x.min(grid.half_extent()), hi.y.min(grid.half_extent())),
-        ) else {
+        let (min, max) = (
+            grid.centre() - Vec2::splat(grid.half_extent()),
+            grid.centre() + Vec2::splat(grid.half_extent()),
+        );
+        let (lo, hi) = (lo.max(min), hi.min(max));
+        let (Some(a), Some(b)) = (grid.index_at(lo.x, lo.y), grid.index_at(hi.x, hi.y)) else {
             continue;
         };
         for iz in a.1..=b.1.min(n - 1) {

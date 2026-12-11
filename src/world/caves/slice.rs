@@ -18,8 +18,11 @@ const WALL_ABOVE: f32 = 5.0;
 /// Spacing of the slice's grid across, in metres - finer than the mesh's,
 /// since a car feels a wall's every step.
 const SLICE_L: f32 = 1.0;
-/// Spacing of the overlay cells the floor is stamped on, in metres.
-const STAMP_STEP: f32 = 0.5;
+/// Spacing the floor is stamped at, along and across, in metres: half the
+/// overlay's 0.5 m cells, so the stamp's lattice, turned to the tunnel's
+/// heading, still lands in every cell - at the cells' own spacing it left
+/// pinholes the hill showed through.
+const STAMP_STEP: f32 = 0.25;
 
 impl Bore {
     /// Fills [`Self::reach`] and [`Self::clear`].

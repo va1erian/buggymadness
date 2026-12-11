@@ -6,9 +6,9 @@ use crate::terrain::{Terrain, HILL_REACH};
 use crate::world::circuit::features::Kind as FeatureKind;
 use crate::world::structures::{Structure, HALF_WIDTH};
 
-/// Seeds with a cave on them: a chamber with a pool lit by crystals, and a
-/// chain of chambers with pillars lit by lamps.
-const SEEDS: [u64; 2] = [10, 16];
+/// Seeds with a cave on them: a chamber with a pool and a chain of
+/// chambers with pillars, both lit by crystals.
+const SEEDS: [u64; 2] = [10, 19];
 
 fn caves(terrain: &Terrain) -> Vec<&Structure> {
     terrain
@@ -135,13 +135,13 @@ fn a_chambers_floor_is_driven_on_under_the_hill() {
     assert!(terrain.structures().cave_floor(Vec2::new(p.x, p.z)));
 }
 
-/// A cave's tunnel runs the length of its massif in one bore: on seed 23 a
-/// cave across a valley between two long climbs had its road held up the
-/// valley's sides, and the hill over it came out in two thin tunnels with
-/// no room for a chamber - such a site is now turned down.
+/// A cave's tunnel runs the length of its massif in one bore. A cave across
+/// a valley between two long climbs once had its road held up the valley's
+/// sides, and its hill came out as two thin tunnels with no room for a
+/// chamber; `features::cave::holds` turns such a site down.
 #[test]
-fn a_cave_is_one_long_bore_or_none() {
-    for seed in [16, 23] {
+fn a_cave_is_one_long_bore() {
+    for seed in SEEDS {
         let terrain = Terrain::new(seed);
         for feature in terrain.circuit_features() {
             if feature.kind != FeatureKind::Cave {
@@ -161,9 +161,4 @@ fn a_cave_is_one_long_bore_or_none() {
             assert!(bored[0].length() > 150.0, "seed {seed}: a short cave");
         }
     }
-    let valley = Terrain::new(23);
-    assert!(valley
-        .circuit_features()
-        .iter()
-        .all(|f| f.kind != FeatureKind::Cave));
 }

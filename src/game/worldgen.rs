@@ -10,6 +10,7 @@ use crate::debugview::FieldView;
 use crate::effects::Dust;
 use crate::hud::Fonts;
 use crate::input::{Bindings, Input};
+use crate::loading::Progress;
 use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
@@ -63,20 +64,35 @@ pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache
 pub(crate) fn build_world(
     seed: u64,
     scale: WorldScale,
+    near: ChunkCache,
+    far: ChunkCache,
+    sun: Vec3,
+) -> World {
+    loading::reset();
+    let progress = loading::Screen;
+    let terrain = Arc::new(Terrain::sketch_with(seed, scale, &progress).finish_with(&progress));
+    finish_world(seed, terrain, near, far, sun)
+}
+
+/// The rest of [`build_world`] on terrain already grown - by the title
+/// screen's track picker, say: the race, its furniture and towns, and the
+/// chunks round the start.
+fn finish_world(
+    seed: u64,
+    terrain: Arc<Terrain>,
     mut near: ChunkCache,
     mut far: ChunkCache,
     sun: Vec3,
 ) -> World {
-    loading::reset();
-    let terrain = Arc::new(Terrain::with_scale(seed, scale));
-    loading::stage(loading::COURSE);
+    let progress = loading::Screen;
+    progress.stage(loading::COURSE);
     let course = Course::generate(&terrain);
     let trackside = trackside::Trackside::build(&course, &terrain);
     let townscape = townscape::Townscape::build(&terrain);
-    loading::stage(loading::MESHING);
-    near.prime_with(&terrain, course.start, sun, &|f| loading::within(f * 0.8));
+    progress.stage(loading::MESHING);
+    near.prime_with(&terrain, course.start, sun, &|f| progress.within(f * 0.8));
     far.prime_with(&terrain, course.start, sun, &|f| {
-        loading::within(0.8 + f * 0.2)
+        progress.within(0.8 + f * 0.2)
     });
     World {
         seed,
@@ -101,6 +117,26 @@ pub(crate) fn spawn_world(
     let handle = std::thread::Builder::new()
         .name("world-generation".to_owned())
         .spawn(move || build_world(seed, scale, near, far, sun))
+        .expect("could not start the world generation thread");
+    Loading { seed, handle }
+}
+
+/// [`spawn_world`] for a track the picker already holds: `keep` becomes the
+/// terrain on the new thread, and only the rest is built.
+pub(crate) fn spawn_world_from(
+    seed: u64,
+    keep: crate::picker::Keep,
+    near: ChunkCache,
+    far: ChunkCache,
+    sun: Vec3,
+) -> Loading {
+    let handle = std::thread::Builder::new()
+        .name("world-generation".to_owned())
+        .spawn(move || {
+            loading::reset();
+            let terrain = keep.into_terrain(&loading::Screen);
+            finish_world(seed, terrain, near, far, sun)
+        })
         .expect("could not start the world generation thread");
     Loading { seed, handle }
 }
@@ -157,7 +193,10 @@ impl Game {
             pause_selected: 0,
             message: None,
             seed_input: seed.to_string(),
+            seed_typed: None,
             seed_repeat: Default::default(),
+            picker: Default::default(),
+            loading_shown: 0.0,
             finish_time: 0.0,
             final_position: None,
             new_record: false,
@@ -238,6 +277,7 @@ impl Game {
             return;
         }
         let loading = self.loading.take().expect("checked above");
+        self.loading_shown = 0.0;
         let world = match loading.handle.join() {
             Ok(world) => world,
             Err(_) => {

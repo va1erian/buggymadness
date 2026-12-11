@@ -21,7 +21,7 @@ cargo run --release
 | `--demo` | Skip the menu and let the autopilot drive |
 | `--bench [n]` | Headless handling benchmark: `n` autopilot buggies (default 16) |
 | `--seconds <s>` | How long each benchmark buggy drives (default 60) |
-| `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
+| `--pregen-bench` | Print each generation stage's time, the sketch's and the finish's, what the sketch says the track will be, and the baked area's size and memory, then exit without opening a window; `GEN_THREADS=n` caps the threads generation uses |
 | `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
 | `--settlement-stats` | Print the towns along the seed's circuit (kind, buildings, height) with `--spawn-at` commands to see each, and exit |
 | `--structure-stats [n]` | Print the tunnels, bridges and closed side roads along the circuit of `n` seeds from `--seed` (default 1), with `--spawn-at` commands to see each, and a tally, then exit |
@@ -30,12 +30,13 @@ cargo run --release
 | `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
 | `--road-flight` | Fly along the longest road and report frame-time percentiles while chunks stream |
 | `--no-ribbon` | Draw roads with the old grid tessellation instead of the ribbon mesh, for A/B comparison |
-| `--map` | Save top-down PNGs of the seed's world and course, the circuit coloured by grade and the towns' buildings drawn in, then exit |
+| `--map` | Save top-down PNGs of the seed's baked area, the region round it and the course, the circuit coloured by grade and the towns' buildings drawn in, then exit |
 | `--race-sim [n]` | Drive the road race headless with the autopilot on `n` seeds from `--seed`; with `FIELD=5` set, a whole field with traffic |
 | `--race-tour` | Screenshot the road race from a driver's eye all round the lap, then exit |
 | `--buggy-tour` | Screenshot the player's car close up from seven angles, then exit |
 | `--car <name>` | Race in this car (`buggy` or `stratos`) instead of the one chosen on the options screen; models are in `assets/models` |
 | `--textures` | Save the baked detail textures' channels as PNGs, then exit |
+| `--picker-shot` | Screenshot the title screen's track picker filling in and after paging, print how long each page took, then race the selected track; `PICKER_TOUCH=1` shows the touch layout, `PICKER_WORKERS=n` sets the worker count |
 
 ## Controls
 
@@ -62,9 +63,24 @@ A connected gamepad works alongside the keyboard: left stick to steer, the
 analog triggers for throttle and brake, left bumper for handbrake, right
 bumper for boost, and `Start` to pause.
 
-On the title screen, type digits to set a seed, `Tab` for a random one, and
-`Enter` to preview the track and drive it. Fastest times are stored per seed in
-`records.txt` next to the executable.
+The title screen is a track picker: nine seeds at a time, from the seed
+typed, in a 3x3 grid. Each tile shows its lap over the shaded relief and
+water, the seed, the lap's length, its towns, tunnels, bridges, jumps, set
+pieces (hairpins, corkscrews, switchbacks) and caves, and your best time on it; a
+spinner turns while it is being generated, a few at a time in the background.
+
+| Key | Gamepad | Action |
+| --- | --- | --- |
+| Arrows | D-pad / left stick | Pick a tile; past the left or right edge turns the page |
+| `Page Up` / `Page Down` | `LB` / `RB` | Previous / next nine seeds - hold to wind through them faster |
+| `0`-`9`, `Backspace` | | Type a seed: the grid starts from it |
+| `Tab` | `Y` | Nine random seeds |
+| `Enter` | `A` | Race the selected track, with its fly-over first |
+| `O` / `Esc` | `B` | Options |
+
+The track picked starts straight from the world already grown for its tile
+when that is still held, so only the race and its scenery are built.
+Fastest times are stored per seed in `records.txt` next to the executable.
 
 ### The race
 
@@ -105,8 +121,11 @@ and its "Settlements" for the towns.
 
 The same game builds as an Android app (arm64 phones, and the x86_64
 emulator) - see [`android/README.md`](android/README.md). On a touchscreen
-the title screen has a keypad for the seed and buttons for a random seed,
-options and the track preview; in the race a stick under the left thumb
+the title screen's tiles are big enough to tap - a tap selects - and along
+the bottom are page buttons (or swipe sideways), random, options, race and a
+keypad for the seed. On a handheld with a second screen, the selected
+track's map shows there, large. The picker grows one track at a time on a
+phone, three on a desktop; in the race a stick under the left thumb
 steers, gas, brake, boost and drift sit under the right, and camera, pause
 and reset run along the top. Every menu has buttons standing in for its keys.
 A Bluetooth or USB gamepad works there too, with the same bindings as on
