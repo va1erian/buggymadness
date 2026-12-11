@@ -39,7 +39,7 @@
 //! cannot pass. A town's side streets are closed the same way where they
 //! open onto the lap ([`street_closures`]).
 
-use macroquad::math::Vec2;
+use macroquad::math::{Vec2, Vec3};
 
 use super::road_geometry::CrossSection;
 use crate::config::WATER_LEVEL;
@@ -241,11 +241,19 @@ impl Structures {
     /// has lost to a tunnel over it: `0` in the open, `1` well inside a bore,
     /// ramping up over the first few metres past each portal.
     pub(crate) fn tunnel_shade(&self, s: f32) -> f32 {
-        const RAMP: f32 = 14.0;
         self.tunnels()
-            .map(|t| {
-                let inside = (s - t.start).min(t.end - s);
-                ((inside + 2.0) / RAMP).clamp(0.0, 1.0)
+            .map(|t| shade_inside((s - t.start).min(t.end - s)))
+            .fold(0.0, f32::max)
+    }
+
+    /// [`Self::tunnel_shade`] for any point, the eye's: how deep in a bore
+    /// `p` is, and `0` on the hill over one.
+    pub(crate) fn tunnel_cover(&self, p: Vec3) -> f32 {
+        self.tunnels()
+            .filter_map(|t| {
+                let at = t.locate(Vec2::new(p.x, p.z))?;
+                let under = p.y < at.height + TUNNEL_CLEAR && at.lateral.abs() < HALF_WIDTH + 2.0;
+                under.then(|| shade_inside(at.s.min(t.length() - at.s)))
             })
             .fold(0.0, f32::max)
     }
@@ -351,4 +359,11 @@ pub(crate) fn wet(terrain: &Terrain, p: Vec2) -> bool {
 /// Whether the natural ground at `p` is under the lake plane.
 pub(crate) fn in_lake(terrain: &Terrain, p: Vec2) -> bool {
     terrain.natural_height(p.x, p.y) < WATER_LEVEL - 0.2
+}
+
+/// How much daylight is lost `inside` metres past a tunnel's nearer
+/// portal: it ramps up over the first few metres in.
+fn shade_inside(inside: f32) -> f32 {
+    const RAMP: f32 = 14.0;
+    ((inside + 2.0) / RAMP).clamp(0.0, 1.0)
 }

@@ -158,6 +158,23 @@ that matters:
   target's alpha (`gfx::keep_alpha`): a handheld draws straight to the
   screen, and a translucent halo or dust puff must not make it see-through.
   Unlit dust dims with the light it is seen in (`SkyPalette::unlit`).
+- **Lamp light** - the lamps nearest a point 15 m ahead of the eye
+  (`lights::Lamps::nearest`: 8 slots, 4 on a handheld - `Tier::lamp_slots`)
+  light the world shader as point lights: inverse square, eased to nothing
+  at each lamp's reach, no shadows. Each fades out as it nears the distance
+  of the first lamp left out, so pools do not pop as they change places;
+  a loop that stops at `lamp_count` keeps the cost near nothing where no
+  lamp is near. Street lamps pool on the street at night, tunnel lamps
+  light the lining and the road day and night. Array uniforms are written
+  `name[n]` in a retained layout (`gpu::block::split_array`).
+- **Eye adaptation** - the exposure moves towards a target each frame
+  (`gfx::exposure_target`, `Renderer::adapt_exposure`), evenly in stops:
+  slowly when it opens up into the dark (1.4 s), quickly when it closes
+  into the light (0.45 s). Deep in a tunnel (`Structures::tunnel_cover`)
+  the target doubles by day, so the bore is seen by its lamps and the
+  portal ahead burns white, and halves at night, when the lamps outshine
+  the moonlit world. Worked out on the CPU from where the eye is - nothing
+  is read back from the GPU, which a handheld could not afford.
 - **Terrain LOD** - two independently-cached rings, not one mesh that
   changes resolution: a fine near ring (`ChunkSpec::LOD0`, full tessellation
   and scenery) for what you are actually driving on, and a coarse far ring

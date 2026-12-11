@@ -95,6 +95,7 @@ pub fn world_fragment() -> String {
 }
 
 fn fragment(discards: &str) -> String {
+    let lamps = lamps(crate::gfx::tier().lamp_slots());
     format!(
         r#"#version 100
 precision highp float;
@@ -162,6 +163,8 @@ float asphalt_grain(highp vec2 p, bool bumps, out vec2 bump) {{
 }}
 
 {SHADOW}
+{lamps}
+
 void main() {{{discards}
     // A race-track vertex's colour carries data, not paint (curvature in
     // green, its dirt share in alpha): its plain colour is asphalt blending
@@ -432,7 +435,7 @@ void main() {{{discards}
     float specular = pow(max(dot(normal, half_vector), 0.0), 48.0)
                    * specular_strength * v_gloss * step(0.001, lambert);
 
-    vec3 lit = albedo * (ambient + sun_color * lambert * shadow)
+    vec3 lit = albedo * (ambient + sun_color * lambert * shadow + lamp_light(v_world, normal))
              + sun_color * specular * shadow;
 
     // Window glass reflecting the sky, brighter where the sun reaches it.

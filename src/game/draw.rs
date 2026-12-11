@@ -106,7 +106,18 @@ impl Game {
         let time = get_time() as f32;
         let sun = self.sun();
         let sky = self.sky();
-        self.renderer.set_exposure(sky.exposure);
+        // The eye adapts to where it is: deep in a tunnel it opens up by
+        // day and closes down at night, under the lamps.
+        let cover = self.terrain.structures().tunnel_cover(camera3d.position);
+        let target = gfx::exposure_target(&sky, cover);
+        self.renderer.adapt_exposure(target, get_frame_time());
+        // The lamps round what the camera looks at, a little ahead of it.
+        let ahead =
+            camera3d.position + (camera3d.target - camera3d.position).normalize_or_zero() * 15.0;
+        let slots = gfx::tier().lamp_slots();
+        let lamps =
+            crate::lights::Lamps::nearest(self.townscape.lights(), ahead, slots, sky.lamps_on);
+        self.renderer.set_lamps(lamps);
         // Every car is built once a frame and shared by all three passes.
         if self.buggy_models.is_none() && self.renderer.retained_available() {
             self.buggy_models = render::BuggyModels::upload();

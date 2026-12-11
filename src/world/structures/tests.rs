@@ -50,6 +50,11 @@ fn a_tunnel_darkens_the_road_from_just_inside_its_portals() {
     assert_eq!(crown, TUNNEL_CLEAR);
     assert!((pulled.y - (HALF_WIDTH - 1.0)).abs() < 1e-3, "{pulled:?}");
     assert!(structures.inside_tunnel(Vec2::new(5.0, 0.0), 1.0).is_none());
+    // The eye: deep in the bore, at the mouth, in the open, over the hill.
+    assert_eq!(structures.tunnel_cover(Vec3::new(60.0, 2.0, 0.0)), 1.0);
+    assert!(structures.tunnel_cover(Vec3::new(22.0, 2.0, 0.0)) < 1.0);
+    assert_eq!(structures.tunnel_cover(Vec3::new(5.0, 2.0, 0.0)), 0.0);
+    assert_eq!(structures.tunnel_cover(Vec3::new(60.0, 30.0, 0.0)), 0.0);
 }
 
 #[test]

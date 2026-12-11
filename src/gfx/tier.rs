@@ -114,6 +114,17 @@ impl Tier {
         }
     }
 
+    /// How many lamps light a pixel at most - see `shaders::LAMPS`. Each
+    /// is a few instructions on every lit pixel near one, which a
+    /// handheld's GPU feels.
+    pub fn lamp_slots(self) -> usize {
+        if self.is_handheld() {
+            4
+        } else {
+            crate::lights::LAMP_SLOTS
+        }
+    }
+
     /// Whether the bloom chain runs: not on a handheld, where each of its
     /// three render passes is expensive.
     pub fn bloom(self) -> bool {

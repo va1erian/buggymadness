@@ -46,6 +46,8 @@ const LAMP: Vec3 = Vec3::new(1.0, 0.92, 0.72);
 /// How much brighter than its colour a lamp's face is - see
 /// `mesh::light_flag`.
 const LAMP_GAIN: f32 = 6.0;
+/// How much light a lamp throws on the lining and the road under it.
+const TUNNEL_LIGHT: f32 = 3.0;
 
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, tunnel: &Structure) {
     let sections = &tunnel.sections;
@@ -110,6 +112,8 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, tunnel: &Structure) 
                     colour: LAMP,
                     switched: false,
                     halo: 0.6,
+                    power: TUNNEL_LIGHT,
+                    reach: 15.0,
                 });
             }
         }

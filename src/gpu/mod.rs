@@ -62,7 +62,10 @@ struct Program {
 }
 
 fn uniform_floats(uniforms: &[(&str, UniformType)]) -> usize {
-    uniforms.iter().map(|(_, t)| t.size() / 4).sum()
+    uniforms
+        .iter()
+        .map(|(n, t)| t.size() / 4 * block::split_array(n).1)
+        .sum()
 }
 
 fn build(
@@ -81,7 +84,10 @@ fn build(
         uniforms: UniformBlockLayout {
             uniforms: uniforms
                 .iter()
-                .map(|(n, t)| UniformDesc::new(n, *t))
+                .map(|(n, t)| {
+                    let (name, count) = block::split_array(n);
+                    UniformDesc::new(name, *t).array(count)
+                })
                 .collect(),
         },
         images: images.iter().map(|s| s.to_string()).collect(),

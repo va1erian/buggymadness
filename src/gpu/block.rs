@@ -37,9 +37,22 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("clip_height", UniformType::Float1),
     ("exposure", UniformType::Float1),
     ("lamps_on", UniformType::Float1),
+    // Arrays of `lights::LAMP_SLOTS`, by the count after the name.
+    ("lamp_pos[8]", UniformType::Float4),
+    ("lamp_colour[8]", UniformType::Float4),
+    ("lamp_count", UniformType::Float1),
     ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),
 ];
+
+/// A layout entry's uniform name and how many elements it has: `name[n]`
+/// is an array of `n`.
+pub(super) fn split_array(name: &str) -> (&str, usize) {
+    match name.strip_suffix(']').and_then(|n| n.split_once('[')) {
+        Some((base, count)) => (base, count.parse().expect("an array length")),
+        None => (name, 1),
+    }
+}
 
 /// Where `Model` sits in both blocks, in floats: straight after `Projection`.
 pub(super) const MODEL: usize = 16;
@@ -73,6 +86,10 @@ impl Block {
     }
     pub fn f4(mut self, v: Vec4) -> Self {
         self.0.extend_from_slice(&[v.x, v.y, v.z, v.w]);
+        self
+    }
+    pub fn floats(mut self, v: &[f32]) -> Self {
+        self.0.extend_from_slice(v);
         self
     }
 }

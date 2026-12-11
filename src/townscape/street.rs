@@ -23,6 +23,8 @@ const LAMP_GLOW: Vec3 = Vec3::new(1.0, 0.86, 0.55);
 /// How much brighter than its colour a lit lamp head is - see
 /// `mesh::light_flag`.
 const LAMP_GAIN: f32 = 10.0;
+/// How much light a lamp throws on the street under it.
+const STREET_LIGHT: f32 = 6.0;
 
 /// Adds `town`'s street furniture to `batch`.
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, town: &Town) {
@@ -189,6 +191,8 @@ fn lamps(
             colour: LAMP_GLOW,
             switched: true,
             halo: 1.6,
+            power: STREET_LIGHT,
+            reach: 22.0,
         });
     }
 }

@@ -1,4 +1,4 @@
-//! Lamps placed with the world's static geometry, and the halos drawn round them.
+//! Lamps placed with the world's static geometry: the few that light the scene each frame, and the halos round them.
 
 use macroquad::models::{Mesh, Vertex};
 use macroquad::prelude::*;
@@ -19,6 +19,58 @@ pub struct Light {
     /// The radius of the halo round it close by, in metres: small where a
     /// ceiling is close over it.
     pub halo: f32,
+    /// How much light it throws on what is round it, over its colour.
+    pub power: f32,
+    /// How far that light reaches, in metres.
+    pub reach: f32,
+}
+
+/// The most lamps that light the scene at once: the shader's arrays hold
+/// this many (`shaders::lighting::lamps`), a tier may read fewer.
+pub const LAMP_SLOTS: usize = 8;
+
+/// Lamps further than this from the focus never light the scene.
+const LAMP_RANGE: f32 = 140.0;
+
+/// The lamps lighting the scene this frame, packed for the world shader:
+/// each one's position and reach, and its colour times its power.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lamps {
+    pub pos: [Vec4; LAMP_SLOTS],
+    pub colour: [Vec4; LAMP_SLOTS],
+    pub count: usize,
+}
+
+impl Lamps {
+    /// The `slots` lit lamps nearest `focus` - a point a little ahead of
+    /// the eye, where what is seen is. Each fades out as it nears the
+    /// distance of the first one left out, so a lamp does not pop on or
+    /// off as it changes places with another; switched lamps are as bright
+    /// as `lamps_on` lets them be.
+    pub fn nearest(lights: &[Light], focus: Vec3, slots: usize, lamps_on: f32) -> Self {
+        let slots = slots.min(LAMP_SLOTS);
+        let mut near: Vec<(f32, &Light)> = lights
+            .iter()
+            .filter(|l| !l.switched || lamps_on > 0.01)
+            .map(|l| (l.pos.distance(focus), l))
+            .filter(|(d, _)| *d < LAMP_RANGE)
+            .collect();
+        near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let cut = near.get(slots).map_or(LAMP_RANGE, |(d, _)| *d);
+        let mut lamps = Self::default();
+        for (d, light) in near.into_iter().take(slots) {
+            let fade = ((cut - d) / (0.3 * cut).max(1.0)).clamp(0.0, 1.0);
+            let on = if light.switched { lamps_on } else { 1.0 };
+            let bright = light.colour * light.power * fade * on;
+            if bright.max_element() <= 0.001 {
+                continue;
+            }
+            lamps.pos[lamps.count] = light.pos.extend(light.reach);
+            lamps.colour[lamps.count] = bright.extend(0.0);
+            lamps.count += 1;
+        }
+        lamps
+    }
 }
 
 /// Halos are drawn out to here, in metres, fading over the last stretch.
@@ -51,9 +103,16 @@ pub fn halos(
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let flag = light_flag(HALO_GAIN, false);
-    for light in lights {
+    // Far to near: a halo writes depth even where it has faded out, which
+    // would hide one further off drawn after it.
+    let mut order: Vec<(f32, &Light)> = lights
+        .iter()
+        .map(|l| (l.pos.distance(eye), l))
+        .filter(|(d, _)| *d < HALO_REACH)
+        .collect();
+    order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    for (distance, light) in order {
         let to = light.pos - eye;
-        let distance = to.length();
         let on = if light.switched { lamps_on } else { 1.0 };
         let fade = ((HALO_REACH - distance) / HALO_FADE).clamp(0.0, 1.0);
         if on * fade <= 0.01 || to.dot(forward) < 0.0 || vertices.len() + 2 * HALO_SIDES >= 60_000 {
@@ -109,6 +168,8 @@ mod tests {
             colour: Vec3::ONE,
             switched,
             halo: 1.0,
+            power: 1.0,
+            reach: 10.0,
         }
     }
 
@@ -134,6 +195,25 @@ mod tests {
         ];
         assert_eq!(halo_count(&lights, 0.0), 1, "by day only the tunnel's");
         assert_eq!(halo_count(&lights, 1.0), 2, "at night the street's too");
+    }
+
+    #[test]
+    fn the_nearest_lit_lamps_light_the_scene() {
+        let lights: Vec<Light> = (0..20).map(|k| lamp(k as f32 * 10.0, k % 2 == 0)).collect();
+        let day = Lamps::nearest(&lights, Vec3::ZERO, 4, 0.0);
+        assert_eq!(day.count, 4, "the always-on ones");
+        assert!(day.pos[..4].iter().all(|p| p.z as i32 % 20 == 10));
+        let night = Lamps::nearest(&lights, Vec3::ZERO, 4, 1.0);
+        assert_eq!(night.pos[0].z, 0.0, "nearest first");
+        assert!(night.count <= 4);
+    }
+
+    #[test]
+    fn a_lamp_fades_before_it_loses_its_slot() {
+        let lights = [lamp(10.0, false), lamp(20.0, false), lamp(21.0, false)];
+        let lamps = Lamps::nearest(&lights, Vec3::ZERO, 2, 1.0);
+        // The second is almost as far as the one left out: nearly dark.
+        assert!(lamps.count == 1 || lamps.colour[1].x < 0.2 * lamps.colour[0].x);
     }
 
     #[test]

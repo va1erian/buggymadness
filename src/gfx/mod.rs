@@ -15,8 +15,10 @@ use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
 use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_LEVEL};
+use crate::lights::LAMP_SLOTS;
 use crate::terrain::Terrain;
 
+mod adapt;
 mod daylight;
 mod lighting;
 mod materials;
@@ -28,6 +30,7 @@ mod rivers;
 mod targets;
 mod tier;
 
+pub use adapt::exposure_target;
 pub use daylight::{
     advance_clock, daylight, parse_time, set_time_override, time_override, Daylight,
 };
@@ -134,9 +137,13 @@ pub struct Renderer {
     tier: Tier,
     /// What linear scene colour is multiplied by before tone mapping - in the
     /// composite pass, or in the scene shaders themselves on a handheld (see
-    /// `shaders::display`). The time of day's, for now - see
-    /// [`Renderer::set_exposure`]; the place a tunnel's dark will be adapted to.
+    /// `shaders::display`). Adapts towards each frame's target - see
+    /// [`Renderer::adapt_exposure`].
     exposure: f32,
+    /// Whether `exposure` has had a target yet: the first is taken at once.
+    exposure_settled: bool,
+    /// The lamps lighting this frame - see [`Renderer::set_lamps`].
+    lamps: crate::lights::Lamps,
     world: Option<Material>,
     depth: Option<Material>,
     sky: Option<Material>,
@@ -245,6 +252,8 @@ impl Renderer {
         Self {
             tier,
             exposure: EXPOSURE,
+            exposure_settled: false,
+            lamps: Default::default(),
             world: build_world_material(),
             depth: build_depth_material(),
             sky: build_sky_material(),
@@ -287,9 +296,34 @@ impl Renderer {
         }
     }
 
-    /// Sets the exposure the frame is drawn at, before any pass binds it.
-    pub fn set_exposure(&mut self, exposure: f32) {
-        self.exposure = exposure;
+    /// Sets the lamps that light the frame, before any pass binds them.
+    pub fn set_lamps(&mut self, lamps: crate::lights::Lamps) {
+        self.lamps = lamps;
+    }
+
+    /// The lamps, flattened for the shader: positions and reaches, then
+    /// colours, `LAMP_SLOTS` of each.
+    fn lamp_floats(&self) -> ([f32; 4 * LAMP_SLOTS], [f32; 4 * LAMP_SLOTS]) {
+        let flat = |v: &[Vec4; LAMP_SLOTS]| {
+            let mut out = [0.0; 4 * LAMP_SLOTS];
+            for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(v) {
+                *chunk = v.to_array();
+            }
+            out
+        };
+        (flat(&self.lamps.pos), flat(&self.lamps.colour))
+    }
+
+    /// Moves the exposure the frame is drawn at `dt` seconds towards
+    /// `target` (see [`exposure_target`]), as an eye adapts; before any
+    /// pass binds it. The first target is taken at once.
+    pub fn adapt_exposure(&mut self, target: f32, dt: f32) {
+        self.exposure = if self.exposure_settled {
+            adapt::adapt(self.exposure, target, dt)
+        } else {
+            target
+        };
+        self.exposure_settled = true;
     }
 
     /// Rebuilds the offscreen targets when the window changes size.
