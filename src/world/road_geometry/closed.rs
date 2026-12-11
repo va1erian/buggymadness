@@ -194,7 +194,10 @@ pub(crate) fn circuit_stations(
     let raw: Vec<f32> = xz
         .iter()
         .map(|p| {
-            let ground = terrain.height(p.x, p.y);
+            // Under a cave's massif, the ground it was raised on: the road
+            // holds its line through it, and the massif is bored.
+            let ground = terrain.height(p.x, p.y)
+                - crate::world::circuit::features::bore_lift(terrain.circuit_features(), *p);
             let floor = if ground < water {
                 water + CIRCUIT_OVER_WATER
             } else {
@@ -390,8 +393,16 @@ pub(crate) fn stamp_circuit(
     let along = crate::world::settlements::arc_lengths(&sections);
     let length = along.last().copied().unwrap_or(0.0);
     let mut towns = keep_paved(&sections);
-    // The set pieces are paved and carry no tunnel or bridge either.
-    towns.extend(zone_spans(&sections, &along, zones));
+    // The set pieces are paved and carry no tunnel or bridge either - but
+    // for a cave, which is one.
+    let caves: Vec<Zone> = terrain
+        .circuit_features()
+        .iter()
+        .filter(|f| f.cave.is_some())
+        .map(|f| f.zone)
+        .collect();
+    let plain: Vec<Zone> = zones.iter().filter(|z| !caves.contains(z)).copied().collect();
+    towns.extend(zone_spans(&sections, &along, &plain));
     // The crossings the stations were held over as jumps, not bridges.
     let ring: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
     let jump_sites: Vec<Vec2> = river_crossings(terrain, &ring)
@@ -431,10 +442,11 @@ pub(crate) fn stamp_circuit(
     let sections = stamp_sections(terrain, sections, profile, overlay, true, &held, &|s| {
         dirt.pavement_at(s)
     });
-    let structures = planned
+    let mut structures: Vec<Structure> = planned
         .into_iter()
         .map(|(kind, first, last)| Structure::new(kind, &sections, first, last))
         .collect();
+    crate::world::caves::bore_tunnels(terrain, &mut structures, overlay);
     (
         EdgeSurface {
             stations: positions,

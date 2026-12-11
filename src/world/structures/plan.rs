@@ -81,13 +81,13 @@ pub(crate) fn plan(
                 .all(|&(lo, hi)| b < lo - TOWN_CLEAR || a > hi + TOWN_CLEAR)
     };
 
+    type Runs = Vec<(usize, usize)>;
     let tunnels = runs(
         &along,
         |i| cover[i] >= TUNNEL_COVER,
         |i| cover[i] >= GAP_TUNNEL_COVER,
         MIN_TUNNEL,
     );
-    type Runs = Vec<(usize, usize)>;
     let (wet_runs, dry_runs): (Runs, Runs) = runs(
         &along,
         |i| drop[i] >= BRIDGE_DROP || water[i],
@@ -112,6 +112,14 @@ pub(crate) fn plan(
         found.truncate(most);
         out.extend(found.into_iter().map(|(a, b)| (kind(a, b), a, b, false)));
     };
+    // A cave set piece's massif is bored whatever the limits: it was raised
+    // to be (see `circuit::features::cave`).
+    let caves = cave_spans(terrain, sections, &along);
+    let (caved, tunnels): (Runs, Runs) = tunnels.into_iter().partition(|&(a, b)| {
+        caves
+            .iter()
+            .any(|&(lo, hi)| along[a] <= hi && along[b] >= lo)
+    });
     keep(tunnels, &|_, _| Kind::Tunnel, MAX_TUNNELS);
     keep(
         dry_runs,
@@ -120,6 +128,7 @@ pub(crate) fn plan(
         },
         MAX_BRIDGES,
     );
+    out.extend(caved.into_iter().map(|(a, b)| (Kind::Tunnel, a, b, true)));
     // Over a river, always - a fill would dam it.
     for (a, b) in wet_runs {
         let river = |i: usize| water[i] && !lake[i];
@@ -170,6 +179,9 @@ pub(crate) fn plan(
         if let Some(last) = kept.last_mut() {
             if along[item.1] - along[last.2] < 30.0 {
                 match (last.3, item.3) {
+                    // A cave's tunnel and a crossing of water beside it are
+                    // both built.
+                    (true, true) if last.0 == Kind::Tunnel || item.0 == Kind::Tunnel => {}
                     (true, true) => {
                         if item.1 <= last.2 + JUMP_ROOM {
                             *last = (
@@ -242,4 +254,24 @@ pub(super) fn runs(
         .into_iter()
         .filter(|&(a, b)| along[b] - along[a] >= min_length)
         .collect()
+}
+
+/// The arc-length spans of `sections` under a cave set piece's massif.
+fn cave_spans(terrain: &Terrain, sections: &[CrossSection], along: &[f32]) -> Vec<(f32, f32)> {
+    let mut spans = Vec::new();
+    for feature in terrain.circuit_features() {
+        if feature.cave.is_none() {
+            continue;
+        }
+        let inside: Vec<f32> = sections
+            .iter()
+            .zip(along)
+            .filter(|(section, _)| feature.zone.contains(section.pos, 0.0))
+            .map(|(_, &s)| s)
+            .collect();
+        if let (Some(&lo), Some(&hi)) = (inside.first(), inside.last()) {
+            spans.push((lo, hi));
+        }
+    }
+    spans
 }

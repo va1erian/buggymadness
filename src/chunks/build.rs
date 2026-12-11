@@ -231,6 +231,11 @@ pub(super) fn build_chunk_parts(
                 .then(|| terrain.field().overlay().get(centre_x, centre_z))
                 .flatten()
                 .filter(|overlay_cell| overlay_cell.weight > 0.0)
+                .filter(|_| {
+                    !terrain
+                        .structures()
+                        .cave_floor(Vec2::new(centre_x, centre_z))
+                })
                 .map(|overlay_cell| (overlay_cell.surface, overlay_cell.weight));
 
             if let Some(forced_road) = cell_road {

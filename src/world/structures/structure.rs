@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::world::caves::Bore;
 
 /// Sections of approach kept either side of a structure, for the parapets
 /// that run on past a bridge's ends - about 10 m of road.
@@ -40,8 +41,11 @@ pub(crate) struct Structure {
     /// Arc length past `start` at each of `sections`.
     along: Vec<f32>,
     /// The segments (`k` joining sections `k` and `k + 1`) passing within
-    /// [`REACH`] of each [`BUCKET`]-sized square.
+    /// [`REACH`] (or a cave's reach) of each [`BUCKET`]-sized square.
     index: HashMap<(i32, i32), Vec<u16>>,
+    /// A tunnel's inside, unless it is the classic lined bore: see
+    /// [`crate::world::caves`].
+    pub(crate) cave: Option<Box<Bore>>,
 }
 
 /// Where a point sits on a structure: see [`Structure::locate`].
@@ -64,6 +68,21 @@ fn bucket(p: Vec2) -> (i32, i32) {
     ((p.x / BUCKET).floor() as i32, (p.y / BUCKET).floor() as i32)
 }
 
+/// The segments of `sections` passing within `reach` of each bucket.
+fn index(sections: &[CrossSection], reach: f32) -> HashMap<(i32, i32), Vec<u16>> {
+    let mut index: HashMap<(i32, i32), Vec<u16>> = HashMap::new();
+    for (k, pair) in sections.windows(2).enumerate() {
+        let lo = bucket(pair[0].pos.min(pair[1].pos) - Vec2::splat(reach));
+        let hi = bucket(pair[0].pos.max(pair[1].pos) + Vec2::splat(reach));
+        for bx in lo.0..=hi.0 {
+            for bz in lo.1..=hi.1 {
+                index.entry((bx, bz)).or_default().push(k as u16);
+            }
+        }
+    }
+    index
+}
+
 impl Structure {
     pub(crate) fn new(kind: Kind, sections: &[CrossSection], first: usize, last: usize) -> Self {
         let all = crate::world::settlements::arc_lengths(sections);
@@ -77,16 +96,7 @@ impl Structure {
                 .collect(),
             sections[last..=(last + APPROACH).min(sections.len() - 1)].to_vec(),
         ];
-        let mut index: HashMap<(i32, i32), Vec<u16>> = HashMap::new();
-        for (k, pair) in own.windows(2).enumerate() {
-            let lo = bucket(pair[0].pos.min(pair[1].pos) - Vec2::splat(REACH));
-            let hi = bucket(pair[0].pos.max(pair[1].pos) + Vec2::splat(REACH));
-            for bx in lo.0..=hi.0 {
-                for bz in lo.1..=hi.1 {
-                    index.entry((bx, bz)).or_default().push(k as u16);
-                }
-            }
-        }
+        let index = index(&own, REACH);
         let mut run_up = Vec::new();
         let mut k = first;
         while k > 0 && all[first] - all[k] < RUN_UP {
@@ -104,7 +114,15 @@ impl Structure {
             approaches,
             along,
             index,
+            cave: None,
         }
+    }
+
+    /// Gives a tunnel its rock inside, and widens its footprint to the
+    /// floor of its chambers.
+    pub(crate) fn set_cave(&mut self, bore: Bore) {
+        self.index = index(&self.sections, REACH.max(bore.widest() + 4.0));
+        self.cave = Some(Box::new(bore));
     }
 
     pub(crate) fn is_tunnel(&self) -> bool {
@@ -180,8 +198,13 @@ impl Structure {
     /// Whether `p` is on the ground this structure stamps - between its ends
     /// and within its sections' extent - where the ground drawn is not the
     /// ground stamped (see [`Structures::layer`]).
+    /// A cave's footprint reaches across the floor of its chambers.
     pub(crate) fn footprint(&self, p: Vec2) -> Option<Located> {
-        self.locate(p)
-            .filter(|at| at.s >= 0.0 && at.s <= self.length() && at.lateral.abs() <= at.extent)
+        self.locate(p).filter(|at| {
+            at.s >= 0.0
+                && at.s <= self.length()
+                && (at.lateral.abs() <= at.extent
+                    || self.cave.as_ref().is_some_and(|c| c.holds(at.s, at.lateral)))
+        })
     }
 }

@@ -14,7 +14,7 @@ use super::*;
 /// How far under the hill's surface a body still stands on it rather than
 /// on the bore's floor, in metres - a fair margin, since the hill is at least
 /// [`crate::world::structures::TUNNEL_COVER`] over the road.
-const HILL_REACH: f32 = 2.0;
+pub(crate) const HILL_REACH: f32 = 2.0;
 /// How far under a deck a body still stands on it rather than on the ground
 /// below, in metres: just past the slab's depth.
 const DECK_REACH: f32 = crate::world::structures::DECK_DEPTH + 0.2;

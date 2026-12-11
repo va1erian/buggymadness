@@ -29,8 +29,10 @@ use macroquad::math::Vec2;
 
 use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
+use crate::world::caves::CaveSite;
 use crate::world::settlements::{self, TownPlan};
 
+mod cave;
 mod fit;
 mod lap;
 mod pieces;
@@ -39,6 +41,7 @@ mod sculpt;
 mod tests;
 mod zone;
 
+pub(crate) use cave::{bore_lift, CAVE_CHANCE, MASSIF_RAISE};
 use fit::best;
 pub(crate) use lap::{round_corners, spans, Lap};
 pub(crate) use sculpt::{apply as apply_sculpts, Sculpt};
@@ -67,6 +70,8 @@ pub(crate) enum Kind {
     Hairpin,
     Corkscrew,
     Switchbacks,
+    /// A massif the lap tunnels through, with caverns inside.
+    Cave,
 }
 
 impl Kind {
@@ -75,6 +80,7 @@ impl Kind {
             Kind::Hairpin => "hairpin",
             Kind::Corkscrew => "corkscrew",
             Kind::Switchbacks => "switchbacks",
+            Kind::Cave => "cave",
         }
     }
 }
@@ -89,6 +95,8 @@ pub(crate) struct Feature {
     pub(crate) height: f32,
     /// Hairpin bends in it.
     pub(crate) hairpins: usize,
+    /// A cave's look, and the massif its lap runs under.
+    pub(crate) cave: Option<CaveSite>,
 }
 
 /// The lap with its set pieces and towns spliced in, and everything the
@@ -154,6 +162,7 @@ pub(crate) fn plan(terrain: &Terrain, points: &[Vec2]) -> Layout {
         Plan::Piece(Kind::Switchbacks),
         Plan::Piece(Kind::Hairpin),
         Plan::Piece(Kind::Corkscrew),
+        Plan::Piece(Kind::Cave),
         Plan::Town(Village),
         Plan::Town(Village),
     ];

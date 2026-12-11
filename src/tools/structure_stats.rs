@@ -1,6 +1,7 @@
 //! `--structure-stats`: the tunnels, bridges, forks and set pieces along a seed's circuit.
 
 use super::*;
+use crate::world::caves::{Bore, Light, Style};
 use crate::world::structures::Kind;
 
 /// A `--spawn-at` argument from a driver's eye on the circuit `back` metres
@@ -44,6 +45,9 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
     let mut jumps = 0;
     let mut seeds_with = [0; 3];
     let mut features = 0;
+    let mut styles: std::collections::BTreeMap<Style, usize> = Default::default();
+    let mut lights: std::collections::BTreeMap<Light, usize> = Default::default();
+    let mut caves = 0;
     for seed in seed..seed + count.max(1) {
         let terrain = Terrain::new(seed);
         let structures = terrain.structures();
@@ -81,6 +85,13 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             );
         }
         for structure in &structures.list {
+            let style = structure
+                .cave
+                .as_ref()
+                .map_or(Style::Lined, |c| c.style);
+            if structure.is_tunnel() {
+                *styles.entry(style).or_insert(0) += 1;
+            }
             let label = match structure.kind {
                 Kind::Tunnel => "tunnel",
                 Kind::Bridge { over_water: true } => "bridge over water",
@@ -96,6 +107,27 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 structure.end,
                 structure.length()
             );
+            if let Some(cave) = &structure.cave {
+                println!(
+                    "    {}, lit by {}: {} chambers, {} pillars{}",
+                    cave.style.label(),
+                    cave.light.label(),
+                    cave.chambers.len(),
+                    cave.pillars.len(),
+                    if cave.pool.is_some() { ", a pool" } else { "" }
+                );
+                for chamber in &cave.chambers {
+                    println!(
+                        "    inside the chamber ({:.0} m long, {:.0} m wide, {:.0} m high): --seed {seed} {}",
+                        2.0 * chamber.radii.x,
+                        2.0 * chamber.radii.y,
+                        chamber.top(),
+                        cave_view(cave, chamber.s - chamber.radii.x * 0.8, chamber.s + chamber.radii.x)
+                    );
+                }
+            } else if structure.is_tunnel() {
+                println!("    {}", Style::Lined.label());
+            }
             println!(
                 "    from above: --seed {seed} {}",
                 spawn_at_command(&terrain, mid.pos)
@@ -195,6 +227,15 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             );
             features += 1;
         }
+        caves += usize::from(
+            terrain
+                .circuit_features()
+                .iter()
+                .any(|f| f.kind == crate::world::circuit::features::Kind::Cave),
+        );
+        for cave in structures.tunnels().filter_map(|t| t.cave.as_ref()) {
+            *lights.entry(cave.light).or_insert(0) += 1;
+        }
         tunnels += structures.tunnels().count();
         bridges += structures.bridges().count();
         jumps += structures.jumps().count();
@@ -210,5 +251,26 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             seeds_with[0], seeds_with[1], seeds_with[2]
         );
         println!("{features} set pieces, {closed_streets} closed town streets");
+        let tally = |map: &dyn Fn() -> Vec<String>| map().join(", ");
+        println!(
+            "caves on {caves} seeds; tunnels by look: {}; rock lit by {}",
+            tally(&|| styles.iter().map(|(k, n)| format!("{n} {}", k.label())).collect()),
+            tally(&|| lights.iter().map(|(k, n)| format!("{n} {}", k.label())).collect())
+        );
     }
+}
+
+/// A `--spawn-at` argument from the middle of a cave's road at `from` along
+/// it, looking along it to `to`, from a little over a car's roof.
+fn cave_view(cave: &Bore, from: f32, to: f32) -> String {
+    let eye = cave.frames.world(from, 0.0, 3.5);
+    let look = cave.frames.world(to, 0.0, 3.0) - eye;
+    format!(
+        "--spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+        eye.x,
+        eye.y,
+        eye.z,
+        look.z.atan2(look.x).to_degrees(),
+        (look.y / look.length()).asin().to_degrees()
+    )
 }
