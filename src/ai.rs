@@ -75,7 +75,7 @@ pub struct Pace {
 impl Default for Pace {
     fn default() -> Self {
         Self {
-            corner: 10.0,
+            corner: 12.0,
             braking: 8.0,
             lane: 0.0,
         }
@@ -105,11 +105,12 @@ pub fn cool_down(course: &Course, next: usize, pace: Pace) -> (usize, Pace) {
 /// committed driver, the same every time the seed is raced.
 pub fn cpu_pace(seed: u64, index: usize) -> Pace {
     let roll = noise::hash01(index as i32, 17, seed ^ 0xD21E_5EED);
-    // Measured with `--race-sim`: up to about 13 m/s^2 the autopilot never
-    // leaves the carriageway on any circuit tried; at 16 it starts to.
+    // Measured with `FIELD=5 --race-sim 24`, with each corner braked for
+    // before it starts (see `safe_speed`): up to 14 m/s^2 the field keeps to
+    // the road; at 15 the most committed driver runs off a 30 m hairpin.
     let side = if index.is_multiple_of(2) { 1.0 } else { -1.0 };
     Pace {
-        corner: 9.0 + roll * 4.0,
+        corner: 10.0 + roll * 4.0,
         braking: 7.0 + roll * 2.0,
         lane: side * (0.8 + noise::hash01(index as i32, 29, seed) * 2.0),
     }
@@ -129,7 +130,13 @@ fn safe_speed(turns: &[f32], pace: Pace) -> f32 {
         .iter()
         .enumerate()
         .map(|(index, &turn)| {
-            let distance = (index + 1) as f32 * course::TURN_STEP;
+            // `turns[index]` is how far the road turns over the stretch
+            // from `index` to `index + 1` steps ahead, so the car has to be
+            // at its corner speed where that stretch starts. The stretch it
+            // is already on leaves no room to brake: counting a step of it
+            // let a car hold 23 m/s round a 30 m hairpin meant for 17, run
+            // wide and off the outside of the exit.
+            let distance = index as f32 * course::TURN_STEP;
             let curvature = (turn / course::TURN_STEP).max(1e-4);
             let corner_squared = pace.corner / curvature;
             (corner_squared + 2.0 * pace.braking * distance).sqrt()
