@@ -32,11 +32,13 @@ pub struct CourseMap {
 impl CourseMap {
     /// Draws the backdrop of a lap, `w` by `h` pixels. `height` gives the
     /// ground height, `roads` the road centrelines, `buildings` where towns
-    /// stand; `lap` is the circuit as a closed polyline.
+    /// stand; `lap` is the circuit as a closed polyline, `over` its
+    /// stretches over a crossing's deck.
     pub fn build(
         w: u32,
         h: u32,
         lap: &[Vec2],
+        over: &[Vec<Vec2>],
         roads: &[Vec<Vec2>],
         buildings: &[Vec2],
         height: &dyn Fn(Vec2) -> f32,
@@ -47,6 +49,7 @@ impl CourseMap {
             roads,
             buildings,
             lap,
+            over,
         };
         let base = basemap::paint(&frame, &scene);
         Some(CourseMap {
@@ -111,7 +114,7 @@ mod tests {
             Vec2::new(200.0, 100.0),
             Vec2::new(0.0, 100.0),
         ];
-        CourseMap::build(160, 120, &lap, &[], &[], &|_| 5.0).unwrap()
+        CourseMap::build(160, 120, &lap, &[], &[], &[], &|_| 5.0).unwrap()
     }
 
     #[test]

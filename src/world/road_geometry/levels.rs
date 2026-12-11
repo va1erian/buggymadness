@@ -29,7 +29,8 @@ pub(crate) const LEVEL_REACH: f32 = LEVEL_PLATEAU + LEVEL_GAP * 0.5 / LEVEL_RAMP
 /// Narrowest and widest angle the two stretches may cross at, in radians
 /// (60 and 90 degrees): any shallower and the deck grows too long to hold
 /// level.
-pub(crate) const CROSSING_ANGLES: (f32, f32) = (1.047, 1.5708);
+pub(crate) const CROSSING_ANGLES: (f32, f32) =
+    (std::f32::consts::FRAC_PI_3, std::f32::consts::FRAC_PI_2);
 /// Half the deck's stamped width: the carriageway, its shoulder and the
 /// narrow fade of a structure's stamp.
 const DECK_HALF: f32 = crate::world::structures::HALF_WIDTH + SHOULDER + NARROW_MARGIN;
@@ -190,7 +191,12 @@ impl Levels {
     /// The arc-length spans no other structure may take and that stay
     /// paved: each stretch's ramps, a little past either end.
     pub(crate) fn spans(&self, along: &[f32]) -> [(f32, f32); 2] {
-        let around = |at: usize| (along[at] - LEVEL_REACH - 30.0, along[at] + LEVEL_REACH + 30.0);
+        let around = |at: usize| {
+            (
+                along[at] - LEVEL_REACH - 30.0,
+                along[at] + LEVEL_REACH + 30.0,
+            )
+        };
         [
             around((self.deck.0 + self.deck.1) / 2),
             around((self.under.0 + self.under.1) / 2),
@@ -292,9 +298,15 @@ pub(crate) fn stamp_deck(
     // whatever the loop's smoothing makes of it. Its full-weight plateau
     // ties the lower road's, and the newer write - the deck - wins.
     let held = vec![Some(ROAD_BRIDGE); span.len()];
-    let stamped = stamp_sections(terrain, span.to_vec(), profile, overlay, true, &held, &|_| {
-        Pavement::Tarmac
-    });
+    let stamped = stamp_sections(
+        terrain,
+        span.to_vec(),
+        profile,
+        overlay,
+        true,
+        &held,
+        &|_| Pavement::Tarmac,
+    );
     for (section, deck_section) in sections[deck.0..=deck.1].iter_mut().zip(stamped) {
         section.extent = deck_section.extent;
     }

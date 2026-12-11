@@ -43,6 +43,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
     let mut closed_streets = 0;
     let mut jumps = 0;
     let mut crossings = 0;
+    let mut eights = 0;
     let mut seeds_with = [0; 3];
     let mut features = 0;
     for seed in seed..seed + count.max(1) {
@@ -207,6 +208,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
         bridges += structures.bridges().count();
         jumps += structures.jumps().count();
         crossings += structures.overpasses().count();
+        eights += usize::from(crate::world::circuit::figure_eight::chosen(seed));
         forks += structures.forks.len();
         closed_streets += structures.closed_streets.len();
         seeds_with[0] += usize::from(structures.tunnels().count() > 0);
@@ -219,6 +221,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             seeds_with[0], seeds_with[1], seeds_with[2]
         );
         println!("{features} set pieces, {closed_streets} closed town streets");
+        println!("{eights} seeds drew a figure eight; {crossings} built one");
     }
 }
 
@@ -247,10 +250,7 @@ fn crossing_commands(terrain: &Terrain, seed: u64, deck: &crate::world::structur
     let n = under.sections.len();
     let (out, centre) = (&under.sections[n / 2 - 18], &under.sections[n / 2]);
     let eye = Vec3::new(out.pos.x, out.height + 1.8, out.pos.y);
-    println!(
-        "    from below: --seed {seed} {}",
-        look_from(eye, soffit)
-    );
+    println!("    from below: --seed {seed} {}", look_from(eye, soffit));
     let side = centre.pos + centre.normal * 13.0;
     let eye = Vec3::new(side.x, centre.height + 1.5, side.y);
     let across = centre.pos - centre.normal * 13.0;
@@ -259,7 +259,11 @@ fn crossing_commands(terrain: &Terrain, seed: u64, deck: &crate::world::structur
         look_from(eye, Vec3::new(across.x, centre.height + 2.0, across.y))
     );
     let ahead = &under.sections[n / 2 + 10];
-    let eye = Vec3::new(under.sections[0].pos.x, under.sections[0].height + 3.0, under.sections[0].pos.y);
+    let eye = Vec3::new(
+        under.sections[0].pos.x,
+        under.sections[0].height + 3.0,
+        under.sections[0].pos.y,
+    );
     println!(
         "    drive in below: --seed {seed} {}",
         look_from(eye, Vec3::new(ahead.pos.x, ahead.height + 1.0, ahead.pos.y))

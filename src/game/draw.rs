@@ -382,6 +382,7 @@ impl Game {
     fn draw_race_hud(&self, camera3d: &Camera3D) {
         let minimap = (!self.minimap_line.is_empty()).then(|| hud::Minimap {
             line: &self.minimap_line,
+            over: &self.minimap_over,
             player: Vec2::new(self.vehicle.pos.x, self.vehicle.pos.z),
             rivals: self
                 .cpu_drivers
@@ -474,6 +475,7 @@ impl Game {
             best: self.records.best(self.seed, self.terrain.scale()),
             minimap: hud::Minimap {
                 line: preview.line(),
+                over: &[],
                 player: preview.position(),
                 rivals: Vec::new(),
                 target: None,

@@ -9,13 +9,15 @@ fn steepest(terrain: &Terrain) -> (f32, Vec2) {
     let mut worst = (0.0f32, Vec2::ZERO);
     let mut s = 0.0;
     while s < route.length() {
-        let (a, b) = (route.at(s).0, route.at(s + 8.0).0);
+        let ((a, da), (b, db)) = (route.at(s), route.at(s + 8.0));
         if terrain.in_feature(a, 45.0) {
             s += 2.0;
             continue;
         }
-        let grade =
-            (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs() / a.distance(b).max(1e-3);
+        // Where a figure eight passes under itself, the road is the one
+        // under the deck.
+        let rise = terrain.road_height(b, db) - terrain.road_height(a, da);
+        let grade = rise.abs() / a.distance(b).max(1e-3);
         if grade > worst.0 {
             worst = (grade, a);
         }

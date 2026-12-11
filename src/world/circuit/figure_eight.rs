@@ -71,7 +71,11 @@ impl Eight {
     /// the `-axis` lobe) and at `3pi/2` (into the `+axis` lobe).
     fn point(&self, t: f32) -> Vec2 {
         let (s, c) = t.sin_cos();
-        let r = if c >= 0.0 { self.reach[0] } else { self.reach[1] };
+        let r = if c >= 0.0 {
+            self.reach[0]
+        } else {
+            self.reach[1]
+        };
         self.centre + self.axis * (r * c) + self.axis.perp() * (r * self.slope * s * c)
     }
 
@@ -85,10 +89,7 @@ impl Eight {
     fn passes(&self) -> [Vec2; 2] {
         let a = self.slope.atan();
         let (u, v) = (self.axis, self.axis.perp());
-        [
-            -u * a.cos() - v * a.sin(),
-            u * a.cos() - v * a.sin(),
-        ]
+        [-u * a.cos() - v * a.sin(), u * a.cos() - v * a.sin()]
     }
 
     fn perimeter(&self) -> f32 {
@@ -274,10 +275,11 @@ pub(crate) fn approach_beyond(points: &[Vec2], centre: Vec2, exempt: f32) -> f32
 fn route_and_score(terrain: &Terrain, cells: &RouteCells, eight: &Eight) -> Option<Routed> {
     let (points, skipped) = route_eight(terrain, cells, eight)?;
     let points = roads::simplify_closed(&points, roads::SIMPLIFY_EPSILON);
-    let built: Vec<Vec2> = crate::world::road_geometry::circuit_stations(terrain, &points, &RACE, &[])
-        .iter()
-        .map(|s| s.pos)
-        .collect();
+    let built: Vec<Vec2> =
+        crate::world::road_geometry::circuit_stations(terrain, &points, &RACE, &[])
+            .iter()
+            .map(|s| s.pos)
+            .collect();
     let crossing = the_crossing(&built)?;
     let approach = approach_beyond(&built, crossing.point, ARM);
     if approach < MIN_APPROACH || sharpest_turn(&built) > RACE.max_curvature * MAX_KINK {

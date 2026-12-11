@@ -26,12 +26,20 @@ impl Terrain {
     /// If a body at height `y` over `(x, z)` stands on the ground drawn
     /// rather than the stamped one, that ground's height.
     fn natural_layer(&self, x: f32, z: f32, y: f32) -> Option<f32> {
-        let structure = self.structures.footprint(Vec2::new(x, z))?;
+        let p = Vec2::new(x, z);
+        let structure = self.structures.footprint(p)?;
         if structure.is_tunnel() {
             let natural = self.natural_height(x, z);
             (y > natural - HILL_REACH).then_some(natural)
         } else {
-            (y < self.height(x, z) - DECK_REACH).then(|| self.cover_of(structure, x, z))
+            // An overpass's deck is judged by its own height, not the
+            // overlay's: along the deck's edge the overlay blends from the
+            // deck down to the road beneath, and that blend is no kerb.
+            let deck = match structure.lower {
+                Some(_) => structure.footprint(p).map_or(f32::MAX, |at| at.height),
+                None => self.height(x, z),
+            };
+            (y < deck - DECK_REACH).then(|| self.cover_of(structure, x, z))
         }
     }
 
@@ -108,9 +116,11 @@ impl Terrain {
     /// passes over itself, the deck or the road under it, whichever runs
     /// that way; [`Self::height`] anywhere else.
     pub fn road_height(&self, p: Vec2, dir: Vec2) -> f32 {
-        self.structures
-            .level_height(p, dir)
-            .unwrap_or_else(|| self.height(p.x, p.y))
+        if self.structures.below_deck(p, dir) {
+            self.cover_height(p.x, p.y)
+        } else {
+            self.height(p.x, p.y)
+        }
     }
 
     /// The bed under the water at `(x, z)`: under a bridge, the natural

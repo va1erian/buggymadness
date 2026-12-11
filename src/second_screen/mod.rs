@@ -80,11 +80,12 @@ impl SecondScreen {
         &mut self,
         size: (u32, u32),
         lap: &[Vec2],
+        over: &[Vec<Vec2>],
         roads: &[Vec<Vec2>],
         buildings: &[Vec2],
         height: &dyn Fn(Vec2) -> f32,
     ) {
-        self.map = CourseMap::build(size.0, size.1, lap, roads, buildings, height);
+        self.map = CourseMap::build(size.0, size.1, lap, over, roads, buildings, height);
         self.texture = None;
         self.dirty = true;
     }

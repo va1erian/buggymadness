@@ -112,10 +112,13 @@ fn jump_spans(route: &Route, terrain: &Terrain) -> Vec<(f32, f32)> {
     spans
 }
 
+/// A stretch of the lap, from and to, in metres along it.
+type Span = (f32, f32);
+
 /// The stretches of `route` over each crossing's deck (see [`Course`]'s
 /// `over`), and both stretches' ramps there on two laps' worth of arc
 /// length, where no checkpoint stands.
-fn level_spans(route: &Route, terrain: &Terrain) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+fn level_spans(route: &Route, terrain: &Terrain) -> (Vec<Span>, Vec<Span>) {
     let length = route.length();
     let structures = terrain.structures();
     let (mut over, mut levels) = (Vec::new(), Vec::new());

@@ -23,8 +23,14 @@ impl Game {
                 .flat_map(|t| t.buildings.iter().map(|b| b.centre))
                 .collect();
             let height = |p: Vec2| terrain.height(p.x, p.y);
-            self.second_screen
-                .build(size, &self.minimap_line, roads, &buildings, &height);
+            self.second_screen.build(
+                size,
+                &self.minimap_line,
+                &self.minimap_over,
+                roads,
+                &buildings,
+                &height,
+            );
         }
         let markers = Markers {
             player: Vec2::new(self.vehicle.pos.x, self.vehicle.pos.z),

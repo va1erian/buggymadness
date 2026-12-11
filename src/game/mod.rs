@@ -150,6 +150,8 @@ pub(crate) struct Game {
     want_screenshot: bool,
     /// The road race's route, sampled for the HUD's minimap; empty otherwise.
     minimap_line: Vec<Vec2>,
+    /// The stretches of it over each crossing's deck, drawn on top.
+    minimap_over: Vec<Vec<Vec2>>,
     /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
     water_near: Option<((i32, i32), u64, bool)>,
     /// The course map for a handheld's second screen - see [`crate::second_screen`].

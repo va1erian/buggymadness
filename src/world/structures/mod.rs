@@ -46,6 +46,8 @@ use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
 
 mod crossing;
+#[cfg(test)]
+mod crossing_tests;
 pub(crate) mod forks;
 mod plan;
 #[cfg(test)]
@@ -56,9 +58,9 @@ mod structure;
 mod tests;
 mod walls;
 
+pub(crate) use crossing::LowerGround;
 pub(crate) use forks::Fork;
 pub(crate) use plan::{plan, JUMP_MAX_GAP};
-pub(crate) use crossing::LowerGround;
 pub(crate) use structure::Structure;
 pub(crate) use walls::{Wall, Walls};
 

@@ -60,6 +60,9 @@ impl Structure {
     }
 }
 
+/// A run of the circuit's cross-sections, first and last.
+pub(crate) type SectionSpan = (usize, usize);
+
 impl Structures {
     pub(crate) fn overpasses(&self) -> impl Iterator<Item = &Structure> {
         self.list.iter().filter(|s| s.is_overpass())
@@ -72,7 +75,7 @@ impl Structures {
     /// The strips the ribbon draws as the lower stretch under each crossing
     /// (its underpass), and as the upper stretch round it (the deck and as
     /// far again either side), by cross-section index.
-    pub(crate) fn level_spans(&self) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    pub(crate) fn level_spans(&self) -> (Vec<SectionSpan>, Vec<SectionSpan>) {
         let reach = (crate::world::road_geometry::LEVEL_REACH
             / crate::world::road_geometry::CROSS_SECTION_STEP) as usize;
         let lower = self.underpasses().map(|s| (s.first, s.last)).collect();
@@ -83,26 +86,23 @@ impl Structures {
         (lower, over)
     }
 
-    /// The road's height at `p` on whichever stretch through it runs most
-    /// nearly along `dir` - where the lap passes over itself, the deck or
-    /// the road under it. `None` away from a crossing, where there is only
-    /// the one road.
-    pub(crate) fn level_height(&self, p: Vec2, dir: Vec2) -> Option<f32> {
-        let on = |s: &Structure| {
-            s.locate(p).filter(|at| {
-                at.s >= -4.0 && at.s <= s.length() + 4.0 && at.lateral.abs() <= at.extent + 4.0
-            })
+    /// Whether a car at `p` heading along `dir` is on the road under a
+    /// deck rather than on the deck: inside an overpass's footprint and
+    /// running nearer the underpass's heading than the deck's. The two
+    /// cross at 60 degrees or more, so the heading tells them apart.
+    pub(crate) fn below_deck(&self, p: Vec2, dir: Vec2) -> bool {
+        let along = |s: &Structure| {
+            s.locate(p)
+                .filter(|at| at.lateral.abs() <= at.extent + 4.0)
+                .map(|at| Structure::heading(&at).dot(dir).abs())
         };
-        let mut best: Option<(f32, f32)> = None;
-        for structure in self.overpasses().chain(self.underpasses()) {
-            if let Some(at) = on(structure) {
-                let along = Structure::heading(&at).dot(dir).abs();
-                if best.is_none_or(|(b, _)| along > b) {
-                    best = Some((along, at.height));
-                }
-            }
-        }
-        best.map(|(_, height)| height)
+        self.overpasses().any(|deck| {
+            deck.footprint(p).is_some()
+                && self
+                    .underpasses()
+                    .filter_map(along)
+                    .any(|under| under > along(deck).unwrap_or(0.0))
+        })
     }
 
     /// If `p` is under an overpass's deck and `y` below it, the height of
@@ -110,7 +110,8 @@ impl Structures {
     pub(crate) fn under_deck(&self, p: Vec2, y: f32) -> Option<f32> {
         self.overpasses().find_map(|deck| {
             let at = deck.locate(p)?;
-            let on = at.s >= -1.0 && at.s <= deck.length() + 1.0 && at.lateral.abs() < HALF_WIDTH + 1.5;
+            let on =
+                at.s >= -1.0 && at.s <= deck.length() + 1.0 && at.lateral.abs() < HALF_WIDTH + 1.5;
             (on && y < at.height - DECK_DEPTH).then_some(at.height - DECK_DEPTH)
         })
     }

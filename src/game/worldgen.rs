@@ -183,6 +183,7 @@ impl Game {
             second_screen: Default::default(),
             buggy_models: None,
             minimap_line: Vec::new(),
+            minimap_over: Vec::new(),
             loading: None,
         }
     }
@@ -275,6 +276,17 @@ impl Game {
             .map(|i| i as f32 * 12.0)
             .take_while(|&s| s <= route.length())
             .map(|s| route.at(s).0)
+            .collect();
+        self.minimap_over = self
+            .course
+            .over
+            .iter()
+            .map(|&(from, to)| {
+                let steps = ((to - from) / 4.0).ceil().max(1.0) as usize;
+                (0..=steps)
+                    .map(|k| route.at(from + (to - from) * k as f32 / steps as f32).0)
+                    .collect()
+            })
             .collect();
 
         self.preview = preview.then(|| preview::Preview::new(&self.course, &self.terrain));

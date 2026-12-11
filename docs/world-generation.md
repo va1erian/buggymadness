@@ -331,6 +331,18 @@ second:
    radius whose radius wobbles with its 2nd, 3rd and 5th harmonics, so no two
    are alike and none can cross itself - dropped at seeded spots across the
    arena.
+
+   About two seeds in five (`figure_eight::CROSSING_CHANCE`, 0.4; `CROSSING=1`
+   or `0` forces it either way) try a **figure eight** first
+   ([`figure_eight.rs`](../src/world/circuit/figure_eight.rs)): a lemniscate
+   of 2.7-3.5 km whose two lobes cross at 68-90 degrees. The crossing is laid
+   as two straight arms, each running `LEVEL_REACH` + 40 m either side of the
+   centre so both ramps stay straight; the lobes are routed with the same A*
+   as below, with the ground round the centre exempt from the crowding cost,
+   and the closest-approach test skips pairs of points both that near the
+   crossing. A candidate is kept only if the lap as built crosses itself
+   exactly once, at 60 degrees or more. When none of the 36 candidates
+   routes, the seed falls back to the blobs.
 2. **Pre-score.** Each outline is sampled for open water and steep ground
    (bad) and for how many distinct biome provinces it passes through, each
    for at least 120 m (good: a lap should be a tour, not four kilometres of
@@ -381,7 +393,8 @@ a height profile that is the terrain's own height **blurred along the loop
 first** (about 30 m either way) and only then held to a 10% grade - so the
 road rides over the country's long swells but not its bumps, with cut and
 fill taking up the difference - kept 1.2 m above the water plane where it
-crosses a lake on a bridge (see below); in a set piece's zone the blur is shorter and
+crosses a lake on a bridge (see below), and where a figure eight crosses
+itself the two passes are parted (see "Crossings" below); in a set piece's zone the blur is shorter and
 the grade limit its own. It starts on its straightest stretch at least 150 m
 from any set piece or town, and its
 cross-sections are spaced evenly all the way round with the last a copy of the
@@ -468,6 +481,32 @@ every other so the circuit wins where they meet. It is closed where its near
 edge has just cleared the circuit's: barrier boards across the carriageway
 with amber lamps, a "road closed" sign, no-entry signs either side, a taped
 fence across the verges and cones along the circuit's edge across the mouth.
+
+**Crossings.** Where a figure eight passes over itself
+([`road_geometry/levels.rs`](../src/world/road_geometry/levels.rs),
+[`structures/crossing.rs`](../src/world/structures/crossing.rs)), the height
+profile is pulled apart after the blurs, like the river crossings: the pass
+already higher is held 3.75 m above the mean of the two and the other 3.75 m
+below, a 7.5 m gap on a 48 m plateau with ramps at 8% either side
+(`LEVEL_REACH`, about 71 m from the crossing). The upper stretch's sections
+over the lower road become an **overpass**: the lap is stamped first with
+them left out, the overlay cells under the deck are copied into the
+overpass's own `LowerGround`, and only then is the deck stamped, narrow and
+on top. So the overlay holds the deck there, and `Terrain::cover_height`
+reads the road under it; `ground`, `ground_normal` and `ground_surface` pick
+one or the other by the body's height, as they do over a tunnel, and
+`Terrain::road_height(p, dir)` picks by heading for placing a car or a gate.
+The lower stretch is an **underpass**, listed so it is kept clear of
+furniture and scenery but with no works of its own. The deck is drawn like
+any bridge, with three pier columns on each side standing 2.25 m clear of
+the lower road's edge; its parapets stand at the deck's height, so a car underneath
+meets none. The ribbon draws the lower carriageway at its own height
+(`ribbon::Kind::Lower`) and shaded under the deck, with the deck's banks
+left out over it. No checkpoint gate stands within reach of either pass, the
+minimap and the second screen draw the upper stretch over the lower, and the
+chase camera keeps under the soffit. `--structure-stats` lists each crossing
+with `--spawn-at` commands from above, from below, under the deck and
+driving in on each level.
 
 **Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
 along each approach) and the barriers across forks and closed town streets are wall segments the buggy collides

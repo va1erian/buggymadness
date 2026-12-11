@@ -24,7 +24,7 @@ cargo run --release
 | `--pregen-bench` | Print per-phase pregeneration timings and exit, without opening a window |
 | `--road-stats` | Print the seed's road network (sites, edges, length) and exit, without opening a window |
 | `--settlement-stats` | Print the towns along the seed's circuit (kind, buildings, height) with `--spawn-at` commands to see each, and exit |
-| `--structure-stats [n]` | Print the tunnels, bridges and closed side roads along the circuit of `n` seeds from `--seed` (default 1), with `--spawn-at` commands to see each, and a tally, then exit |
+| `--structure-stats [n]` | Print the tunnels, bridges, crossings and closed side roads along the circuit of `n` seeds from `--seed` (default 1), with `--spawn-at` commands to see each, and a tally, then exit |
 | `--spawn-at x,y,z,yaw,pitch` | Skip the title screen and start already in noclip at that eye position and orientation |
 | `--shot` | With `--spawn-at`: save one screenshot from there and exit |
 | `--road-tour` | Screenshot and time representative road spots, then exit (see [Measuring performance](docs/performance.md)) |
@@ -87,7 +87,8 @@ towns' names come up as you drive in, and the track preview lists them.
 Where the lap holds its line through a hill it goes through it in a tunnel -
 lined, lit, with a stone portal at each end - and where it crosses a deep
 valley or open water it is carried on a bridge, a concrete deck on piers with
-parapets either side. Here and there a side road forks off it, as if the
+parapets either side. About two seeds in five lay the lap out as a figure
+eight that passes over itself on a bridge. Here and there a side road forks off it, as if the
 circuit had been laid over the country's own roads: the side road runs off to
 join a road beyond, and is closed a little way in with barrier boards, a
 "road closed" sign, no-entry signs and a line of cones across its mouth. The

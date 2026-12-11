@@ -105,6 +105,9 @@ pub struct DebugInfo {
 /// The road race's map: the route, where everyone is, the gate to make for.
 pub struct Minimap<'a> {
     pub line: &'a [Vec2],
+    /// Where the lap passes over itself: the upper stretch, drawn over the
+    /// rest so it reads on top.
+    pub over: &'a [Vec<Vec2>],
     pub player: Vec2,
     pub rivals: Vec<(Vec2, Color)>,
     pub target: Option<Vec2>,
