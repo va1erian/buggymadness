@@ -23,6 +23,7 @@ mod draw;
 mod font;
 mod generation;
 mod help;
+mod interface;
 mod options;
 mod pause;
 mod picker;
