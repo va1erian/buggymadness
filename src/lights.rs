@@ -32,23 +32,92 @@ pub const LAMP_SLOTS: usize = 8;
 /// Lamps further than this from the focus never light the scene.
 const LAMP_RANGE: f32 = 140.0;
 
+/// How fast a lamp's light falls off with distance squared - see
+/// `shaders::lighting::lamps` - and a headlight's, a lens throwing it far.
+const LAMP_FALLOFF: f32 = 0.08;
+const BEAM_FALLOFF: f32 = 0.012;
+
+/// An aim that lights all round: no cone.
+const ALL_ROUND: Vec4 = Vec4::new(0.0, -1.0, 0.0, -2.0);
+
+/// A headlight: light thrown forward in a cone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beam {
+    pub pos: Vec3,
+    /// Which way it shines, a unit vector.
+    pub dir: Vec3,
+    /// The cosine of the cone's half angle: lit inside, dark outside.
+    pub cone: f32,
+    /// Its colour times its power - nothing when it is off.
+    pub light: Vec3,
+    pub reach: f32,
+}
+
 /// The lamps lighting the scene this frame, packed for the world shader:
-/// each one's position and reach, and its colour times its power.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// each one's position and reach, its colour times its power and how fast
+/// that falls off, and its aim - direction and cone, or [`ALL_ROUND`].
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lamps {
     pub pos: [Vec4; LAMP_SLOTS],
     pub colour: [Vec4; LAMP_SLOTS],
+    pub aim: [Vec4; LAMP_SLOTS],
     pub count: usize,
 }
 
+/// Where a car's headlights shine from, in its body's frame: the middle
+/// of its nose, the pair as one beam.
+const HEADLIGHT_AT: Vec3 = Vec3::new(0.0, 0.55, -2.0);
+/// Their colour times their power, at full.
+const HEADLIGHT: Vec3 = Vec3::new(5.0, 4.8, 4.3);
+
+/// The headlights of a car at `pos`, turned by `rot`, `on` as far as they
+/// are on: aimed a little down the road ahead.
+pub fn headlights(pos: Vec3, rot: Quat, on: f32) -> Beam {
+    Beam {
+        pos: pos + rot * HEADLIGHT_AT,
+        dir: (rot * Vec3::new(0.0, -0.1, -1.0)).normalize(),
+        cone: 0.86,
+        light: HEADLIGHT * on,
+        reach: 60.0,
+    }
+}
+
+impl Default for Lamps {
+    fn default() -> Self {
+        Self {
+            pos: [Vec4::ZERO; LAMP_SLOTS],
+            colour: [Vec4::ZERO; LAMP_SLOTS],
+            aim: [ALL_ROUND; LAMP_SLOTS],
+            count: 0,
+        }
+    }
+}
+
 impl Lamps {
-    /// The `slots` lit lamps nearest `focus` - a point a little ahead of
-    /// the eye, where what is seen is. Each fades out as it nears the
-    /// distance of the first one left out, so a lamp does not pop on or
-    /// off as it changes places with another; switched lamps are as bright
-    /// as `lamps_on` lets them be.
-    pub fn nearest(lights: &[Light], focus: Vec3, slots: usize, lamps_on: f32) -> Self {
-        let slots = slots.min(LAMP_SLOTS);
+    /// `beams` that are lit, then the lit lamps nearest `focus` - a point
+    /// a little ahead of the eye, where what is seen is - in what is left
+    /// of `slots`. Each lamp fades out as it nears the distance of the
+    /// first one left out, so it does not pop on or off as it changes
+    /// places with another; switched lamps are as bright as `lamps_on`
+    /// lets them be.
+    pub fn nearest(
+        lights: &[Light],
+        beams: &[Beam],
+        focus: Vec3,
+        slots: usize,
+        lamps_on: f32,
+    ) -> Self {
+        let mut lamps = Self::default();
+        for beam in beams.iter().take(slots.min(LAMP_SLOTS)) {
+            if beam.light.max_element() <= 0.001 {
+                continue;
+            }
+            lamps.pos[lamps.count] = beam.pos.extend(beam.reach);
+            lamps.colour[lamps.count] = beam.light.extend(BEAM_FALLOFF);
+            lamps.aim[lamps.count] = beam.dir.extend(beam.cone);
+            lamps.count += 1;
+        }
+        let slots = slots.min(LAMP_SLOTS) - lamps.count;
         let mut near: Vec<(f32, &Light)> = lights
             .iter()
             .filter(|l| !l.switched || lamps_on > 0.01)
@@ -57,7 +126,6 @@ impl Lamps {
             .collect();
         near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         let cut = near.get(slots).map_or(LAMP_RANGE, |(d, _)| *d);
-        let mut lamps = Self::default();
         for (d, light) in near.into_iter().take(slots) {
             let fade = ((cut - d) / (0.3 * cut).max(1.0)).clamp(0.0, 1.0);
             let on = if light.switched { lamps_on } else { 1.0 };
@@ -66,7 +134,7 @@ impl Lamps {
                 continue;
             }
             lamps.pos[lamps.count] = light.pos.extend(light.reach);
-            lamps.colour[lamps.count] = bright.extend(0.0);
+            lamps.colour[lamps.count] = bright.extend(LAMP_FALLOFF);
             lamps.count += 1;
         }
         lamps
@@ -200,18 +268,35 @@ mod tests {
     #[test]
     fn the_nearest_lit_lamps_light_the_scene() {
         let lights: Vec<Light> = (0..20).map(|k| lamp(k as f32 * 10.0, k % 2 == 0)).collect();
-        let day = Lamps::nearest(&lights, Vec3::ZERO, 4, 0.0);
+        let day = Lamps::nearest(&lights, &[], Vec3::ZERO, 4, 0.0);
         assert_eq!(day.count, 4, "the always-on ones");
         assert!(day.pos[..4].iter().all(|p| p.z as i32 % 20 == 10));
-        let night = Lamps::nearest(&lights, Vec3::ZERO, 4, 1.0);
+        let night = Lamps::nearest(&lights, &[], Vec3::ZERO, 4, 1.0);
         assert_eq!(night.pos[0].z, 0.0, "nearest first");
         assert!(night.count <= 4);
     }
 
     #[test]
+    fn lit_headlights_come_first() {
+        let lights: Vec<Light> = (0..20).map(|k| lamp(k as f32 * 10.0, false)).collect();
+        let beam = |on: f32| Beam {
+            pos: Vec3::Y,
+            dir: Vec3::Z,
+            cone: 0.8,
+            light: Vec3::ONE * on,
+            reach: 40.0,
+        };
+        let lamps = Lamps::nearest(&lights, &[beam(1.0), beam(0.0)], Vec3::ZERO, 4, 1.0);
+        assert_eq!(lamps.aim[0], Vec4::new(0.0, 0.0, 1.0, 0.8));
+        assert_eq!(lamps.pos[1].z, 0.0, "then the nearest lamp");
+        assert_eq!(lamps.aim[1], ALL_ROUND);
+        assert!(lamps.count <= 4);
+    }
+
+    #[test]
     fn a_lamp_fades_before_it_loses_its_slot() {
         let lights = [lamp(10.0, false), lamp(20.0, false), lamp(21.0, false)];
-        let lamps = Lamps::nearest(&lights, Vec3::ZERO, 2, 1.0);
+        let lamps = Lamps::nearest(&lights, &[], Vec3::ZERO, 2, 1.0);
         // The second is almost as far as the one left out: nearly dark.
         assert!(lamps.count == 1 || lamps.colour[1].x < 0.2 * lamps.colour[0].x);
     }

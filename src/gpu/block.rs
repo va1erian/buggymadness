@@ -40,6 +40,7 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     // Arrays of `lights::LAMP_SLOTS`, by the count after the name.
     ("lamp_pos[8]", UniformType::Float4),
     ("lamp_colour[8]", UniformType::Float4),
+    ("lamp_aim[8]", UniformType::Float4),
     ("lamp_count", UniformType::Float1),
     ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),

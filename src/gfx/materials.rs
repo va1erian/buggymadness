@@ -97,6 +97,7 @@ pub(super) fn build_world_material() -> Option<Material> {
                 UniformDesc::new("lamps_on", UniformType::Float1),
                 UniformDesc::new("lamp_pos", UniformType::Float4).array(LAMP_SLOTS),
                 UniformDesc::new("lamp_colour", UniformType::Float4).array(LAMP_SLOTS),
+                UniformDesc::new("lamp_aim", UniformType::Float4).array(LAMP_SLOTS),
                 UniformDesc::new("lamp_count", UniformType::Float1),
                 UniformDesc::new("far_cut", UniformType::Float4),
                 UniformDesc::new("facade", UniformType::Float1),

@@ -167,6 +167,12 @@ that matters:
   lamp is near. Street lamps pool on the street at night, tunnel lamps
   light the lining and the road day and night. Array uniforms are written
   `name[n]` in a retained layout (`gpu::block::split_array`).
+- **Headlights** - the cars' headlights take the first lamp slots as
+  spot lights (`lights::Beam`: a direction and a cone in `lamp_aim`, and a
+  gentler falloff in `lamp_colour.w`, a lens throwing light far): the
+  player's always, and on eight-slot tiers the two rivals nearest it too.
+  They come on with the street lamps at dusk and in tunnels whatever the
+  hour; the nearest lamps fill the slots they leave.
 - **Eye adaptation** - the exposure moves towards a target each frame
   (`gfx::exposure_target`, `Renderer::adapt_exposure`), evenly in stops:
   slowly when it opens up into the dark (1.4 s), quickly when it closes

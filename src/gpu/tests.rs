@@ -55,4 +55,5 @@ fn the_lamp_arrays_hold_every_slot() {
     };
     assert_eq!(len("lamp_pos"), Some(crate::lights::LAMP_SLOTS));
     assert_eq!(len("lamp_colour"), Some(crate::lights::LAMP_SLOTS));
+    assert_eq!(len("lamp_aim"), Some(crate::lights::LAMP_SLOTS));
 }

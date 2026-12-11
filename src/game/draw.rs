@@ -115,8 +115,9 @@ impl Game {
         let ahead =
             camera3d.position + (camera3d.target - camera3d.position).normalize_or_zero() * 15.0;
         let slots = gfx::tier().lamp_slots();
-        let lamps =
-            crate::lights::Lamps::nearest(self.townscape.lights(), ahead, slots, sky.lamps_on);
+        let beams = self.headlights(sky.lamps_on.max(cover), slots / 4);
+        let lights = self.townscape.lights();
+        let lamps = crate::lights::Lamps::nearest(lights, &beams, ahead, slots, sky.lamps_on);
         self.renderer.set_lamps(lamps);
         // Every car is built once a frame and shared by all three passes.
         if self.buggy_models.is_none() && self.renderer.retained_available() {
@@ -161,6 +162,23 @@ impl Game {
 
     /// The player's car and the CPU fleet in their current poses, detailed
     /// for being seen from `eye`.
+    /// The headlights lighting the road, `on` as far as they are on: the
+    /// player's, and those of the rivals nearest it, `count` in all.
+    fn headlights(&self, on: f32, count: usize) -> Vec<crate::lights::Beam> {
+        if on <= 0.01 || count == 0 {
+            return Vec::new();
+        }
+        let mut rivals: Vec<&crate::vehicle::Vehicle> =
+            self.cpu_drivers.iter().map(|d| &d.vehicle).collect();
+        let from = self.vehicle.pos;
+        rivals.sort_unstable_by(|a, b| a.pos.distance(from).total_cmp(&b.pos.distance(from)));
+        std::iter::once(&self.vehicle)
+            .chain(rivals)
+            .take(count)
+            .map(|v| crate::lights::headlights(v.pos, v.rot, on))
+            .collect()
+    }
+
     pub(super) fn buggies(&self, eye: Vec3) -> Buggies {
         let retained = self.buggy_models.is_some();
         let car = self.car();

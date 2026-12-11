@@ -301,9 +301,9 @@ impl Renderer {
         self.lamps = lamps;
     }
 
-    /// The lamps, flattened for the shader: positions and reaches, then
-    /// colours, `LAMP_SLOTS` of each.
-    fn lamp_floats(&self) -> ([f32; 4 * LAMP_SLOTS], [f32; 4 * LAMP_SLOTS]) {
+    /// The lamps, flattened for the shader: positions and reaches,
+    /// colours and aims, `LAMP_SLOTS` of each.
+    fn lamp_floats(&self) -> [[f32; 4 * LAMP_SLOTS]; 3] {
         let flat = |v: &[Vec4; LAMP_SLOTS]| {
             let mut out = [0.0; 4 * LAMP_SLOTS];
             for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(v) {
@@ -311,7 +311,11 @@ impl Renderer {
             }
             out
         };
-        (flat(&self.lamps.pos), flat(&self.lamps.colour))
+        [
+            flat(&self.lamps.pos),
+            flat(&self.lamps.colour),
+            flat(&self.lamps.aim),
+        ]
     }
 
     /// Moves the exposure the frame is drawn at `dt` seconds towards

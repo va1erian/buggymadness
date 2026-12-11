@@ -271,7 +271,7 @@ impl Renderer {
         palette: &SkyPalette,
         fog_range: Vec2,
     ) -> crate::gpu::Block {
-        let (lamp_pos, lamp_colour) = self.lamp_floats();
+        let [lamp_pos, lamp_colour, lamp_aim] = self.lamp_floats();
         crate::gpu::Block::default()
             .mat4(self.projection)
             .mat4(Mat4::IDENTITY)
@@ -297,6 +297,7 @@ impl Renderer {
             .f1(palette.lamps_on)
             .floats(&lamp_pos)
             .floats(&lamp_colour)
+            .floats(&lamp_aim)
             .f1(self.lamps.count as f32)
     }
 }
