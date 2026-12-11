@@ -92,6 +92,21 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
     // width: road and embankment together.
     let all_regions: Vec<&RowRegion> = per_ribbon.iter().flatten().map(|r| &r.full).collect();
     let road_regions: Vec<&RowRegion> = per_ribbon.iter().flatten().map(|r| &r.road).collect();
+    // Where the lap passes over itself: the lower stretch's carriageway,
+    // which the deck's cover gives way to, and the upper stretch's full
+    // width, which the lower stretch's verges give way to.
+    let mut lower_road: Vec<&RowRegion> = Vec::new();
+    let mut over_full: Vec<&RowRegion> = Vec::new();
+    for (ribbon, rows) in ribbons.iter().zip(&per_ribbon) {
+        for r in rows {
+            if ribbon.is_lower(r.row) {
+                lower_road.push(&r.road);
+            }
+            if ribbon.is_over(r.row) {
+                over_full.push(&r.full);
+            }
+        }
+    }
 
     let mut soup = Soup::default();
     let mut replaced = vec![false; grid.cells * grid.cells];
@@ -234,19 +249,23 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
                     ribbon.point(row + 1, column + 1, grid.origin),
                     ribbon.point(row, column + 1, grid.origin),
                 ];
-                let kind = if ribbon.race {
-                    Kind::Track(row >= ribbon.row_count() / 2)
-                } else {
-                    Kind::Road
+                let half = row >= ribbon.row_count() / 2;
+                let kind = match (ribbon.race, ribbon.is_lower(row)) {
+                    (true, true) => Kind::Lower(half),
+                    (true, false) => Kind::Track(half),
+                    _ => Kind::Road,
                 };
                 if !ribbon.is_gap(row) {
                     for piece in subtract(&cell, &earlier_road) {
                         soup.add(kind, clip::clip_to_rect(&piece, tile_min, tile_max));
                     }
                 }
-                // The ground over (or under) the carriageway, too.
+                // The ground over (or under) the carriageway, too - but
+                // for a road passing under it.
                 if covered {
-                    soup.add(Kind::Cover, clip::clip_to_rect(&cell, tile_min, tile_max));
+                    for piece in subtract(&cell, &lower_road) {
+                        soup.add(Kind::Cover, clip::clip_to_rect(&piece, tile_min, tile_max));
+                    }
                 }
             }
 
@@ -260,13 +279,25 @@ pub fn corridor(ribbons: &[&Ribbon], grid: &Grid) -> Option<Corridor> {
                         ribbon.across(row, side * near[band + 1], grid.origin),
                     ];
                     if covered {
-                        // Nothing else reaches a structure: no other road
-                        // comes near enough to the circuit.
-                        soup.add(Kind::Cover, clip::clip_to_rect(&cell, tile_min, tile_max));
+                        // Nothing else reaches a structure - no other road
+                        // comes near enough to the circuit - but for the
+                        // lap's own lower stretch under a deck.
+                        for piece in subtract(&cell, &lower_road) {
+                            soup.add(Kind::Cover, clip::clip_to_rect(&piece, tile_min, tile_max));
+                        }
                         continue;
                     }
-                    let blockers: Vec<&RowRegion> =
-                        road_regions.iter().chain(&earlier_full).copied().collect();
+                    let under = if ribbon.is_lower(row) {
+                        over_full.as_slice()
+                    } else {
+                        &[]
+                    };
+                    let blockers: Vec<&RowRegion> = road_regions
+                        .iter()
+                        .chain(&earlier_full)
+                        .chain(under)
+                        .copied()
+                        .collect();
                     for piece in subtract(&cell, &blockers) {
                         soup.add(Kind::Bank, clip::clip_to_rect(&piece, tile_min, tile_max));
                     }

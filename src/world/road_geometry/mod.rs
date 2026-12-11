@@ -75,6 +75,7 @@ use crate::terrain::Terrain;
 
 mod closed;
 mod crossings;
+mod levels;
 mod section;
 mod spline;
 mod spur;
@@ -88,6 +89,7 @@ mod unit_tests;
 
 pub(crate) use closed::*;
 pub(crate) use crossings::*;
+pub(crate) use levels::*;
 pub(crate) use section::*;
 pub(crate) use spline::*;
 pub(crate) use spur::*;

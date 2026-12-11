@@ -33,6 +33,11 @@ pub(super) fn emit_corridor(
     let race_rows = race
         .map(|r| r.rows_near(origin, origin + Vec2::splat(cell * cells as f32), 20.0))
         .unwrap_or_default();
+    // Where the lap passes under itself, a track vertex is placed on the
+    // stretch it was drawn for, not whichever runs nearest.
+    let (lower_rows, race_rows): (Vec<usize>, Vec<usize>) = race_rows
+        .into_iter()
+        .partition(|&row| race.is_some_and(|r| r.is_lower(row)));
     let index_of: Vec<u16> = corridor
         .built
         .vertices
@@ -72,6 +77,17 @@ pub(super) fn emit_corridor(
                 };
                 (road_geometry::road_class(earthwork, pavement), 1.0)
             });
+            if let (Kind::Lower(second_half), Some(race)) = (v.kind, race) {
+                vertices.push(lower_vertex(
+                    vertex_at(column, row, Some((road_geometry::ROAD_FLAT, 1.0))),
+                    terrain,
+                    race,
+                    origin + v.pos,
+                    &lower_rows,
+                    second_half,
+                ));
+                return (vertices.len() - 1) as u16;
+            }
             if let (Kind::Track(second_half), Some(race)) = (v.kind, race) {
                 let mut vertex = vertex_at(column, row, Some((road_geometry::ROAD_FLAT, 1.0)));
                 let world = origin + v.pos;
@@ -101,6 +117,35 @@ pub(super) fn emit_corridor(
         ]);
     }
 }
+
+/// A race-track vertex of the lap's lower stretch where it passes under
+/// itself (`Kind::Lower`): `vertex`, made for the stamped ground at `world`
+/// (the deck, under it), moved down onto the ground under the deck, and
+/// shaded where the deck is over it.
+fn lower_vertex(
+    mut vertex: Vertex,
+    terrain: &Terrain,
+    race: &ribbon::Ribbon,
+    world: Vec2,
+    rows: &[usize],
+    second_half: bool,
+) -> Vertex {
+    let lower = terrain.cover_height(world.x, world.y);
+    vertex.position.y += lower - terrain.height(world.x, world.y);
+    vertex.normal = terrain.cover_normal(world.x, world.y).extend(vertex.normal.w);
+    let Some(at) = race.locate(world, rows) else {
+        return vertex;
+    };
+    let dirt = terrain.race_dirt().dirtiness(at.s);
+    vertex = track_vertex(vertex, at, race.length(), second_half, dirt);
+    match terrain.structures().under_deck(world, lower + 1.0) {
+        Some(_) => tunnel_vertex(vertex, UNDER_DECK_SHADE),
+        None => vertex,
+    }
+}
+
+/// How much of the daylight the road under a deck loses.
+const UNDER_DECK_SHADE: f32 = 0.5;
 
 /// Steps [`tunnel_vertex`] quantises a tunnel's shade to.
 const SHADE_STEPS: f32 = 8.0;

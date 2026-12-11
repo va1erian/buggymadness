@@ -100,7 +100,7 @@ fn bridges_and_tunnels_are_driven_on_their_own_surface() {
             Kind::Bridge { over_water: false } => {
                 assert!(natural < mid.height - DECK_DEPTH, "a bridge on the ground")
             }
-            Kind::Bridge { over_water: true } | Kind::Jump => {}
+            Kind::Bridge { over_water: true } | Kind::Jump | Kind::Overpass | Kind::Underpass => {}
         }
     }
 }

@@ -251,14 +251,20 @@ impl Terrain {
             let (gaps, covered): (Vec<_>, Vec<_>) =
                 terrain.structures.list.iter().partition(|s| s.is_jump());
             let span = |s: &&crate::world::structures::Structure| (s.first, s.last);
-            let covered: Vec<(usize, usize)> = covered.iter().map(span).collect();
+            let covered: Vec<(usize, usize)> = covered
+                .iter()
+                .filter(|s| !s.is_underpass())
+                .map(span)
+                .collect();
             let gaps: Vec<(usize, usize)> = gaps.iter().map(span).collect();
+            let (lower, over) = terrain.structures.level_spans();
             if let Some(first) = terrain.road_ribbons.first_mut() {
                 *first = first
                     .clone()
                     .into_race()
                     .with_covered(&covered)
-                    .with_gaps(&gaps);
+                    .with_gaps(&gaps)
+                    .with_levels(&lower, &over);
             }
         }
         terrain.road_centrelines = stamped.stations;

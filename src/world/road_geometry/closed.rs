@@ -248,6 +248,8 @@ pub(crate) fn circuit_stations(
     // taken it down.
     let crossings = river_crossings(terrain, &xz);
     hold_over_rivers(&mut heights, &crossings);
+    // Where the lap crosses itself, one stretch is carried over the other.
+    let level = hold_levels(&xz, &mut heights, water + CIRCUIT_ABOVE_WATER);
 
     // Start on the straightest stretch well clear of every set piece and
     // town.
@@ -267,6 +269,7 @@ pub(crate) fn circuit_stations(
             && crossings
                 .iter()
                 .all(|c| xz[c.first].distance(xz[i]) > START_CLEAR)
+            && level.is_none_or(|p| p.distance(xz[i]) > START_CLEAR + LEVEL_REACH)
     };
     // Failing that, at least outside them all: a town straddling the start
     // would have its main street split across the seam.
@@ -392,6 +395,9 @@ pub(crate) fn stamp_circuit(
     let mut towns = keep_paved(&sections);
     // The set pieces are paved and carry no tunnel or bridge either.
     towns.extend(zone_spans(&sections, &along, zones));
+    // Where it crosses itself, nothing else is built and the road is paved.
+    let levels = plan_levels(&sections);
+    towns.extend(levels.iter().flat_map(|l| l.spans(&along)));
     // The crossings the stations were held over as jumps, not bridges.
     let ring: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
     let jump_sites: Vec<Vec2> = river_crossings(terrain, &ring)
@@ -399,7 +405,8 @@ pub(crate) fn stamp_circuit(
         .filter(|c| c.jumpable)
         .map(|c| ring[c.first])
         .collect();
-    let planned = crate::world::structures::plan(terrain, &sections, &towns, &jump_sites);
+    let mut planned = crate::world::structures::plan(terrain, &sections, &towns, &jump_sites);
+    planned.extend(levels.iter().flat_map(Levels::structures));
     let jumps: Vec<(usize, usize)> = planned
         .iter()
         .filter(|(kind, _, _)| *kind == StructureKind::Jump)
@@ -421,19 +428,28 @@ pub(crate) fn stamp_circuit(
         let earthwork = match kind {
             StructureKind::Tunnel => ROAD_CUT,
             StructureKind::Bridge { .. } => ROAD_BRIDGE,
-            StructureKind::Jump => ROAD_GAP,
+            // The deck is stamped last, over the lower road (`stamp_deck`).
+            StructureKind::Jump | StructureKind::Overpass => ROAD_GAP,
+            StructureKind::Underpass => continue,
         };
         for slot in &mut held[first..=last] {
             *slot = Some(earthwork);
         }
     }
     let dirt = DirtSectors::generate(terrain.seed, length).clear_of(&paved);
-    let sections = stamp_sections(terrain, sections, profile, overlay, true, &held, &|s| {
+    let mut sections = stamp_sections(terrain, sections, profile, overlay, true, &held, &|s| {
         dirt.pavement_at(s)
     });
+    let mut lower = levels.map(|l| stamp_deck(terrain, &mut sections, l.deck, profile, overlay));
     let structures = planned
         .into_iter()
-        .map(|(kind, first, last)| Structure::new(kind, &sections, first, last))
+        .map(|(kind, first, last)| {
+            let structure = Structure::new(kind, &sections, first, last);
+            match kind {
+                StructureKind::Overpass => structure.over(lower.take()),
+                _ => structure,
+            }
+        })
         .collect();
     (
         EdgeSurface {

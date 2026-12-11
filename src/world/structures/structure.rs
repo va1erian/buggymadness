@@ -42,6 +42,8 @@ pub(crate) struct Structure {
     /// The segments (`k` joining sections `k` and `k + 1`) passing within
     /// [`REACH`] of each [`BUCKET`]-sized square.
     index: HashMap<(i32, i32), Vec<u16>>,
+    /// An overpass's ground under its deck: see [`LowerGround`].
+    pub(crate) lower: Option<LowerGround>,
 }
 
 /// Where a point sits on a structure: see [`Structure::locate`].
@@ -104,6 +106,7 @@ impl Structure {
             approaches,
             along,
             index,
+            lower: None,
         }
     }
 
@@ -117,6 +120,14 @@ impl Structure {
 
     pub(crate) fn is_jump(&self) -> bool {
         self.kind == Kind::Jump
+    }
+
+    pub(crate) fn is_overpass(&self) -> bool {
+        self.kind == Kind::Overpass
+    }
+
+    pub(crate) fn is_underpass(&self) -> bool {
+        self.kind == Kind::Underpass
     }
 
     pub(crate) fn length(&self) -> f32 {

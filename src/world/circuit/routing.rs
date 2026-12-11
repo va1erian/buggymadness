@@ -47,16 +47,27 @@ pub(super) fn snap(terrain: &Terrain, ideal: Vec2) -> (usize, usize) {
 /// that has already been routed.
 pub(super) struct Crowding {
     near: Vec<bool>,
+    /// A disc that is never crowded: where a figure eight crosses itself.
+    exempt: Option<(Vec2, f32)>,
 }
 
 impl Crowding {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             near: vec![false; ROUTE_RESOLUTION * ROUTE_RESOLUTION],
+            exempt: None,
         }
     }
 
-    fn mark(&mut self, path: &[Vec2]) {
+    /// No ground within `radius` of `centre` counts as crowded.
+    pub(super) fn exempting(centre: Vec2, radius: f32) -> Self {
+        Self {
+            exempt: Some((centre, radius)),
+            ..Self::new()
+        }
+    }
+
+    pub(super) fn mark(&mut self, path: &[Vec2]) {
         let reach = (CROWDING_RADIUS / ROUTE_SPACING).ceil() as i32;
         for &p in path {
             let (cx, cz) = world_cell(p);
@@ -79,6 +90,12 @@ impl Crowding {
     }
 
     fn is_near(&self, p: Vec2) -> bool {
+        if self
+            .exempt
+            .is_some_and(|(centre, radius)| p.distance(centre) < radius)
+        {
+            return false;
+        }
         let (ix, iz) = world_cell(p);
         self.near[iz * ROUTE_RESOLUTION + ix]
     }
@@ -119,34 +136,13 @@ pub(super) fn route_shape(
         if a == b {
             continue;
         }
-        let (start, goal) = (roads::cell_world(a.0, a.1), roads::cell_world(b.0, b.1));
-        let extra = |index: usize, p: Vec2| {
-            let mut cost = 0.0;
-            // Free near this leg's own ends, where it must meet its
-            // neighbours anyway.
-            if crowding.is_near(p)
-                && p.distance(start) > CROWDING_RADIUS
-                && p.distance(goal) > CROWDING_RADIUS
-            {
-                cost += CROWDING_COST;
-            }
-            // A river is crossed where the lap must, square on, rather than
-            // followed down its channel: every cell of one costs as a lake's.
-            if cells.height(index) < WATER_LEVEL + 0.5 || terrain.near_river(p, 6.0) {
-                cost += 40.0;
-            }
-            // Mountain country: the grade limit alone lets a leg switchback
-            // up a massif, which stacks the lap on top of itself.
-            cost + cells.massif(index) * MOUNTAIN_COST
-        };
-        let Some((path, _)) = roads::astar_with(cells, &RACE, a, b, &extra) else {
+        let Some(world) = route_leg(terrain, cells, &crowding, a, b) else {
             if i == count || skipped == MAX_SKIPPED {
                 return None;
             }
             skipped += 1;
             continue;
         };
-        let world: Vec<Vec2> = path.iter().map(|&(x, z)| roads::cell_world(x, z)).collect();
         crowding.mark(&world);
         if !loop_points.is_empty() {
             loop_points.pop(); // shared with this leg's start
@@ -162,6 +158,40 @@ pub(super) fn route_shape(
         return None;
     }
     Some((untangle(loop_points), skipped))
+}
+
+/// One leg of a loop from cell `a` to cell `b`, by A* under the race
+/// profile, kept off the ground `crowding` marks; `None` if it cannot be
+/// routed.
+pub(super) fn route_leg(
+    terrain: &Terrain,
+    cells: &RouteCells,
+    crowding: &Crowding,
+    a: (usize, usize),
+    b: (usize, usize),
+) -> Option<Vec<Vec2>> {
+    let (start, goal) = (roads::cell_world(a.0, a.1), roads::cell_world(b.0, b.1));
+    let extra = |index: usize, p: Vec2| {
+        let mut cost = 0.0;
+        // Free near this leg's own ends, where it must meet its
+        // neighbours anyway.
+        if crowding.is_near(p)
+            && p.distance(start) > CROWDING_RADIUS
+            && p.distance(goal) > CROWDING_RADIUS
+        {
+            cost += CROWDING_COST;
+        }
+        // A river is crossed where the lap must, square on, rather than
+        // followed down its channel: every cell of one costs as a lake's.
+        if cells.height(index) < WATER_LEVEL + 0.5 || terrain.near_river(p, 6.0) {
+            cost += 40.0;
+        }
+        // Mountain country: the grade limit alone lets a leg switchback
+        // up a massif, which stacks the lap on top of itself.
+        cost + cells.massif(index) * MOUNTAIN_COST
+    };
+    let (path, _) = roads::astar_with(cells, &RACE, a, b, &extra)?;
+    Some(path.iter().map(|&(x, z)| roads::cell_world(x, z)).collect())
 }
 
 /// Removes out-and-back spikes where two legs meet: wherever the loop

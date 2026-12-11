@@ -34,6 +34,10 @@ const AMBER: Vec3 = Vec3::new(1.0, 0.62, 0.12);
 pub(crate) fn build(batch: &mut Batcher, terrain: &Terrain) {
     let structures = terrain.structures();
     for structure in &structures.list {
+        if structure.is_underpass() {
+            // Its deck and piers are its overpass's.
+            continue;
+        }
         if structure.is_tunnel() {
             tunnel::build(batch, terrain, structure);
         } else if structure.is_jump() {

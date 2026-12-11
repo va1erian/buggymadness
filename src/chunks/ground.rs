@@ -257,15 +257,15 @@ impl<'a> Ground<'a> {
         vertex
     }
 
-    /// The natural ground under a stamp - a tunnel's hill, the valley floor
-    /// under a bridge (`ribbon::Kind::Cover`): [`Self::vertex_at`] for open
-    /// ground, reading the ground's own height and normal rather than the
-    /// overlay's.
+    /// The ground drawn under a stamp - a tunnel's hill, the valley floor
+    /// under a bridge, the lower road under an overpass
+    /// (`ribbon::Kind::Cover`): [`Self::vertex_at`] for open ground, reading
+    /// [`Terrain::cover_height`] rather than the stamped height.
     pub(super) fn natural_at(&self, column: f32, row: f32) -> Vertex {
         let x = self.origin_x + column * self.cell;
         let z = self.origin_z + row * self.cell;
-        let height = self.terrain.natural_height(x, z);
-        let normal = self.terrain.natural_normal(x, z);
+        let height = self.terrain.cover_height(x, z);
+        let normal = self.terrain.cover_normal(x, z);
         let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
         let tint = if grid == 0 { 1.0 } else { 0.96 };
         let patch = self.terrain.patchiness(x, z);

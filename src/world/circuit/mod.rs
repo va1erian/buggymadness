@@ -9,7 +9,9 @@
 //!
 //! 1. **Shape.** Candidate loops are star-shaped blobs - a circle whose radius
 //!    wobbles with a couple of low harmonics, so no two are the same shape and
-//!    none crosses itself - dropped at seeded spots across the arena.
+//!    none crosses itself - dropped at seeded spots across the arena. Some
+//!    seeds lay out figure eights instead ([`figure_eight`]), which cross
+//!    themselves exactly once, on a bridge.
 //! 2. **Pre-score.** Each candidate's outline is sampled for what a lap round
 //!    it would cross: open water (bad), steep ground (bad), and how many
 //!    different biome provinces it passes through (good - a lap should be a
@@ -40,6 +42,7 @@ use crate::terrain::Terrain;
 
 mod dirt;
 pub(crate) mod features;
+pub(crate) mod figure_eight;
 mod routing;
 pub(crate) use dirt::*;
 pub(crate) use features::Zone;
@@ -183,12 +186,16 @@ pub(crate) fn biome_tour(terrain: &Terrain, points: &[Vec2], min_run: f32) -> (u
 /// Cheap score of a candidate's outline - higher is better. `None` if it
 /// strays outside the area the routing grid can reach.
 fn prescore(terrain: &Terrain, shape: &Shape) -> Option<f32> {
+    prescore_outline(terrain, &shape.outline(240))
+}
+
+/// [`prescore`], of any closed outline.
+fn prescore_outline(terrain: &Terrain, outline: &[Vec2]) -> Option<f32> {
     let half = (ROUTE_RESOLUTION as f32 / 2.0 - EDGE_MARGIN_CELLS as f32 - 4.0) * ROUTE_SPACING;
-    let outline = shape.outline(240);
     let mut wet = 0usize;
     let mut steep = 0.0f32;
     let mut mountain = 0.0f32;
-    for p in &outline {
+    for p in outline {
         if p.x.abs() > half || p.y.abs() > half {
             return None;
         }
@@ -203,7 +210,7 @@ fn prescore(terrain: &Terrain, shape: &Shape) -> Option<f32> {
     // A lap over a massif cannot hold the race grade, and the outline's own
     // slope samples miss it on the gentle uplift below the ridges.
     let mountain = mountain / outline.len() as f32;
-    let (biomes, changes) = biome_tour(terrain, &outline, 120.0);
+    let (biomes, changes) = biome_tour(terrain, outline, 120.0);
     Some(
         biomes as f32 * 3.0 + changes.min(8) as f32 * 0.5
             - wet * 40.0
@@ -250,6 +257,11 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
     let Some(route) = Route::new(points.to_vec(), true) else {
         return f32::NEG_INFINITY;
     };
+    score_lap(terrain, points, &route, route.closest_approach())
+}
+
+/// [`final_score`], given how close two separate stretches of it come.
+fn score_lap(terrain: &Terrain, points: &[Vec2], route: &Route, approach: f32) -> f32 {
     let length = route.length();
     let (biomes, changes) = biome_tour(terrain, points, TOUR_MIN_RUN);
     let mut wet = 0.0;
@@ -261,7 +273,6 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
         }
         s += 5.0;
     }
-    let approach = route.closest_approach();
     let mut score = biomes as f32 * 3.0 + changes.min(10) as f32 * 0.4;
     // A lap is meant to be a tour. Provinces kilometres across make one
     // that stays in a single country far easier to find, so touring three
@@ -285,6 +296,13 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
 /// The circuit's centreline as an unclosed loop of points (the last joins
 /// back to the first), or `None` if no candidate could be routed.
 pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
+    // Some seeds lay out a figure eight, crossing itself once on a bridge;
+    // failing that, they fall back on a blob like any other.
+    if figure_eight::chosen(terrain.seed) {
+        if let Some(points) = figure_eight::generate(terrain) {
+            return Some(points);
+        }
+    }
     let mut rng = Rng::new(terrain.seed ^ SALT);
     let mut shapes: Vec<(f32, Shape)> = (0..CANDIDATES)
         .map(|_| random_shape(&mut rng))

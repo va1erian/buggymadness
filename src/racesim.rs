@@ -46,13 +46,14 @@ pub fn steepest(terrain: &Terrain, route: &crate::route::Route, span: f32) -> (f
         })
     };
     while s < route.length() {
-        let (a, b) = (route.at(s).0, route.at(s + span).0);
+        let ((a, da), (b, db)) = (route.at(s), route.at(s + span));
         if airborne(a) || airborne(b) {
             s += 2.0;
             continue;
         }
-        let grade =
-            (terrain.height(b.x, b.y) - terrain.height(a.x, a.y)).abs() / a.distance(b).max(1e-3);
+        // On the stretch being driven, where the lap passes over itself.
+        let grade = (terrain.road_height(b, db) - terrain.road_height(a, da)).abs()
+            / a.distance(b).max(1e-3);
         if grade > worst.0 {
             worst = (grade, a);
         }

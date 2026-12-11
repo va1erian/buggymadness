@@ -295,11 +295,13 @@ impl Vehicle {
         self.place(terrain, Vec2::new(position.x, position.z), heading);
     }
 
-    /// Puts the buggy down at rest at `position`, facing `heading`.
+    /// Puts the buggy down at rest at `position`, facing `heading` - on the
+    /// road that runs that way, where the lap passes over itself.
     pub fn place(&mut self, terrain: &Terrain, position: Vec2, heading: f32) {
         self.pos.x = position.x;
         self.pos.z = position.y;
-        self.pos.y = terrain.height(position.x, position.y) + 1.6;
+        let facing = Vec2::new(-heading.sin(), -heading.cos());
+        self.pos.y = terrain.road_height(position, facing) + 1.6;
 
         self.rot = Quat::from_rotation_y(heading);
         self.vel = Vec3::ZERO;

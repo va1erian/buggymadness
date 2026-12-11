@@ -11,6 +11,7 @@ use macroquad::math::{Vec2, Vec3};
 use crate::config::{FLAG_PICKUP_HEIGHT, FLAG_PICKUP_RADIUS, JUMP_RUN_UP};
 use crate::route::{self, Route};
 use crate::terrain::Terrain;
+use crate::world::road_geometry::LEVEL_REACH;
 
 /// What the HUD calls the checkpoints.
 pub const TARGET_NOUN: &str = "checkpoint";
@@ -80,6 +81,10 @@ pub struct Course {
     /// up to it - in metres, on two laps' worth of arc length: a car is never
     /// put back down in one, where it could not reach the speed to clear it.
     jumps: Vec<(f32, f32)>,
+    /// The stretches along `route` that ramp up onto and over a crossing's
+    /// deck, where the lap passes over itself, in metres - what a map draws
+    /// over the road beneath.
+    pub over: Vec<(f32, f32)>,
 }
 
 /// How far past a jump's landing a checkpoint is kept, in metres: over the
@@ -106,6 +111,37 @@ fn jump_spans(route: &Route, terrain: &Terrain) -> Vec<(f32, f32)> {
     }
     spans
 }
+
+/// The stretches of `route` over each crossing's deck (see [`Course`]'s
+/// `over`), and both stretches' ramps there on two laps' worth of arc
+/// length, where no checkpoint stands.
+fn level_spans(route: &Route, terrain: &Terrain) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    let length = route.length();
+    let structures = terrain.structures();
+    let (mut over, mut levels) = (Vec::new(), Vec::new());
+    for structure in structures.overpasses().chain(structures.underpasses()) {
+        let ends = structure.sections_ends();
+        let first = route.nearest(ends[0].pos, 0.0, length);
+        if route.at(first).0.distance(ends[0].pos) > 4.0 {
+            continue;
+        }
+        let last = route.nearest(ends[1].pos, first, first + structure.length() + 40.0);
+        let reach = if structure.is_overpass() {
+            over.push((first - OVER_RUN, last + OVER_RUN));
+            LEVEL_REACH
+        } else {
+            0.0
+        };
+        for lap in [0.0, length] {
+            levels.push((lap + first - reach - 10.0, lap + last + reach + 10.0));
+        }
+    }
+    (over, levels)
+}
+
+/// How far past each end of a deck a map draws its stretch over the road
+/// beneath, in metres.
+const OVER_RUN: f32 = 14.0;
 
 /// Arc lengths along `route` of every checkpoint, in order, for a race that
 /// starts at `start_s`.
@@ -159,6 +195,7 @@ impl Course {
     fn on_route(route: Route, terrain: &Terrain) -> Self {
         let start_s = GRID_DEPTH;
         let jumps = jump_spans(&route, terrain);
+        let (over, levels) = level_spans(&route, terrain);
         let flags = checkpoint_stops(&route, start_s)
             .into_iter()
             .map(|s| {
@@ -169,9 +206,14 @@ impl Course {
                     .map(|&(from, to)| (from + JUMP_RUN_UP - 16.0, to + JUMP_FLAG_CLEAR))
                     .find(|&(from, to)| s > from && s < to)
                     .map_or(s, |(_, to)| to);
-                let at = route.at(s).0;
+                // Nor where the lap passes over itself: just past it.
+                let s = levels
+                    .iter()
+                    .find(|&&(from, to)| s > from && s < to)
+                    .map_or(s, |&(_, to)| to);
+                let (at, dir) = route.at(s);
                 Flag {
-                    pos: Vec3::new(at.x, terrain.height(at.x, at.y), at.y),
+                    pos: Vec3::new(at.x, terrain.road_height(at, dir), at.y),
                     split: None,
                     route_s: s,
                 }
@@ -184,13 +226,14 @@ impl Course {
             next: 0,
             start: Vec3::new(
                 start_xz.x,
-                terrain.height(start_xz.x, start_xz.y) + 1.1,
+                terrain.road_height(start_xz, forward) + 1.1,
                 start_xz.y,
             ),
             start_heading: crate::vehicle::heading_towards(forward.x, forward.y),
             route,
             start_s,
             jumps,
+            over,
         }
     }
 
@@ -207,7 +250,7 @@ impl Course {
             crate::vehicle::heading_towards(forward.x, forward.y),
         );
         (
-            Vec3::new(xz.x, terrain.height(xz.x, xz.y) + 1.1, xz.y),
+            Vec3::new(xz.x, terrain.road_height(xz, forward) + 1.1, xz.y),
             heading,
         )
     }

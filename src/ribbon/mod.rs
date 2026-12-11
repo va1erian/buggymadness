@@ -127,6 +127,14 @@ pub struct Ribbon {
     /// carriageway drawn over it at all - the ground under it is all there
     /// is.
     gaps: Vec<bool>,
+    /// Per strip, whether it is the lower stretch where the lap passes
+    /// under itself: its carriageway is drawn as [`Kind::Lower`], at the
+    /// height of the ground under the deck, and its verges give way to the
+    /// upper stretch's.
+    lower: Vec<bool>,
+    /// Per strip, whether it is the upper stretch round such a crossing,
+    /// whose verges the lower stretch's give way to.
+    over: Vec<bool>,
 }
 
 /// Where a point sits on a race ribbon: see [`Ribbon::locate`].
@@ -208,6 +216,10 @@ pub enum Kind {
     /// on), so the arc length a vertex carries never has to jump from the
     /// lap's length back to zero inside one triangle.
     Track(bool),
+    /// The race circuit's carriageway where it passes under itself: drawn
+    /// as a track, at the height of the ground under the deck rather than
+    /// the deck's (see [`Ribbon`]'s `lower`).
+    Lower(bool),
     /// The shoulder and embankment: shaded like terrain, tessellated like the
     /// road (see [`Ribbon`]).
     Bank,

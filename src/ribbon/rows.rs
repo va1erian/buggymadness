@@ -106,6 +106,8 @@ impl Ribbon {
         }
         let covered = vec![false; rows.len()];
         let gaps = vec![false; rows.len()];
+        let lower = vec![false; rows.len()];
+        let over = vec![false; rows.len()];
         Some(Self {
             rows,
             half_width,
@@ -116,7 +118,37 @@ impl Ribbon {
             along,
             covered,
             gaps,
+            lower,
+            over,
         })
+    }
+
+    /// Marks the strips `first..last` of each span of `lower` as the lower
+    /// stretch at a crossing, and of `over` as the upper stretch round it -
+    /// see [`Ribbon`]'s `lower` and `over`.
+    pub fn with_levels(mut self, lower: &[(usize, usize)], over: &[(usize, usize)]) -> Self {
+        let strips = self.lower.len().saturating_sub(1);
+        for (flags, spans) in [(&mut self.lower, lower), (&mut self.over, over)] {
+            for &(first, last) in spans {
+                let last = last.min(strips);
+                if first < last {
+                    flags[first..last].fill(true);
+                }
+            }
+        }
+        self
+    }
+
+    /// Whether the strip from row `row` to the next is the lower stretch at
+    /// a crossing.
+    pub fn is_lower(&self, row: usize) -> bool {
+        self.lower.get(row).copied().unwrap_or(false)
+    }
+
+    /// Whether the strip from row `row` to the next is the upper stretch
+    /// round a crossing.
+    pub fn is_over(&self, row: usize) -> bool {
+        self.over.get(row).copied().unwrap_or(false)
     }
 
     /// Marks the strips `first..last` of each span as covered by a
