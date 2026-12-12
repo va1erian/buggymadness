@@ -293,6 +293,7 @@ impl Game {
         self.course = world.course;
         self.trackside = world.trackside;
         self.townscape = world.townscape;
+        self.renderer.forget_lamps();
         self.chunks = world.near;
         self.chunks.enable_gpu();
         self.chunks_far = world.far;

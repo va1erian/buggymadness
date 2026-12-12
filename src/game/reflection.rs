@@ -151,7 +151,8 @@ impl Game {
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
         if !handheld() {
-            if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
+            if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time, sky.unlit())
+            {
                 self.renderer
                     .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
             }

@@ -252,7 +252,14 @@ impl Structures {
         self.tunnels()
             .filter_map(|t| {
                 let at = t.locate(Vec2::new(p.x, p.z))?;
-                let under = p.y < at.height + TUNNEL_CLEAR && at.lateral.abs() < HALF_WIDTH + 2.0;
+                // A cave's cavern is taller and wider than a lined bore.
+                let (clear, half) = t.cave.as_ref().map_or((TUNNEL_CLEAR, HALF_WIDTH), |c| {
+                    (
+                        c.clear_at(at.s).max(TUNNEL_CLEAR),
+                        c.widest().max(HALF_WIDTH),
+                    )
+                });
+                let under = p.y < at.height + clear && at.lateral.abs() < half + 2.0;
                 under.then(|| shade_inside(at.s.min(t.length() - at.s)))
             })
             .fold(0.0, f32::max)

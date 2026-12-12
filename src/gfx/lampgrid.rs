@@ -53,6 +53,12 @@ impl LampGrid {
 }
 
 impl Renderer {
+    /// Drops the lamps the grid was built from, so the next
+    /// [`Self::place_lamps`] builds it afresh for a new world's.
+    pub fn forget_lamps(&mut self) {
+        self.lamp_grid.source = None;
+    }
+
     /// Keeps the light grid round `eye`. The first time, and for a new
     /// world's `lights`, it is built at once; after that, once the eye has
     /// strayed [`RECENTRE`] from its centre, a new one is built round it on
