@@ -221,7 +221,7 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<(Block, Vec<&GpuMesh>)>,
-        textures: [TextureId; 4],
+        textures: [TextureId; 5],
         whole: bool,
     ) {
         let groups = groups
@@ -241,7 +241,7 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<(Block, Vec<&GpuMesh>)>,
-        textures: [TextureId; 4],
+        textures: [TextureId; 5],
     ) {
         let Some(program) = self.world_behind.as_ref().or(self.world.as_ref()) else {
             return;
@@ -260,7 +260,7 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<Group>,
-        textures: [TextureId; 4],
+        textures: [TextureId; 5],
         whole: bool,
     ) {
         let Some(program) = &self.world else { return };
@@ -290,7 +290,7 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         uniforms: Block,
-        textures: [TextureId; 4],
+        textures: [TextureId; 5],
         placed: impl Iterator<Item = (&'a GpuMesh, Mat4)>,
         whole: bool,
     ) {

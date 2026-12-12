@@ -158,21 +158,30 @@ that matters:
   target's alpha (`gfx::keep_alpha`): a handheld draws straight to the
   screen, and a translucent halo or dust puff must not make it see-through.
   Unlit dust dims with the light it is seen in (`SkyPalette::unlit`).
-- **Lamp light** - the lamps nearest a point 15 m ahead of the eye
-  (`lights::Lamps::nearest`: 8 slots, 4 on a handheld - `Tier::lamp_slots`)
-  light the world shader as point lights: inverse square, eased to nothing
-  at each lamp's reach, no shadows. Each fades out as it nears the distance
-  of the first lamp left out, so pools do not pop as they change places;
-  a loop that stops at `lamp_count` keeps the cost near nothing where no
-  lamp is near. Street lamps pool on the street at night, tunnel lamps
-  light the lining and the road day and night. Array uniforms are written
+- **Lamp light** - every lamp lights the world shader, through a light
+  grid (`lightgrid`): forward shading clustered in world space, on the
+  ground plane. Around the camera, 160 x 160 cells of 6 m (960 m across)
+  each list the lamps whose reach touches them - up to 8, or 4 on a
+  handheld (`Tier::grid_slots`), keeping those that light the cell most
+  when more crowd in - packed into an RGBA8 texture (`lamp_grid`): two
+  texels a lamp, its position against the cell's centre and its height in
+  sixteen bits, then its light, reach and whether it is switched. A pixel
+  reads only its own cell's list and stops at the first empty slot, so it
+  pays for the lamps near it, however many the world holds, and with no
+  ranking by distance no lamp pops in or out. Lamp light is inverse
+  square, eased to nothing at each lamp's reach, with no shadows. The grid
+  is built again round the camera on another thread once it has strayed
+  80 m from the centre (`Renderer::place_lamps`), and lamp light fades out
+  from 330 to 380 m, inside what the old grid still covers, so the swap
+  cannot be seen. No deferred pass: GLES2 has no multiple render targets,
+  and a handheld cannot afford the extra passes. Array uniforms are written
   `name[n]` in a retained layout (`gpu::block::split_array`).
-- **Headlights** - the cars' headlights take the first lamp slots as
-  spot lights (`lights::Beam`: a direction and a cone in `lamp_aim`, and a
-  gentler falloff in `lamp_colour.w`, a lens throwing light far): the
-  player's always, and on eight-slot tiers the two rivals nearest it too.
-  They come on with the street lamps at dusk and in tunnels whatever the
-  hour; the nearest lamps fill the slots they leave.
+- **Headlights** - the cars' headlights move, so they are uniforms
+  rather than grid entries (`lights::Beams`, `beam_*`): spot lights with a
+  direction and a cone, and a gentler falloff, a lens throwing light far.
+  The player's always, and the two rivals nearest it too except on a
+  handheld (`Tier::beam_slots`). They come on with the street lamps at
+  dusk and in tunnels whatever the hour.
 - **Eye adaptation** - the exposure moves towards a target each frame
   (`gfx::exposure_target`, `Renderer::adapt_exposure`), evenly in stops:
   slowly when it opens up into the dark (1.4 s), quickly when it closes

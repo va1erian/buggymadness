@@ -15,11 +15,12 @@ use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
 use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_LEVEL};
-use crate::lights::LAMP_SLOTS;
+use crate::lights::BEAM_SLOTS;
 use crate::terrain::Terrain;
 
 mod adapt;
 mod daylight;
+mod lampgrid;
 mod lighting;
 mod materials;
 mod meshes;
@@ -142,8 +143,10 @@ pub struct Renderer {
     exposure: f32,
     /// Whether `exposure` has had a target yet: the first is taken at once.
     exposure_settled: bool,
-    /// The lamps lighting this frame - see [`Renderer::set_lamps`].
-    lamps: crate::lights::Lamps,
+    /// The headlights lighting this frame - see [`Renderer::set_beams`].
+    beams: crate::lights::Beams,
+    /// Every lamp's light, round the camera - see [`Renderer::place_lamps`].
+    lamp_grid: lampgrid::LampGrid,
     world: Option<Material>,
     depth: Option<Material>,
     sky: Option<Material>,
@@ -253,7 +256,8 @@ impl Renderer {
             tier,
             exposure: EXPOSURE,
             exposure_settled: false,
-            lamps: Default::default(),
+            beams: Default::default(),
+            lamp_grid: lampgrid::LampGrid::new(tier.grid_slots()),
             world: build_world_material(),
             depth: build_depth_material(),
             sky: build_sky_material(),
@@ -296,25 +300,25 @@ impl Renderer {
         }
     }
 
-    /// Sets the lamps that light the frame, before any pass binds them.
-    pub fn set_lamps(&mut self, lamps: crate::lights::Lamps) {
-        self.lamps = lamps;
+    /// Sets the headlights that light the frame, before any pass binds them.
+    pub fn set_beams(&mut self, beams: crate::lights::Beams) {
+        self.beams = beams;
     }
 
-    /// The lamps, flattened for the shader: positions and reaches,
-    /// colours and aims, `LAMP_SLOTS` of each.
-    fn lamp_floats(&self) -> [[f32; 4 * LAMP_SLOTS]; 3] {
-        let flat = |v: &[Vec4; LAMP_SLOTS]| {
-            let mut out = [0.0; 4 * LAMP_SLOTS];
+    /// The headlights, flattened for the shader: positions and reaches,
+    /// colours and aims, `BEAM_SLOTS` of each.
+    fn beam_floats(&self) -> [[f32; 4 * BEAM_SLOTS]; 3] {
+        let flat = |v: &[Vec4; BEAM_SLOTS]| {
+            let mut out = [0.0; 4 * BEAM_SLOTS];
             for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(v) {
                 *chunk = v.to_array();
             }
             out
         };
         [
-            flat(&self.lamps.pos),
-            flat(&self.lamps.colour),
-            flat(&self.lamps.aim),
+            flat(&self.beams.pos),
+            flat(&self.beams.colour),
+            flat(&self.beams.aim),
         ]
     }
 

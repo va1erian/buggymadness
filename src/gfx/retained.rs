@@ -249,13 +249,15 @@ impl Renderer {
             .f3(self.water_box)
     }
 
-    /// The shadow map and detail textures the retained world shader samples.
-    fn world_textures(&self) -> [TextureId; 4] {
+    /// The shadow map, the detail textures and light grid the retained world
+    /// shader samples.
+    fn world_textures(&self) -> [TextureId; 5] {
         [
             self.shadow_map.texture.raw_miniquad_id(),
             self.detail.ground.raw_miniquad_id(),
             self.detail.rock.raw_miniquad_id(),
             self.detail.cave.raw_miniquad_id(),
+            self.lamp_grid.texture.raw_miniquad_id(),
         ]
     }
 
@@ -271,7 +273,7 @@ impl Renderer {
         palette: &SkyPalette,
         fog_range: Vec2,
     ) -> crate::gpu::Block {
-        let [lamp_pos, lamp_colour, lamp_aim] = self.lamp_floats();
+        let [beam_pos, beam_colour, beam_aim] = self.beam_floats();
         crate::gpu::Block::default()
             .mat4(self.projection)
             .mat4(Mat4::IDENTITY)
@@ -295,9 +297,10 @@ impl Renderer {
             .f1(self.clip_height)
             .f1(self.exposure)
             .f1(palette.lamps_on)
-            .floats(&lamp_pos)
-            .floats(&lamp_colour)
-            .floats(&lamp_aim)
-            .f1(self.lamps.count as f32)
+            .floats(&beam_pos)
+            .floats(&beam_colour)
+            .floats(&beam_aim)
+            .f1(self.beams.count as f32)
+            .f2(self.lamp_grid.origin)
     }
 }

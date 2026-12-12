@@ -95,7 +95,8 @@ pub fn world_fragment() -> String {
 }
 
 fn fragment(discards: &str) -> String {
-    let lamps = lamps(crate::gfx::tier().lamp_slots());
+    let tier = crate::gfx::tier();
+    let lamps = beams(tier.beam_slots()) + &lamp_grid(tier.grid_slots());
     format!(
         r#"#version 100
 precision highp float;
@@ -435,7 +436,7 @@ void main() {{{discards}
     float specular = pow(max(dot(normal, half_vector), 0.0), 48.0)
                    * specular_strength * v_gloss * step(0.001, lambert);
 
-    vec3 lit = albedo * (ambient + sun_color * lambert * shadow + lamp_light(v_world, normal))
+    vec3 lit = albedo * (ambient + sun_color * lambert * shadow + beam_light(v_world, normal) + grid_light(v_world, normal))
              + sun_color * specular * shadow;
 
     // Window glass reflecting the sky, brighter where the sun reaches it.

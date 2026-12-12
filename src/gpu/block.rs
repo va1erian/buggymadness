@@ -10,6 +10,7 @@ pub(super) const WORLD_SAMPLERS: &[&str] = &[
     "ground_tex",
     "rock_tex",
     "cave_tex",
+    "lamp_grid",
 ];
 
 /// Uniforms of the retained world pipeline, in block order. The vertex
@@ -37,11 +38,12 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("clip_height", UniformType::Float1),
     ("exposure", UniformType::Float1),
     ("lamps_on", UniformType::Float1),
-    // Arrays of `lights::LAMP_SLOTS`, by the count after the name.
-    ("lamp_pos[8]", UniformType::Float4),
-    ("lamp_colour[8]", UniformType::Float4),
-    ("lamp_aim[8]", UniformType::Float4),
-    ("lamp_count", UniformType::Float1),
+    // Arrays of `lights::BEAM_SLOTS`, by the count after the name.
+    ("beam_pos[4]", UniformType::Float4),
+    ("beam_colour[4]", UniformType::Float4),
+    ("beam_aim[4]", UniformType::Float4),
+    ("beam_count", UniformType::Float1),
+    ("lamp_grid_origin", UniformType::Float2),
     ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),
 ];

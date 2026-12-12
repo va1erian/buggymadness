@@ -239,11 +239,13 @@ impl Renderer {
         world.set_uniform("clip_height", self.clip_height);
         world.set_uniform("exposure", self.exposure);
         world.set_uniform("lamps_on", palette.lamps_on);
-        let [lamp_pos, lamp_colour, lamp_aim] = self.lamp_floats();
-        world.set_uniform_array("lamp_pos", &lamp_pos);
-        world.set_uniform_array("lamp_colour", &lamp_colour);
-        world.set_uniform_array("lamp_aim", &lamp_aim);
-        world.set_uniform("lamp_count", self.lamps.count as f32);
+        let [beam_pos, beam_colour, beam_aim] = self.beam_floats();
+        world.set_uniform_array("beam_pos", &beam_pos);
+        world.set_uniform_array("beam_colour", &beam_colour);
+        world.set_uniform_array("beam_aim", &beam_aim);
+        world.set_uniform("beam_count", self.beams.count as f32);
+        world.set_uniform("lamp_grid_origin", self.lamp_grid.origin);
+        world.set_texture("lamp_grid", self.lamp_grid.texture.clone());
         // Scaled to the shadow map's *actual* texel size this frame - see
         // `shadow_extent`'s doc comment - so the offset stays about a texel
         // wide however the volume is configured, including a live-tuned one.

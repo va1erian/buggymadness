@@ -50,7 +50,7 @@ use cave::CAVE;
 pub use depth::{depth_fragment, DEPTH_VERTEX};
 pub use display::{direct, to_display};
 use facade::FACADE;
-use lighting::lamps;
+use lighting::{beams, lamp_grid};
 pub use post::{BLUR_FRAGMENT, BRIGHT_FRAGMENT, COMPOSITE_FRAGMENT, POST_VERTEX};
 pub use river::{river_fragment, river_vertex};
 use shadow::SHADOW;

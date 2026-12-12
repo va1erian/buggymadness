@@ -114,14 +114,24 @@ impl Tier {
         }
     }
 
-    /// How many lamps light a pixel at most - see `shaders::LAMPS`. Each
-    /// is a few instructions on every lit pixel near one, which a
-    /// handheld's GPU feels.
-    pub fn lamp_slots(self) -> usize {
+    /// How many cars' headlights light the scene - see
+    /// `shaders::lighting::beams`. Each is a few instructions on every lit
+    /// pixel, which a handheld's GPU feels: there only the player's.
+    pub fn beam_slots(self) -> usize {
+        if self.is_handheld() {
+            1
+        } else {
+            3
+        }
+    }
+
+    /// How many lamps may light one cell of the light grid - see
+    /// `lightgrid`. A pixel reads two texels for each lamp its cell lists.
+    pub fn grid_slots(self) -> usize {
         if self.is_handheld() {
             4
         } else {
-            crate::lights::LAMP_SLOTS
+            8
         }
     }
 

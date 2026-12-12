@@ -111,14 +111,14 @@ impl Game {
         let cover = self.terrain.structures().tunnel_cover(camera3d.position);
         let target = gfx::exposure_target(&sky, cover);
         self.renderer.adapt_exposure(target, get_frame_time());
-        // The lamps round what the camera looks at, a little ahead of it.
-        let ahead =
-            camera3d.position + (camera3d.target - camera3d.position).normalize_or_zero() * 15.0;
-        let slots = gfx::tier().lamp_slots();
-        let beams = self.headlights(sky.lamps_on.max(cover), slots / 4);
-        let lights = self.townscape.lights();
-        let lamps = crate::lights::Lamps::nearest(lights, &beams, ahead, slots, sky.lamps_on);
-        self.renderer.set_lamps(lamps);
+        // The cars' headlights, and every lamp round the camera.
+        let slots = gfx::tier().beam_slots();
+        let beams = self.headlights(sky.lamps_on.max(cover), slots);
+        self.renderer.set_beams(crate::lights::Beams::pack(&beams));
+        perf::time("lamps", || {
+            let lights = self.townscape.lights();
+            self.renderer.place_lamps(lights, camera3d.position)
+        });
         // Every car is built once a frame and shared by all three passes.
         if self.buggy_models.is_none() && self.renderer.retained_available() {
             self.buggy_models = render::BuggyModels::upload();
