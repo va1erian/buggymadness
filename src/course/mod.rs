@@ -148,8 +148,28 @@ fn level_spans(route: &Route, terrain: &Terrain) -> (Vec<Span>, Vec<Span>) {
         if route.at(first).0.distance(ends[0].pos) > 4.0 {
             continue;
         }
-        let last = route.nearest(ends[1].pos, first, first + structure.length() + 40.0);
+        let mut last = route.nearest(ends[1].pos, first, first + structure.length() + 40.0);
+        let mut first = first;
         let reach = if structure.is_overpass() {
+            // A deck carried on as a viaduct is drawn over the road beneath
+            // only where it passes over it, and keeps its checkpoints off
+            // only round there.
+            let under: Vec<Vec2> = structures
+                .underpasses()
+                .flat_map(|u| u.sections.iter().map(|s| s.pos))
+                .collect();
+            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            let mut s = first - OVER_RUN;
+            while s <= last + OVER_RUN {
+                if over_the_road(route.at(s).0, &under) {
+                    lo = lo.min(s);
+                    hi = hi.max(s);
+                }
+                s += 2.0;
+            }
+            if lo <= hi {
+                (first, last) = (lo + OVER_RUN, hi - OVER_RUN);
+            }
             over.push((first - OVER_RUN, last + OVER_RUN));
             LEVEL_REACH
         } else {
@@ -165,6 +185,12 @@ fn level_spans(route: &Route, terrain: &Terrain) -> (Vec<Span>, Vec<Span>) {
 /// How far past each end of a deck a map draws its stretch over the road
 /// beneath, in metres.
 const OVER_RUN: f32 = 14.0;
+
+/// Whether a point of a deck is near enough the road beneath (`under`, its
+/// points) for a map to draw it over that road.
+pub(crate) fn over_the_road(p: Vec2, under: &[Vec2]) -> bool {
+    under.iter().any(|q| q.distance(p) < 30.0)
+}
 
 /// Arc lengths along `route` of every checkpoint, in order, for a race that
 /// starts at `start_s`.

@@ -60,6 +60,11 @@ impl Structure {
     }
 }
 
+/// How far past an overpass's footprint [`Structures::beside_deck`] reaches,
+/// in metres: a little more than the ground drawn under the deck overshoots
+/// it by where the two are interpolated differently.
+const BESIDE_DECK: f32 = 1.5;
+
 /// A run of the circuit's cross-sections, first and last.
 pub(crate) type SectionSpan = (usize, usize);
 
@@ -102,6 +107,18 @@ impl Structures {
                     .underpasses()
                     .filter_map(along)
                     .any(|under| under > along(deck).unwrap_or(0.0))
+        })
+    }
+
+    /// Whether `p` lies just past an overpass's footprint, within
+    /// [`BESIDE_DECK`] of its edge or ends.
+    pub(crate) fn beside_deck(&self, p: Vec2) -> bool {
+        self.overpasses().any(|deck| {
+            deck.locate(p).is_some_and(|at| {
+                at.s >= -BESIDE_DECK
+                    && at.s <= deck.length() + BESIDE_DECK
+                    && at.lateral.abs() <= at.extent + BESIDE_DECK
+            })
         })
     }
 

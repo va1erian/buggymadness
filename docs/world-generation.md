@@ -653,14 +653,28 @@ on top. So the overlay holds the deck there, and `Terrain::cover_height`
 reads the road under it; `ground`, `ground_normal` and `ground_surface` pick
 one or the other by the body's height, as they do over a tunnel, and
 `Terrain::road_height(p, dir)` picks by heading for placing a car or a gate.
+The deck runs on from the crossing as a viaduct for as long as the upper
+stretch stands 5 m or more over the ground (`BRIDGE_DROP`, as for a
+bridge) or over the lower road's cutting, whose banks are taken to rise
+at the stamp's steepest slope from just past its edge - up to `DECK_REACH`
+(800 m) either way. No other structure may be planned there, so without
+it a stretch on a tall fill would be an earth bank the lower road cuts
+through in a slot no wider than its own stamp, a sheer wall either side
+as tall as the fill; and a lower road in a deep cutting would meet the
+upper stretch's corridor beside a short deck in a wall as deep as the
+cutting. The viaduct stands on evenly spaced piers clear of the lower
+road. Under the deck the ground drawn is kept below the slab, and just
+past its footprint (where the ground drawn under it can land a hair
+outside) it is the stamped ground beside it, not the natural ground.
 The lower stretch is an **underpass**, listed so it is kept clear of
 furniture and scenery but with no works of its own. The deck is drawn like
 any bridge, with three pier columns on each side standing 2.25 m clear of
 the lower road's edge; its parapets stand at the deck's height, so a car underneath
 meets none. The ribbon draws the lower carriageway at its own height
 (`ribbon::Kind::Lower`) and shaded under the deck, with the deck's banks
-left out over it. No checkpoint gate stands within reach of either pass, the
-minimap and the second screen draw the upper stretch over the lower, and the
+left out over it. No checkpoint gate stands within reach of either pass
+where they cross, the minimap and the second screen draw the upper stretch
+over the lower (only there, however far the viaduct runs), and the
 chase camera keeps under the soffit. `--structure-stats` lists each crossing
 with `--spawn-at` commands from above, from below, under the deck and
 driving in on each level.

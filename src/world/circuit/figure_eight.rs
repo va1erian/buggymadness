@@ -255,7 +255,7 @@ fn keeps_crossing(terrain: &Terrain, points: &[Vec2]) -> bool {
     });
     clear(crossing.point)
         && ring.into_iter().all(clear)
-        && crate::world::road_geometry::plan_levels(&sections).is_some()
+        && crate::world::road_geometry::plan_levels(terrain, &sections).is_some()
 }
 
 /// Whether the ground at `p` can carry a crossing's arm: dry, clear of a

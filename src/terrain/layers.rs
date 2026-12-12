@@ -22,6 +22,10 @@ pub(crate) const HILL_REACH: f32 = 2.0;
 /// below, in metres: just past the slab's depth.
 const DECK_REACH: f32 = crate::world::structures::DECK_DEPTH + 0.2;
 
+/// How far under a deck's road the ground drawn beneath it stays at most, in
+/// metres: just past the slab's depth.
+const SOFFIT_CLEAR: f32 = crate::world::structures::DECK_DEPTH + 0.1;
+
 impl Terrain {
     /// If a body at height `y` over `(x, z)` stands on the ground drawn
     /// rather than the stamped one, that ground's height.
@@ -46,10 +50,19 @@ impl Terrain {
     /// The ground drawn over or under `structure` at `(x, z)`: the natural
     /// ground, but for under an overpass's deck, where it is the lower road
     /// and its cutting.
+    ///
+    /// Under a deck it is kept below the slab, so where the deck's end
+    /// meets a bank higher than itself the bank does not show through it.
     fn cover_of(&self, structure: &Structure, x: f32, z: f32) -> f32 {
         let natural = self.natural_height(x, z);
         match &structure.lower {
-            Some(lower) => lower.height(natural, x, z),
+            Some(lower) => {
+                let ground = lower.height(natural, x, z);
+                match structure.locate(Vec2::new(x, z)) {
+                    Some(at) => ground.min(at.height - SOFFIT_CLEAR),
+                    None => ground,
+                }
+            }
             None => natural,
         }
     }
@@ -59,8 +72,14 @@ impl Terrain {
     /// under a bridge, the lower road under an overpass's deck - and the
     /// natural ground anywhere else.
     pub fn cover_height(&self, x: f32, z: f32) -> f32 {
-        match self.structures.footprint(Vec2::new(x, z)) {
+        let p = Vec2::new(x, z);
+        match self.structures.footprint(p) {
             Some(structure) => self.cover_of(structure, x, z),
+            // The ground drawn under a deck reaches its footprint's edge,
+            // where it may land a hair outside: next to a deck the ground is
+            // the stamped one - the lower road's cutting - and not the
+            // natural ground, which there can stand metres over it.
+            None if self.structures.beside_deck(p) => self.height(x, z),
             None => self.natural_height(x, z),
         }
     }
