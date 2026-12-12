@@ -249,11 +249,12 @@ impl Renderer {
     }
 
     /// The shadow map and detail textures the retained world shader samples.
-    fn world_textures(&self) -> [TextureId; 3] {
+    fn world_textures(&self) -> [TextureId; 4] {
         [
             self.shadow_map.texture.raw_miniquad_id(),
             self.detail.ground.raw_miniquad_id(),
             self.detail.rock.raw_miniquad_id(),
+            self.detail.cave.raw_miniquad_id(),
         ]
     }
 

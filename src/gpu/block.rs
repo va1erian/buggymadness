@@ -3,6 +3,15 @@
 use macroquad::prelude::*;
 use macroquad::window::miniquad::UniformType;
 
+/// Textures of the retained world pipeline, in binding order.
+pub(super) const WORLD_SAMPLERS: &[&str] = &[
+    "Texture",
+    "shadow_map",
+    "ground_tex",
+    "rock_tex",
+    "cave_tex",
+];
+
 /// Uniforms of the retained world pipeline, in block order. The vertex
 /// stage's come first; see `shaders::world_vertex_retained`.
 pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[

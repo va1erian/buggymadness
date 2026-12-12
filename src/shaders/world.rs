@@ -114,6 +114,7 @@ uniform sampler2D Texture;
 uniform sampler2D shadow_map;
 uniform sampler2D ground_tex;
 uniform sampler2D rock_tex;
+uniform sampler2D cave_tex;
 uniform float track_start;
 uniform vec3 track_grid;
 
@@ -141,6 +142,7 @@ uniform float facade;
 {NOISE}
 {AERIAL}
 {FACADE}
+{CAVE}
 
 /// Asphalt's aggregate at `p`, as a factor on its tone, and the bump it
 /// gives where `bumps` - the circuit's surface, and the towns' streets'.
@@ -157,44 +159,7 @@ float asphalt_grain(highp vec2 p, bool bumps, out vec2 bump) {{
     return 0.78 + 0.5 * agg.g;
 }}
 
-/// Percentage-closer filtering over a widely spaced 3x3 grid of taps.
-///
-/// A 3x3 kernel on a shadow map this size still shows the texel grid on the
-/// long shadows a low sun throws; widening the kernel and spreading the taps
-/// over a couple of texels each turns that staircase into a soft edge.
-float shadow_factor(vec3 surface_normal) {{
-    vec3 projected = v_light_space.xyz / v_light_space.w;
-    vec2 uv = projected.xy * 0.5 + 0.5;
-    float depth = projected.z * 0.5 + 0.5;
-
-    // Outside the shadow map, or past the far plane: fully lit. The baked
-    // terrain shadowing covers everything beyond this volume.
-    if (uv.x < 0.005 || uv.x > 0.995 || uv.y < 0.005 || uv.y > 0.995 || depth > 1.0) {{
-        return 1.0;
-    }}
-
-    // A small constant bias is enough now that the lookup is normal-offset.
-    float bias = 0.0009;
-
-    // Nine taps, spread wider than a 3x3 block so the edge stays soft: about
-    // as smooth as the 5x5 kernel this replaced, at a third of the fetches.
-    float lit = 0.0;
-    for (int y = -1; y <= 1; y++) {{
-        for (int x = -1; x <= 1; x++) {{
-            vec2 tap = uv + vec2(float(x), float(y)) * shadow_texel * 2.4;
-            float occluder = unpack_depth(texture2D(shadow_map, tap).rg);
-            lit += (depth - bias > occluder) ? 0.0 : 1.0;
-        }}
-    }}
-    lit /= 9.0;
-
-    // Fade the map out at its edges so the boundary of the shadow volume is not
-    // a visible line across the ground.
-    vec2 edge = abs(uv - 0.5) * 2.0;
-    float falloff = 1.0 - smoothstep(0.80, 0.98, max(edge.x, edge.y));
-    return mix(1.0, lit, falloff);
-}}
-
+{SHADOW}
 void main() {{{discards}
     // A race-track vertex's colour carries data, not paint (curvature in
     // green, its dirt share in alpha): its plain colour is asphalt blending
@@ -209,6 +174,11 @@ void main() {{{discards}
     // Baked terrain lighting, defaulting to fully open on non-terrain meshes.
     float sky_visibility = v_baked.x;
     float sun_visibility = v_baked.y;
+    // Cave rock sees no sun, and flags itself with a negative one - see
+    // `civil::cave`. Its texture shades the baked lamp light too.
+    bool cave = sun_visibility < -0.5;
+    sun_visibility = max(sun_visibility, 0.0);
+    vec3 glow_tint = vec3(1.0);
 
     // The mesher's own road-corridor material code, packed into the
     // vertex's alpha - see `road_geometry::material_code`'s doc comment for
@@ -240,7 +210,10 @@ void main() {{{discards}
     // A building surface with a facade code; anything else drawn with the
     // towns (pavements, lamps) keeps the ordinary detail below.
     float code = floor(v_color.a * 20.0 + 0.5);
-    if (facade > 0.5 && code < 19.5 && v_emissive < 0.5) {{
+    if (cave && detail_strength > 0.002) {{
+        glow_tint = cave_rock(v_world, normal);
+        albedo *= glow_tint;
+    }} else if (facade > 0.5 && code < 19.5 && v_emissive < 0.5) {{
         facade_shade(code, v_track, view, albedo, normal, facade_glow);
         if (abs(code - 8.0) < 0.5) {{
             // Glass carries its UV in `texcoord`, not baked lighting - the
@@ -463,8 +436,9 @@ void main() {{{discards}
     // Window glass reflecting the sky, brighter where the sun reaches it.
     lit += facade_glow * mix(0.6, 1.0, shadow);
 
-    // Emissive surfaces ignore all of that and show their own colour.
-    lit = mix(lit, v_color.rgb, v_emissive);
+    // Emissive surfaces ignore all of that and show their own colour - cave
+    // rock's still shaded by its texture.
+    lit = mix(lit, v_color.rgb * glow_tint, v_emissive);
 
     vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
                                      fog_range, fog_color.rgb, sun_direction, sun_color);

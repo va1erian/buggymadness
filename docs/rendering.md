@@ -31,13 +31,15 @@ that matters:
   [miniscent](https://github.com/va1erian/miniscent) texture generator:
   each texture is a plain-text recipe
   ([`assets/textures/ground.recipe`](../assets/textures/ground.recipe),
-  [`rock.recipe`](../assets/textures/rock.recipe)) that stacks tiling
+  [`rock.recipe`](../assets/textures/rock.recipe),
+  [`cave.recipe`](../assets/textures/cave.recipe)) that stacks tiling
   operators (gradient fBm, ridged and stretched noise, Worley F1, cell edges
   and per-cell shade, warps, remaps and merges), interpreted by
   [`src/texgen/recipe.rs`](../src/texgen/recipe.rs), whose module doc lists
   the language. They bake into two 256x256 RGBA textures at start-up - *ground* (soil grain, grass tufts,
   pebbles, dried-mud cracks) and *rock* (strata, asphalt aggregate, sand
-  ripples, stains) - uploaded mipmapped with repeat wrapping. The world shader
+  ripples, stains) - and a 128x128 *cave* one (see "Caves and rock bores"),
+  uploaded mipmapped with repeat wrapping. The world shader
   mixes channels per material: grass, bare earth, sand (the dune archetype's
   weight rides in the vertex's material code), rock strata projected from the
   side on steep faces, gravel on network roads, the circuit's asphalt grain
@@ -379,6 +381,26 @@ of a vertex's own colour the world shader mixes over its lit one, the same
 flag a fully emissive lamp sets to 1. Its baked sky is 0.08 inside and 0.4 in
 the lined stubs (the lining's own), and its sun 0, so no daylight reaches in;
 the road through it keeps the tunnel's shade by arc length as before.
+
+The rock - walls, floor, pillars - is textured with miniscent's own rock
+material, the one its voxel caves are carved in (`assets/textures/rock.mst`
+there), ported to a recipe here as
+[`cave.recipe`](../assets/textures/cave.recipe): two scales of noise and
+ridges through them make a height, which its colour follows (miniscent's
+`0.3..0.65` grey ramp, warmed). miniscent lights it through a normal map;
+the light baked in a cave has no direction, so the recipe bakes the relief
+instead, as the height lit from above (`warp` reads the height a texel and a
+half up). Surface nets have no UVs, so `shaders::cave` projects the texture
+along the three world axes (4.5 m a tile) and blends them by the normal,
+sharpened - in world space, so slabs meet with no seam. Up a wall, the
+texture's `v` is world up, so the relief reads as lit from above. Its
+factor, about 1 on average, multiplies both the rock's colour and the
+lamp light baked into it (otherwise the emissive mix would show the flat
+vertex colour wherever a lamp reaches). The rock asks for it with a baked
+sun visibility of -1, which the shader reads back as 0. Three taps per
+pixel: standing in seed 389053989's middle chamber, `VSYNC=0 PERF_LOG=1`
+alternated twice, frame time was 1.94-2.07 ms before and 1.99-2.04 ms after,
+CPU draw 1.02-1.05 ms against 1.05 ms.
 
 ## The second screen's course map
 

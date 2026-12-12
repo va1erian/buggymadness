@@ -6,6 +6,10 @@
 //! colour (the world shader mixes `normal.w` of a vertex's own colour over
 //! its lit one), and almost no sky and no sun - daylight comes no further
 //! than the lined stub behind each portal.
+//!
+//! The rock is textured in the world shader with miniscent's rock (see
+//! `shaders::cave`), which it asks for with a sun visibility of
+//! [`CAVE_ROCK`]: it would be `0` anyway.
 
 use macroquad::models::Vertex;
 
@@ -22,6 +26,9 @@ mod tests;
 /// Sky a cave's rock still sees, deep inside and at the stubs.
 const SKY_DEEP: f32 = 0.08;
 const SKY_STUB: f32 = 0.4;
+/// The sun visibility that marks a vertex as cave rock for the world shader,
+/// which reads it as none.
+const CAVE_ROCK: f32 = -1.0;
 /// Most of a vertex's colour the baked light may take over.
 const MOST_GLOW: f32 = 0.7;
 
@@ -104,7 +111,7 @@ fn rock(
             world.y,
             world.z,
             sky,
-            0.0,
+            CAVE_ROCK,
             Color::new(colour.x.min(1.0), colour.y.min(1.0), colour.z.min(1.0), 1.0),
         );
         vertex.normal = normal.extend(glow);

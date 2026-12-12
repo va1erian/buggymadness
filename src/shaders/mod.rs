@@ -33,21 +33,25 @@
 //!   stands between it and the sun. Both default to 1 (open and lit) on meshes
 //!   that are not part of the terrain.
 
+mod cave;
 mod depth;
 mod display;
 mod facade;
 mod post;
 mod river;
+mod shadow;
 mod sky;
 mod water;
 mod world;
 mod world_retained;
 
+use cave::CAVE;
 pub use depth::{depth_fragment, DEPTH_VERTEX};
 pub use display::{to_display, DIRECT};
 use facade::FACADE;
 pub use post::{BLUR_FRAGMENT, BRIGHT_FRAGMENT, COMPOSITE_FRAGMENT, POST_VERTEX};
 pub use river::{river_fragment, river_vertex};
+use shadow::SHADOW;
 pub use sky::{SKY_FRAGMENT, SKY_VERTEX};
 pub use water::{water_fragment, water_vertex};
 pub use world::{world_fragment, world_fragment_solid, WORLD_VERTEX};

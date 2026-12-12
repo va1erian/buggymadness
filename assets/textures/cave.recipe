@@ -1,0 +1,76 @@
+texgen-recipe 1
+# The cave rock texture, ported from miniscent's rock material
+# (github.com/va1erian/miniscent, assets/textures/rock.mst - the same author,
+# and the material its voxel caves are carved in). See src/texgen/recipe.rs
+# for the language.
+#
+# miniscent wires blocks on a page and stretches each noise over its tile's
+# own lowest..highest value before tinting it; here `range` does that
+# stretch, with the bounds this texgen's noise reaches for these settings
+# (its octaves are seeded differently, so the look matches, not the bits).
+size 128 128
+
+# g - broad lumps: miniscent's first noise, before it is weighted.
+noise freq_x=4 freq_y=4 octaves=5 persistence=0.55 seed=11
+range in_low=0.255 in_high=0.748
+clamp
+store name=broad
+
+# Fine grain: its second noise.
+noise freq_x=16 freq_y=16 octaves=3 persistence=0.5 seed=12
+range in_low=0.171 in_high=0.828
+clamp
+store name=fine
+
+# The two together at miniscent's weights (0.85 and 0.15), scaled to 0.6.
+mad mul=0.15
+merge mode=add with=broad amount=0.85
+mad mul=0.6
+store name=base
+
+# a - ridges through them: its third, ridged noise.
+noise freq_x=4 freq_y=4 octaves=5 persistence=0.55 ridged=1 seed=13
+range in_low=0.345 in_high=1
+clamp
+store name=ridges
+
+# r - height: the ridges at 0.4 over the base. miniscent's colour follows
+# height (0.3..0.65 grey, warmed): the shader makes that ramp, so the full
+# range is kept here.
+mad mul=0.4
+merge mode=add with=base
+clamp
+store name=height
+
+# b - relief: miniscent draws this rock with a normal map from its height
+# (normal strength 7); a cave's baked lamp light has no direction to light
+# one with, so the relief is baked here instead, as the height lit from
+# above - the same height a texel and a half further along v (up a wall, as
+# the shader lays it), less the height here.
+flat value=1
+store name=one
+warp v=one amount=0.0117
+noise freq_x=4 freq_y=4 octaves=5 persistence=0.55 seed=11
+range in_low=0.255 in_high=0.748
+clamp
+store name=broad_up
+noise freq_x=16 freq_y=16 octaves=3 persistence=0.5 seed=12
+range in_low=0.171 in_high=0.828
+clamp
+mad mul=0.15
+merge mode=add with=broad_up amount=0.85
+mad mul=0.6
+store name=base_up
+noise freq_x=4 freq_y=4 octaves=5 persistence=0.55 ridged=1 seed=13
+range in_low=0.345 in_high=1
+clamp
+mad mul=0.4
+merge mode=add with=base_up
+clamp
+unwarp
+merge mode=subtract with=height
+mad mul=-6 add=0.5
+clamp
+store name=relief
+
+out r=height g=broad b=relief a=ridges
