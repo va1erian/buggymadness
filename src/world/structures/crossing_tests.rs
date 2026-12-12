@@ -207,3 +207,69 @@ fn every_self_crossing_is_an_overpass() {
         }
     }
 }
+
+/// The deck runs on as a viaduct while the upper stretch stands high over
+/// the ground: just past either end it is low enough for an embankment.
+/// Seed 688171511's upper stretch climbs past the crossing on a fill 30 m
+/// over the plain the lower road crosses: an earth bank there would stand
+/// either side of the road beneath as a sheer wall.
+#[test]
+fn the_deck_runs_on_over_a_tall_fill() {
+    for seed in [CROSSING_SEED, 18, 688171511] {
+        let terrain = Terrain::new(seed);
+        let deck = terrain
+            .structures()
+            .overpasses()
+            .next()
+            .expect("an overpass");
+        for approach in &deck.approaches {
+            let past = &approach[1];
+            let ground = ground_across(&terrain, past)
+                .into_iter()
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                past.height - ground < BRIDGE_DROP + 0.5,
+                "seed {seed}: the deck ends {:.1} m over the ground at {:?}",
+                past.height - ground,
+                past.pos
+            );
+        }
+    }
+}
+
+/// The ground drawn under a deck stays under its slab, and just past its
+/// edge it is the ground there - not the natural ground, which beside a
+/// lower road in a cutting stands metres over it.
+#[test]
+fn the_ground_round_a_deck_meets_the_ground_beside_it() {
+    for seed in [CROSSING_SEED, 18] {
+        let terrain = Terrain::new(seed);
+        let deck = terrain
+            .structures()
+            .overpasses()
+            .next()
+            .expect("an overpass");
+        // Past either end the ground is the approach's own.
+        let inner = &deck.sections[1..deck.sections.len() - 1];
+        for s in inner.iter().step_by(2) {
+            for side in [-1.0f32, 1.0] {
+                let inside = s.pos + s.normal * side * (s.extent - 0.5);
+                let soffit = s.height - DECK_DEPTH;
+                let under = terrain.cover_height(inside.x, inside.y);
+                assert!(
+                    under <= soffit,
+                    "seed {seed}: ground {under:.1} over the soffit {soffit:.1} at {inside:?}"
+                );
+                let past = s.pos + s.normal * side * (s.extent + 0.5);
+                let (drawn, stamped) = (
+                    terrain.cover_height(past.x, past.y),
+                    terrain.height(past.x, past.y),
+                );
+                assert!(
+                    (drawn - stamped).abs() < 0.01,
+                    "seed {seed}: ground drawn {drawn:.1} beside the deck, stamped {stamped:.1}, at {past:?}"
+                );
+            }
+        }
+    }
+}

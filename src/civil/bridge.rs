@@ -14,6 +14,9 @@ const PIER_SPACING: f32 = 22.0;
 /// Shortest span that gets piers at all: under it the deck spans abutment to
 /// abutment.
 const MIN_PIERED: f32 = 28.0;
+/// Least distance from the lower road's centreline an overpass's evenly
+/// spaced piers keep, in metres: its own two lines of piers stand nearer.
+const LOWER_PIER_CLEAR: f32 = 22.0;
 /// Lateral offset of each of a pier's two columns.
 const COLUMN: f32 = 5.0;
 /// How far below the road an approach's parapet reaches, into its
@@ -67,7 +70,8 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, bridge: &Structure) 
     }
 
     // Piers: over the lap's lower stretch, in two lines either side of it;
-    // anywhere else, evenly along a long enough span.
+    // anywhere else, evenly along a long enough span - an overpass carried
+    // on as a viaduct too, clear of the lower road.
     let length = bridge.length();
     if bridge.is_overpass() {
         for (p, soffit) in terrain.structures().piers() {
@@ -75,13 +79,24 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, bridge: &Structure) 
                 column(batch, terrain, p, soffit, bridge);
             }
         }
-    } else if length >= MIN_PIERED {
+    }
+    if length >= MIN_PIERED {
+        let under: Vec<Vec2> = terrain
+            .structures()
+            .underpasses()
+            .flat_map(|u| u.sections.iter().map(|s| s.pos))
+            .collect();
+        let clear = |p: Vec2| {
+            !bridge.is_overpass() || under.iter().all(|q| q.distance(p) > LOWER_PIER_CLEAR)
+        };
         let spans = (length / PIER_SPACING).round().max(2.0) as usize;
         let along = crate::world::settlements::arc_lengths(sections);
         for k in 1..spans {
             let s = length * k as f32 / spans as f32;
             let i = along.partition_point(|&x| x < s).min(sections.len() - 1);
-            pier(batch, terrain, sections, i);
+            if clear(sections[i].pos) {
+                pier(batch, terrain, sections, i);
+            }
         }
     }
 

@@ -12,7 +12,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::*;
-use crate::world::structures::{Kind as StructureKind, NARROW_MARGIN};
+use crate::world::structures::{ground_across, Kind as StructureKind, BRIDGE_DROP, NARROW_MARGIN};
 
 /// Least height between the two road surfaces at the crossing, in metres:
 /// the deck's slab plus a lorry's clearance under it.
@@ -37,6 +37,12 @@ const DECK_HALF: f32 = crate::world::structures::HALF_WIDTH + SHOULDER + NARROW_
 /// How far from the lower road's centreline the deck must still reach: its
 /// carriageway and shoulder, and room for a pier beside them.
 pub(crate) const LOWER_CLEAR: f32 = crate::world::structures::HALF_WIDTH + SHOULDER + 3.0;
+/// Least the lower road's cutting may lie under the upper stretch, in
+/// metres, for the deck to still span it: no more than an abutment's step.
+const CUTTING_BITE: f32 = 1.0;
+/// Furthest the deck runs on from the crossing, either way, in metres,
+/// while the upper stretch stands high over the ground there.
+const DECK_REACH: f32 = 800.0;
 
 /// One point where a closed ring of points crosses itself.
 #[derive(Clone, Copy, Debug)]
@@ -188,11 +194,14 @@ pub(crate) fn hold_levels(ring: &[Vec2], heights: &mut [f32], floor: f32) -> Opt
 pub(crate) struct Levels {
     pub(crate) deck: (usize, usize),
     pub(crate) under: (usize, usize),
+    /// The upper stretch's section nearest the crossing.
+    crossing: usize,
 }
 
 impl Levels {
     /// The arc-length spans no other structure may take and that stay
-    /// paved: each stretch's ramps, a little past either end.
+    /// paved: each stretch's ramps, and the whole deck, a little past
+    /// either end.
     pub(crate) fn spans(&self, along: &[f32]) -> [(f32, f32); 2] {
         let around = |at: usize| {
             (
@@ -200,8 +209,12 @@ impl Levels {
                 along[at] + LEVEL_REACH + 30.0,
             )
         };
+        let (lo, hi) = around(self.crossing);
         [
-            around((self.deck.0 + self.deck.1) / 2),
+            (
+                lo.min(along[self.deck.0] - 30.0),
+                hi.max(along[self.deck.1] + 30.0),
+            ),
             around((self.under.0 + self.under.1) / 2),
         ]
     }
@@ -218,10 +231,20 @@ impl Levels {
 /// Finds the circuit's crossing among its cross-sections (a closed loop, the
 /// last a copy of the first) and which sections build it: the deck reaches
 /// over every upper section whose stamp would come within [`LOWER_CLEAR`]
-/// of the lower road's centreline, plus one either end; the underpass is
-/// the lower stretch's ramps. `None` without a crossing, or where either
-/// would run over the loop's seam.
-pub(crate) fn plan_levels(sections: &[CrossSection]) -> Option<Levels> {
+/// of the lower road's centreline, plus one either end, and on as a viaduct
+/// for as long as the upper stretch stands [`BRIDGE_DROP`] or more over the
+/// ground - natural, or the lower road's cutting - (up to [`DECK_REACH`]
+/// from the crossing); the underpass is the
+/// lower stretch's ramps. `None` without a crossing, or where either would
+/// run over the loop's seam.
+///
+/// Without that, an upper stretch on a tall fill - no bridge may be planned
+/// near the crossing - would stand on an embankment the lower road runs
+/// through in a slot no wider than its own stamp: two sheer walls as tall
+/// as the fill, either side of it. And a lower road in a deep cutting would
+/// meet the upper stretch's own corridor in a wall as deep as the cutting
+/// either side of a deck no wider than the road beneath.
+pub(crate) fn plan_levels(terrain: &Terrain, sections: &[CrossSection]) -> Option<Levels> {
     let n = sections.len().checked_sub(1)?;
     let ring: Vec<Vec2> = sections[..n].iter().map(|s| s.pos).collect();
     let crossing = the_crossing(&ring)?;
@@ -239,17 +262,21 @@ pub(crate) fn plan_levels(sections: &[CrossSection]) -> Option<Levels> {
         (first > 0 && last + 1 < n).then_some((first, last))
     };
     let (lo, hi) = near(sl, LEVEL_REACH)?;
-    let lower: Vec<Vec2> = ring[lo..=hi].to_vec();
-    let from_lower = |p: Vec2| {
+    let lower = &sections[lo..=hi];
+    // How far `p` is from the lower road's centreline, and the road's
+    // height there.
+    let lower_at = |p: Vec2| {
         lower
             .windows(2)
             .map(|w| {
-                let d = w[1] - w[0];
-                let t = ((p - w[0]).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
-                p.distance(w[0] + d * t)
+                let d = w[1].pos - w[0].pos;
+                let t = ((p - w[0].pos).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                let height = w[0].height + (w[1].height - w[0].height) * t;
+                (p.distance(w[0].pos + d * t), height)
             })
-            .fold(f32::INFINITY, f32::min)
+            .fold((f32::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a })
     };
+    let from_lower = |p: Vec2| lower_at(p).0;
     let over = |k: usize| {
         let s = &sections[k];
         (0..=20).any(|j| {
@@ -260,9 +287,40 @@ pub(crate) fn plan_levels(sections: &[CrossSection]) -> Option<Levels> {
     let (first, last) = near(su, LEVEL_PLATEAU + 20.0)?;
     let spanned: Vec<usize> = (first..=last).filter(|&k| over(k)).collect();
     let (&a, &b) = (spanned.first()?, spanned.last()?);
+    let (mut first, mut last) = (a.checked_sub(1)?, (b + 1).min(n - 1));
+    // The ground under an upper section is the natural ground, or the
+    // lower road's cutting where that bites into it: its banks rise from the
+    // road's edge at the stamp's steepest slope. The deck spans the cutting
+    // until its bank comes up to the road; past that, it carries on while
+    // the road stands high over the natural ground, as a bridge would.
+    let side = crate::world::structures::HALF_WIDTH + 1.5;
+    let high = |k: usize| {
+        let s = &sections[k];
+        let natural = ground_across(terrain, s);
+        let cut = [-side, 0.0, side]
+            .iter()
+            .zip(natural)
+            .map(|(&l, natural)| {
+                let (d, road) = lower_at(s.pos + s.normal * l);
+                let bank = road + (d - LOWER_CLEAR + 3.0).max(0.0) * EMBANKMENT_MAX_SLOPE;
+                natural.min(bank)
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        let natural = natural.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let over_cutting = cut < natural - 0.5 && s.height - cut >= CUTTING_BITE;
+        (over_cutting || s.height - natural >= BRIDGE_DROP) && (along[k] - su).abs() <= DECK_REACH
+    };
+    while first > 1 && high(first - 1) {
+        first -= 1;
+    }
+    while last + 2 < n && high(last + 1) {
+        last += 1;
+    }
+    let crossing = along.partition_point(|&a| a < su).min(n - 1);
     Some(Levels {
-        deck: (a.checked_sub(1)?, (b + 1).min(n - 1)),
+        deck: (first, last),
         under: (lo, hi),
+        crossing,
     })
 }
 

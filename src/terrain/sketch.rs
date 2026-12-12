@@ -216,23 +216,37 @@ impl Sketch {
 
     /// Where the lap passes over itself, the stretch over the deck and a
     /// little either side, as a line to draw over the rest of the lap - as
-    /// [`crate::course::Course::over_lines`] has it once finished.
+    /// [`crate::course::Course::over_lines`] has it once finished. A deck
+    /// carried on as a viaduct is drawn only where it passes over the road.
     pub(crate) fn over(&self) -> Vec<Vec<Vec2>> {
+        use crate::world::structures::Kind;
         const RUN: f32 = 14.0;
         let Some(plan) = &self.plan else {
             return Vec::new();
         };
+        let under: Vec<Vec2> = plan
+            .structures
+            .iter()
+            .filter(|(kind, _, _)| *kind == Kind::Underpass)
+            .flat_map(|&(_, first, last)| plan.sections[first..=last].iter().map(|s| s.pos))
+            .collect();
         plan.structures
             .iter()
-            .filter(|(kind, _, _)| *kind == crate::world::structures::Kind::Overpass)
+            .filter(|(kind, _, _)| *kind == Kind::Overpass)
             .map(|&(_, first, last)| {
                 let (from, to) = (plan.along[first] - RUN, plan.along[last] + RUN);
-                plan.sections
+                let run: Vec<Vec2> = plan
+                    .sections
                     .iter()
                     .zip(&plan.along)
                     .filter(|(_, &s)| s >= from && s <= to)
                     .map(|(section, _)| section.pos)
-                    .collect()
+                    .collect();
+                let over = |p: &Vec2| crate::course::over_the_road(*p, &under);
+                match (run.iter().position(over), run.iter().rposition(over)) {
+                    (Some(lo), Some(hi)) => run[lo..=hi].to_vec(),
+                    _ => run,
+                }
             })
             .collect()
     }
