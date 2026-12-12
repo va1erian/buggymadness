@@ -1,11 +1,12 @@
 //! A rock bore or a cave: its rock surface, meshed from its density field
 //! (see [`crate::world::caves`]), and the lamps or crystals that light it.
 //!
-//! There are no dynamic lights, so the light is baked: each vertex of the
-//! rock carries how much lamp or crystal light reaches it, as a part-emissive
-//! colour (the world shader mixes `normal.w` of a vertex's own colour over
-//! its lit one), and almost no sky and no sun - daylight comes no further
-//! than the lined stub behind each portal.
+//! The light is baked into the rock: each vertex carries how much lamp or
+//! crystal light reaches it, as a part-emissive colour (the world shader
+//! mixes `normal.w` of a vertex's own colour over its lit one), and almost
+//! no sky and no sun - daylight comes no further than the lined stub behind
+//! each portal. The same lights go to the light grid ([`crate::lightgrid`])
+//! too, which lights what the bake cannot: the road and the cars on it.
 //!
 //! The rock is textured in the world shader with miniscent's rock (see
 //! `shaders::cave`), which it asks for with a sun visibility of
@@ -31,6 +32,10 @@ const SKY_STUB: f32 = 0.4;
 const CAVE_ROCK: f32 = -1.0;
 /// Most of a vertex's colour the baked light may take over.
 const MOST_GLOW: f32 = 0.7;
+/// A fitting's light in the light grid: as bright as a tunnel lamp's, and
+/// carrying this many times its baked reach, which is only to half.
+const GRID_POWER: f32 = 3.0;
+const GRID_REACH: f32 = 2.5;
 
 const ROCK: Vec3 = Vec3::new(0.42, 0.39, 0.35);
 const FLOOR: Vec3 = Vec3::new(0.33, 0.30, 0.26);
@@ -54,6 +59,16 @@ pub(super) fn build(batch: &mut Batcher, tunnel: &Structure) {
         let at = bore.frames.world(fixture.at.x, fixture.at.y, fixture.at.z);
         let builder = batch.next(at);
         lamps.extend(fittings::build(builder, bore, fixture, hue, &mut rng));
+    }
+    for lamp in &lamps {
+        batch.light(crate::lights::Light {
+            pos: lamp.at,
+            colour: lamp.colour,
+            switched: false,
+            halo: 0.4,
+            power: GRID_POWER,
+            reach: lamp.reach * GRID_REACH,
+        });
     }
     let samples = nets::Samples::new(bore);
     let mut first = 0;

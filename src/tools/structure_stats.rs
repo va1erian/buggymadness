@@ -51,6 +51,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
     let mut lights: std::collections::BTreeMap<Light, usize> = Default::default();
     let mut caves = 0;
     for seed in seed..seed + count.max(1) {
+        let args = super::world_args(seed);
         let terrain = Terrain::new(seed);
         let structures = terrain.structures();
         println!(
@@ -81,7 +82,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
         {
             let p = mouth.points[mouth.points.len() / 2];
             println!(
-                "    longest, from above: --seed {seed} --spawn-at {:.0},{:.0},{:.0},-135,-30",
+                "    longest, from above: {args} --spawn-at {:.0},{:.0},{:.0},-135,-30",
                 p.pos.x + 40.0,
                 p.surface + 45.0,
                 p.pos.y + 40.0
@@ -124,7 +125,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 );
                 for chamber in &cave.chambers {
                     println!(
-                        "    inside the chamber ({:.0} m long, {:.0} m wide, {:.0} m high): --seed {seed} {}",
+                        "    inside the chamber ({:.0} m long, {:.0} m wide, {:.0} m high): {args} {}",
                         2.0 * chamber.radii.x,
                         2.0 * chamber.radii.y,
                         chamber.top(),
@@ -134,7 +135,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 if let Some(pool) = &cave.pool {
                     let side = pool.l.signum();
                     println!(
-                        "    at the pool: --seed {seed} {}",
+                        "    at the pool: {args} {}",
                         cave_look(
                             cave,
                             Vec3::new(
@@ -150,17 +151,17 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 println!("    {}", Style::Lined.label());
             }
             println!(
-                "    from above: --seed {seed} {}",
+                "    from above: {args} {}",
                 spawn_at_command(&terrain, mid.pos)
             );
             println!(
-                "    drive in: --seed {seed} {}",
+                "    drive in: {args} {}",
                 approach(&terrain, first.pos, target, 60.0)
             );
             if structure.is_jump() {
                 let lip = Vec3::new(first.pos.x, first.height + 1.0, first.pos.y);
                 println!(
-                    "    up to the lip: --seed {seed} {}",
+                    "    up to the lip: {args} {}",
                     approach(&terrain, first.pos, lip, 22.0)
                 );
             }
@@ -173,7 +174,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 let eye = Vec3::new(from.pos.x, from.height + 2.2, from.pos.y);
                 let look = Vec3::new(to.pos.x, to.height + 2.0, to.pos.y) - eye;
                 println!(
-                    "    inside: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+                    "    inside: {args} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
                     eye.x,
                     eye.y,
                     eye.z,
@@ -184,7 +185,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             let last = &structure.sections[structure.sections.len() - 1];
             let target = Vec3::new(last.pos.x, last.height + 3.0, last.pos.y);
             println!(
-                "    far end: --seed {seed} {}",
+                "    far end: {args} {}",
                 approach(&terrain, last.pos, target, -60.0)
             );
         }
@@ -202,11 +203,11 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             );
             let target = Vec3::new(closure.pos.x, closure.height + 1.0, closure.pos.y);
             println!(
-                "    from above: --seed {seed} {}",
+                "    from above: {args} {}",
                 spawn_at_command(&terrain, closure.pos)
             );
             println!(
-                "    see the closure: --seed {seed} {}",
+                "    see the closure: {args} {}",
                 approach(&terrain, start.pos, target, 25.0)
             );
             // Close up, from the circuit side of the barrier.
@@ -218,7 +219,7 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
             );
             let look = target - eye;
             println!(
-                "    close up: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+                "    close up: {args} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
                 eye.x,
                 eye.y,
                 eye.z,
@@ -241,12 +242,12 @@ pub(crate) fn structure_stats(seed: u64, count: u64) {
                 feature.hairpins
             );
             println!(
-                "    from above: --seed {seed} {}",
+                "    from above: {args} {}",
                 spawn_at_command(&terrain, middle)
             );
             let target = Vec3::new(middle.x, terrain.height(middle.x, middle.y) + 3.0, middle.y);
             println!(
-                "    drive in: --seed {seed} {}",
+                "    drive in: {args} {}",
                 approach(&terrain, entry, target, 80.0)
             );
             features += 1;
@@ -327,6 +328,7 @@ fn look_from(eye: Vec3, at: Vec3) -> String {
 /// Where to see a crossing from: under the deck on the lower road, and
 /// driving in on each stretch.
 fn crossing_commands(terrain: &Terrain, seed: u64, deck: &crate::world::structures::Structure) {
+    let args = super::world_args(seed);
     let Some(under) = terrain.structures().underpasses().next() else {
         return;
     };
@@ -336,13 +338,13 @@ fn crossing_commands(terrain: &Terrain, seed: u64, deck: &crate::world::structur
     let n = under.sections.len();
     let (out, centre) = (&under.sections[n / 2 - 18], &under.sections[n / 2]);
     let eye = Vec3::new(out.pos.x, out.height + 1.8, out.pos.y);
-    println!("    from below: --seed {seed} {}", look_from(eye, soffit));
+    println!("    from below: {args} {}", look_from(eye, soffit));
     // On the lower road just short of the deck, looking on under it: the
     // road beside the lower one may be in a cutting, so stay on it.
     let (near, beyond) = (&under.sections[n / 2 - 4], &under.sections[n / 2 + 14]);
     let eye = Vec3::new(near.pos.x, centre.height + 1.5, near.pos.y);
     println!(
-        "    under the deck: --seed {seed} {}",
+        "    under the deck: {args} {}",
         look_from(
             eye,
             Vec3::new(beyond.pos.x, centre.height + 3.0, beyond.pos.y)
@@ -355,7 +357,7 @@ fn crossing_commands(terrain: &Terrain, seed: u64, deck: &crate::world::structur
         under.sections[0].pos.y,
     );
     println!(
-        "    drive in below: --seed {seed} {}",
+        "    drive in below: {args} {}",
         look_from(eye, Vec3::new(ahead.pos.x, ahead.height + 1.0, ahead.pos.y))
     );
 }

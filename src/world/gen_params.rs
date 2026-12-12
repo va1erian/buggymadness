@@ -331,6 +331,16 @@ impl GenParams {
             .join(",")
     }
 
+    /// The knobs that differ from [`Self::DEFAULT`], as `key=value` pairs.
+    pub fn changes(&self) -> String {
+        KNOBS
+            .iter()
+            .filter(|k| (k.get)(self) != (k.get)(&Self::DEFAULT))
+            .map(|k| format!("{}={}", k.key, (k.get)(self)))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     /// A short, stable identity for these params: FNV-1a over every knob's
     /// bits.
     pub fn fingerprint(&self) -> u32 {
