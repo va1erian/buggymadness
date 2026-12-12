@@ -3,10 +3,11 @@
 //! a light gantry over the line and a grandstand beside it.
 //!
 //! Built once per race from the course's route, in sections a couple of
-//! hundred metres long so the ones far from the camera can be skipped. None
-//! of it has collision, like the rest of the scenery; it is there to frame the
-//! track and give the eye something to judge speed and corners by. None of it
-//! stands in a town, whose streets are furnished by [`crate::townscape`].
+//! hundred metres long so the ones far from the camera can be skipped. It is
+//! there to frame the track and give the eye something to judge speed and
+//! corners by. The posts, tyre walls and billboards are [`crate::props`]: a
+//! car knocks them flying. None of it stands in a town, whose streets are
+//! furnished by [`crate::townscape`].
 
 use macroquad::models::Mesh;
 use macroquad::prelude::*;
@@ -15,6 +16,7 @@ use crate::course::{Course, GRID_LANE, GRID_ROW};
 use crate::gpu::GpuMesh;
 use crate::mesh::MeshBuilder;
 use crate::noise::Rng;
+use crate::props::{PropDef, PropSink, Shape};
 use crate::route::Route;
 use crate::terrain::Terrain;
 
@@ -32,6 +34,28 @@ const POST_OFFSET: f32 = 12.0;
 const STRAIGHT_RADIUS: f32 = 400.0;
 const TYRE_WALL_RADIUS: f32 = 95.0;
 
+/// A marker post: a plastic delineator, its collision box stopping at the
+/// ground it is sunk into.
+const POST_MASS: f32 = 12.0;
+const POST_SHAPE: [Shape; 1] = [Shape::new(
+    Vec3::new(0.0, 0.65, 0.0),
+    Vec3::new(0.1, 0.6, 0.1),
+)];
+/// A stack of two tyres in a tyre wall.
+const TYRES_MASS: f32 = 50.0;
+const TYRE_HALF: Vec3 = Vec3::new(0.62, 0.21, 0.55);
+const TYRES_SHAPE: [Shape; 2] = [
+    Shape::new(Vec3::new(0.0, 0.2, 0.0), TYRE_HALF),
+    Shape::new(Vec3::new(0.0, 0.62, 0.0), TYRE_HALF),
+];
+/// A billboard: two posts and the board across their tops.
+const BILLBOARD_MASS: f32 = 160.0;
+const BILLBOARD_SHAPE: [Shape; 3] = [
+    Shape::new(Vec3::new(-3.2, 1.5, 0.0), Vec3::new(0.12, 1.4, 0.12)),
+    Shape::new(Vec3::new(3.2, 1.5, 0.0), Vec3::new(0.12, 1.4, 0.12)),
+    Shape::new(Vec3::new(0.0, 3.3, 0.0), Vec3::new(3.6, 0.9, 0.1)),
+];
+
 /// One stretch of trackside furniture.
 pub struct Section {
     centre: Vec3,
@@ -43,6 +67,8 @@ pub struct Section {
 pub struct Trackside {
     sections: Vec<Section>,
     uploaded: bool,
+    /// The knockable furniture, until [`Self::take_props`] hands it on.
+    props: Vec<PropDef>,
 }
 
 /// Signed turn per metre at `s`: positive when the road bends towards
@@ -72,6 +98,7 @@ impl Trackside {
         let count = (length / SECTION).ceil().max(1.0) as usize;
         let mut builders: Vec<MeshBuilder> = (0..count).map(|_| MeshBuilder::new()).collect();
         let section_of = |s: f32| ((s.rem_euclid(length) / SECTION) as usize).min(count - 1);
+        let mut props = PropSink::default();
 
         // Through a town the street has kerbs, lamps and buildings of its
         // own (see `townscape`), and none of this; nor do a bridge's deck, a
@@ -91,29 +118,30 @@ impl Trackside {
             let right = Vec2::new(-dir.y, dir.x);
             for side in [-1.0f32, 1.0] {
                 let foot = ground(terrain, centre + right * POST_OFFSET * side);
-                let b = &mut builders[section_of(s)];
                 let spin = Quat::from_rotation_y(yaw_of(dir));
-                b.box_at(
-                    foot + Vec3::Y * 0.5,
-                    spin,
-                    Vec3::ZERO,
-                    Vec3::new(0.09, 0.75, 0.09),
-                    Vec3::splat(0.88),
-                    1.0,
-                );
                 let band = if side > 0.0 {
                     Vec3::new(0.85, 0.08, 0.06)
                 } else {
                     Vec3::splat(0.95)
                 };
-                b.box_at(
-                    foot + Vec3::Y * 1.05,
-                    spin,
-                    Vec3::ZERO,
-                    Vec3::new(0.1, 0.1, 0.1),
-                    band,
-                    1.0,
-                );
+                props.add(foot, spin, POST_MASS, &POST_SHAPE, |b| {
+                    b.box_at(
+                        foot + Vec3::Y * 0.5,
+                        spin,
+                        Vec3::ZERO,
+                        Vec3::new(0.09, 0.75, 0.09),
+                        Vec3::splat(0.88),
+                        1.0,
+                    );
+                    b.box_at(
+                        foot + Vec3::Y * 1.05,
+                        spin,
+                        Vec3::ZERO,
+                        Vec3::new(0.1, 0.1, 0.1),
+                        band,
+                        1.0,
+                    );
+                });
             }
             s += POST_SPACING;
         }
@@ -136,16 +164,18 @@ impl Trackside {
                     Vec3::splat(0.07)
                 };
                 let spin = Quat::from_rotation_y(yaw_of(dir));
-                for layer in 0..2 {
-                    builders[section_of(s)].box_at(
-                        foot + Vec3::Y * (0.2 + 0.42 * layer as f32),
-                        spin,
-                        Vec3::ZERO,
-                        Vec3::new(0.62, 0.21, 0.55),
-                        colour * (1.0 - 0.1 * layer as f32),
-                        1.0,
-                    );
-                }
+                props.add(foot, spin, TYRES_MASS, &TYRES_SHAPE, |b| {
+                    for layer in 0..2 {
+                        b.box_at(
+                            foot + Vec3::Y * (0.2 + 0.42 * layer as f32),
+                            spin,
+                            Vec3::ZERO,
+                            TYRE_HALF,
+                            colour * (1.0 - 0.1 * layer as f32),
+                            1.0,
+                        );
+                    }
+                });
             }
             s += 1.3;
         }
@@ -169,35 +199,36 @@ impl Trackside {
                 let p = centre + right * side * (POST_OFFSET + 3.0);
                 let foot = ground(terrain, p);
                 let spin = Quat::from_rotation_y(yaw_of(dir));
-                let b = &mut builders[section_of(s)];
                 let colour = palette[(rng.next_u64() % palette.len() as u64) as usize];
                 let accent = palette[(rng.next_u64() % palette.len() as u64) as usize];
-                for end in [-1.0f32, 1.0] {
+                props.add(foot, spin, BILLBOARD_MASS, &BILLBOARD_SHAPE, |b| {
+                    for end in [-1.0f32, 1.0] {
+                        b.box_at(
+                            foot + Vec3::Y * 1.4,
+                            spin,
+                            Vec3::new(end * 3.2, 0.0, 0.0),
+                            Vec3::new(0.12, 1.6, 0.12),
+                            Vec3::splat(0.3),
+                            1.0,
+                        );
+                    }
                     b.box_at(
-                        foot + Vec3::Y * 1.4,
+                        foot + Vec3::Y * 3.3,
                         spin,
-                        Vec3::new(end * 3.2, 0.0, 0.0),
-                        Vec3::new(0.12, 1.6, 0.12),
-                        Vec3::splat(0.3),
+                        Vec3::ZERO,
+                        Vec3::new(3.6, 0.9, 0.08),
+                        colour,
                         1.0,
                     );
-                }
-                b.box_at(
-                    foot + Vec3::Y * 3.3,
-                    spin,
-                    Vec3::ZERO,
-                    Vec3::new(3.6, 0.9, 0.08),
-                    colour,
-                    1.0,
-                );
-                b.box_at(
-                    foot + Vec3::Y * 3.0,
-                    spin,
-                    Vec3::new(0.0, 0.0, -0.1 * side),
-                    Vec3::new(2.6, 0.22, 0.04),
-                    accent,
-                    1.0,
-                );
+                    b.box_at(
+                        foot + Vec3::Y * 3.0,
+                        spin,
+                        Vec3::new(0.0, 0.0, -0.1 * side),
+                        Vec3::new(2.6, 0.22, 0.04),
+                        accent,
+                        1.0,
+                    );
+                });
                 side = -side;
                 s += 260.0;
             } else {
@@ -351,7 +382,13 @@ impl Trackside {
         Self {
             sections,
             uploaded: false,
+            props: props.take(),
         }
+    }
+
+    /// The knockable furniture, for [`crate::props::Props`]; empty after.
+    pub fn take_props(&mut self) -> Vec<PropDef> {
+        std::mem::take(&mut self.props)
     }
 
     /// Puts every section on the GPU, once: they never change, so drawing

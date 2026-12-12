@@ -97,6 +97,31 @@ knob is one line with no second list to update.
 baked into cached chunk meshes, the water level the course was laid out against,
 the chassis dimensions the model is built from, and the fixed timestep.
 
+## Knockable props
+
+The marker posts, tyre walls and billboards along the circuit, the towns'
+street lamps and the cones across closed side roads are
+[`props`](../src/props/): drive into one and it goes flying. While it stands, a
+prop is baked into the mesh of the 128 m square it is in, so a stretch of them
+costs one draw call. Once struck, it leaves that mesh and becomes a plain
+rigid body: a few boxes with a mass and a box inertia, gravity, and impulses
+with friction wherever points along its edges are inside the ground, a car's
+box, a wall or another prop. A car's blow is tipped a little upwards so what
+it hits takes off. A struck lamp's light goes out.
+
+The car feels the hit in its speed only, by the mass ratio. A 12 kg post costs
+almost nothing, while a 120 kg lamp or a 160 kg billboard costs a real chunk.
+Its spin is left to the tyres. A prop that has lain still for half a second
+(or moved for 20 s, or been left 250 m behind) is baked back into the square
+it lies in, where it can be hit again. At most 32 move at once. A new race
+stands everything back up.
+
+The props are stepped by the game beside the cars' contacts with each other,
+at half the physics rate (120 Hz), not inside `Vehicle::step`, so `--bench`
+and `--race-sim` are unchanged. The worst case, 32 props piled up and moving
+at once, costs about 9 ms of CPU per second of play on a desktop
+(`cargo test --release -- --ignored time_moving_props --nocapture`).
+
 ## Measuring the handling
 
 "It crashes too easily" is a real complaint but a hard one to act on: any single

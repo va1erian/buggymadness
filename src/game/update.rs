@@ -327,6 +327,7 @@ impl Game {
             }
 
             impact = impact.max(self.collide_cars());
+            impact = impact.max(self.collide_props());
 
             self.accumulator -= PHYSICS_DT;
             steps += 1;
@@ -370,6 +371,16 @@ impl Game {
             .chain(self.cpu_drivers.iter_mut().map(|d| &mut d.vehicle))
             .collect();
         collide_cars(&mut cars)
+    }
+
+    /// See [`crate::props::Props::step`].
+    fn collide_props(&mut self) -> f32 {
+        let mut cars: Vec<&mut Vehicle> = std::iter::once(&mut self.vehicle)
+            .chain(self.cpu_drivers.iter_mut().map(|d| &mut d.vehicle))
+            .collect();
+        let (mass, gravity) = (self.tuning.mass, self.tuning.gravity);
+        self.props
+            .step(&self.terrain, &mut cars, mass, gravity, PHYSICS_DT)
     }
 
     fn finish(&mut self) {

@@ -6,6 +6,7 @@ use macroquad::prelude::*;
 use super::Batcher;
 use crate::lights::Light;
 use crate::mesh::MeshBuilder;
+use crate::props::Shape;
 use crate::terrain::Terrain;
 use crate::world::settlements::{Kind, SpinePoint, Town, KERB, PAVEMENT};
 
@@ -18,6 +19,9 @@ const KERBSTONE: Vec3 = Vec3::new(0.72, 0.71, 0.68);
 /// Spacing of the street lamps along each side, in metres.
 const LAMP_SPACING: f32 = 30.0;
 const LAMP_HEIGHT: f32 = 6.2;
+/// A street lamp's weight, in kilograms: a light alloy column, which a car
+/// knocks over at a cost.
+const LAMP_MASS: f32 = 120.0;
 const IRON: Vec3 = Vec3::new(0.16, 0.17, 0.18);
 const LAMP_GLOW: Vec3 = Vec3::new(1.0, 0.86, 0.55);
 /// How much brighter than its colour a lit lamp head is - see
@@ -158,35 +162,52 @@ fn lamps(
         let foot = point(at, 0.0);
         let out = Vec3::new(-a.normal.x, 0.0, -a.normal.y) * side;
         let yaw = Quat::from_rotation_y((-a.normal.y).atan2(a.normal.x));
-        let builder = batch.next(foot);
-        builder.box_at(
-            foot + Vec3::Y * (LAMP_HEIGHT * 0.5),
-            yaw,
-            Vec3::ZERO,
-            Vec3::new(0.08, LAMP_HEIGHT * 0.5, 0.08),
-            IRON,
-            1.0,
-        );
-        builder.box_at(
-            foot + Vec3::Y * LAMP_HEIGHT + out * 0.8,
-            yaw,
-            Vec3::ZERO,
-            Vec3::new(0.85, 0.05, 0.06),
-            IRON,
-            1.0,
-        );
         let head = foot + Vec3::Y * (LAMP_HEIGHT - 0.18) + out * 1.5;
-        builder.lamp(LAMP_GAIN, true, |builder| {
+        // The arm reaches out over the road along the lamp's own x axis.
+        let reach = if (yaw * Vec3::X).dot(out) > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let shapes = [
+            Shape::new(
+                Vec3::Y * (LAMP_HEIGHT * 0.5 + 0.05),
+                Vec3::new(0.09, LAMP_HEIGHT * 0.5 - 0.05, 0.09),
+            ),
+            Shape::new(
+                Vec3::new(reach * 1.0, LAMP_HEIGHT - 0.1, 0.0),
+                Vec3::new(1.0, 0.12, 0.15),
+            ),
+        ];
+        batch.props.add(foot, yaw, LAMP_MASS, &shapes, |builder| {
             builder.box_at(
-                head,
+                foot + Vec3::Y * (LAMP_HEIGHT * 0.5),
                 yaw,
                 Vec3::ZERO,
-                Vec3::new(0.28, 0.1, 0.18),
-                LAMP_GLOW,
+                Vec3::new(0.08, LAMP_HEIGHT * 0.5, 0.08),
+                IRON,
                 1.0,
             );
+            builder.box_at(
+                foot + Vec3::Y * LAMP_HEIGHT + out * 0.8,
+                yaw,
+                Vec3::ZERO,
+                Vec3::new(0.85, 0.05, 0.06),
+                IRON,
+                1.0,
+            );
+            builder.lamp(LAMP_GAIN, true, |builder| {
+                builder.box_at(
+                    head,
+                    yaw,
+                    Vec3::ZERO,
+                    Vec3::new(0.28, 0.1, 0.18),
+                    LAMP_GLOW,
+                    1.0,
+                );
+            });
         });
-        batch.light(Light {
+        batch.props.light(Light {
             pos: head - Vec3::Y * 0.12,
             colour: LAMP_GLOW,
             switched: true,
