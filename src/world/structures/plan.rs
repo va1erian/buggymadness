@@ -15,7 +15,7 @@ const GAP_TUNNEL_COVER: f32 = TUNNEL_CLEAR + 0.8;
 const GAP_BRIDGE_DROP: f32 = 2.0;
 /// Clear lap kept either side of the start line, in metres: the grid, the
 /// gantry and the grandstand stand there.
-const START_CLEAR: f32 = 160.0;
+pub(crate) const START_CLEAR: f32 = 160.0;
 /// Clear road kept between a structure and a town's main street, in metres.
 const TOWN_CLEAR: f32 = 70.0;
 /// Longest gap over a river, bank to bank along the road, that the circuit

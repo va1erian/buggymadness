@@ -3,7 +3,7 @@
 use macroquad::math::Vec3;
 
 use super::*;
-use crate::world::road_geometry::{self_crossings, LEVEL_GAP, LEVEL_REACH};
+use crate::world::road_geometry::{self_crossings, Levels, LEVEL_GAP, LEVEL_REACH};
 
 /// Seed 16 lays its lap out as a figure eight that crosses itself.
 const CROSSING_SEED: u64 = 16;
@@ -271,5 +271,88 @@ fn the_ground_round_a_deck_meets_the_ground_beside_it() {
                 );
             }
         }
+    }
+}
+
+/// A bridge the deck runs over is taken into the deck - the deck clears
+/// the river under it - and none is left on the lower stretch's ramps;
+/// where taking it in would bring the deck to the start, it is cut back to
+/// clear of the deck instead.
+#[test]
+fn a_crossing_makes_room_among_the_other_structures() {
+    // Sections every 2 m round a 2 km lap.
+    let along: Vec<f32> = (0..=1000).map(|k| k as f32 * 2.0).collect();
+    let length = 2000.0;
+    let bridge = Kind::Bridge { over_water: true };
+    let levels = Levels {
+        deck: (300, 340),
+        under: (700, 770),
+        crossing: 320,
+    };
+
+    let mut room = levels;
+    let mut planned = vec![
+        (bridge, 330, 360),
+        (Kind::Jump, 720, 730),
+        (Kind::Tunnel, 760, 800),
+        (Kind::Tunnel, 500, 550),
+    ];
+    room.make_room(&mut planned, &along, length);
+    assert_eq!(room.deck, (300, 360), "the bridge is taken into the deck");
+    assert_eq!(
+        planned,
+        vec![(Kind::Tunnel, 772, 800), (Kind::Tunnel, 500, 550)],
+        "the jump on the ramps goes, the tunnel is cut back off them"
+    );
+
+    // Taking this one in would run the deck to within START_CLEAR of the
+    // start: the bridge is cut back to its own side instead.
+    let mut room = levels;
+    let mut planned = vec![(bridge, 40, 310)];
+    room.make_room(&mut planned, &along, length);
+    assert_eq!(room.deck, levels.deck);
+    assert_eq!(planned, vec![(bridge, 40, 298)]);
+}
+
+/// With every lap a figure eight, no other structure shares a deck's
+/// ground, no deck reaches the start, and every crossing has its deck.
+/// Slow, run with `--ignored`.
+#[test]
+#[ignore]
+fn figure_eights_keep_their_decks_to_themselves() {
+    use crate::world::{GenParams, WorldScale, WorldSpec};
+    let params = GenParams::default()
+        .apply_overrides("crossing=1")
+        .expect("a knob");
+    for seed in 1..=24u64 {
+        let terrain = Terrain::with_spec(seed, WorldSpec::new(WorldScale::active(), params));
+        let ring = terrain.race_circuit().expect("a circuit");
+        let crossings = self_crossings(&ring[..ring.len() - 1]).len();
+        let decks = terrain.structures().overpasses().count();
+        assert_eq!(
+            crossings, decks,
+            "seed {seed}: {crossings} crossings, {decks} decks"
+        );
+        let Some(deck) = terrain.structures().overpasses().next() else {
+            continue;
+        };
+        let length: f32 = ring.windows(2).map(|w| w[0].distance(w[1])).sum();
+        assert!(
+            deck.start > START_CLEAR && deck.end < length - START_CLEAR,
+            "seed {seed}: deck {:.0}-{:.0} m on a {length:.0} m lap",
+            deck.start,
+            deck.end
+        );
+        let shared = terrain
+            .structures()
+            .list
+            .iter()
+            .filter(|s| !s.is_overpass() && !s.is_underpass())
+            .find(|s| s.sections.iter().any(|c| deck.footprint(c.pos).is_some()));
+        assert!(
+            shared.is_none(),
+            "seed {seed}: {:?} under the deck",
+            shared.map(|s| (s.kind, s.start, s.end))
+        );
     }
 }

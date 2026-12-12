@@ -12,7 +12,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::*;
-use crate::world::structures::{ground_across, Kind as StructureKind, BRIDGE_DROP, NARROW_MARGIN};
+use crate::world::structures::{
+    ground_across, Kind as StructureKind, BRIDGE_DROP, NARROW_MARGIN, START_CLEAR,
+};
 
 /// Least height between the two road surfaces at the crossing, in metres:
 /// the deck's slab plus a lorry's clearance under it.
@@ -195,7 +197,7 @@ pub(crate) struct Levels {
     pub(crate) deck: (usize, usize),
     pub(crate) under: (usize, usize),
     /// The upper stretch's section nearest the crossing.
-    crossing: usize,
+    pub(crate) crossing: usize,
 }
 
 impl Levels {
@@ -220,6 +222,53 @@ impl Levels {
     }
 
     /// The two structures, as [`crate::world::structures::plan`] lists them.
+    /// `planned`, the circuit's other structures, made room for the
+    /// crossing: a bridge or a jump the deck runs over is taken into it
+    /// (the deck clears the river under it), unless that would bring the
+    /// deck to the start, when it is cut back to clear of the deck instead;
+    /// and none is left on the lower stretch's ramps. `along` is the arc
+    /// length at each section, `length` the lap's.
+    pub(crate) fn make_room(
+        &mut self,
+        planned: &mut Vec<(StructureKind, usize, usize)>,
+        along: &[f32],
+        length: f32,
+    ) {
+        let overlaps =
+            |(a, b): (usize, usize), (lo, hi): (usize, usize)| a <= hi + 1 && b + 1 >= lo;
+        let mut kept = Vec::with_capacity(planned.len());
+        for &(kind, a, b) in planned.iter() {
+            let (mut a, mut b) = (a, b);
+            if overlaps((a, b), self.deck) {
+                let (lo, hi) = (a.min(self.deck.0), b.max(self.deck.1));
+                if along[lo] > START_CLEAR && along[hi] < length - START_CLEAR {
+                    self.deck = (lo, hi);
+                    continue;
+                }
+                // Keep whichever side of the deck is the longer.
+                if self.deck.0.saturating_sub(a) >= b.saturating_sub(self.deck.1) {
+                    b = b.min(self.deck.0.saturating_sub(2));
+                } else {
+                    a = a.max(self.deck.1 + 2);
+                }
+            }
+            let under = self.under;
+            if overlaps((a, b), under) {
+                if a < under.0 {
+                    b = b.min(under.0.saturating_sub(2));
+                } else {
+                    a = a.max(under.1 + 2);
+                }
+            }
+            if a < b {
+                kept.push((kind, a, b));
+            }
+        }
+        // A trimmed structure may now touch the grown deck.
+        kept.retain(|&(_, a, b)| !overlaps((a, b), self.deck));
+        *planned = kept;
+    }
+
     pub(crate) fn structures(&self) -> [(StructureKind, usize, usize); 2] {
         [
             (StructureKind::Overpass, self.deck.0, self.deck.1),
@@ -308,7 +357,11 @@ pub(crate) fn plan_levels(terrain: &Terrain, sections: &[CrossSection]) -> Optio
             .fold(f32::NEG_INFINITY, f32::max);
         let natural = natural.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let over_cutting = cut < natural - 0.5 && s.height - cut >= CUTTING_BITE;
-        (over_cutting || s.height - natural >= BRIDGE_DROP) && (along[k] - su).abs() <= DECK_REACH
+        // Nor does it reach the start's grid, gantry and grandstand.
+        let off_start = along[k] > START_CLEAR && along[k] < along[n] - START_CLEAR;
+        (over_cutting || s.height - natural >= BRIDGE_DROP)
+            && (along[k] - su).abs() <= DECK_REACH
+            && off_start
     };
     while first > 1 && high(first - 1) {
         first -= 1;
@@ -336,21 +389,30 @@ pub(crate) fn stamp_deck(
     profile: &RoadProfile,
     overlay: &mut Overlay,
 ) -> Overlay {
+    // Only the deck's own footprint is copied - each strip between two of
+    // its sections, out to its extent and a little past (see
+    // `Structure::footprint`) - not its whole bounding box, which for a
+    // long viaduct on a diagonal is mostly ground nowhere near it. Each
+    // strip is walked in its own frame, a little finer than the overlay's
+    // grid so no cell of it is stepped over.
+    const WALK: f32 = 0.35;
     let span = &sections[deck.0..=deck.1];
-    let reach = span.iter().map(|s| s.extent).fold(0.0, f32::max) + 2.0;
-    let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
-    for s in span {
-        lo = lo.min(s.pos);
-        hi = hi.max(s.pos);
-    }
-    let (lo, hi) = (lo - Vec2::splat(reach), hi + Vec2::splat(reach));
     let mut under = Overlay::new();
-    let step = 0.5;
-    for iz in (lo.y / step).floor() as i32..=(hi.y / step).ceil() as i32 {
-        for ix in (lo.x / step).floor() as i32..=(hi.x / step).ceil() as i32 {
-            let (x, z) = (ix as f32 * step, iz as f32 * step);
-            if let Some(cell) = overlay.get(x, z) {
-                under.set(x, z, cell);
+    for pair in span.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let reach = a.extent.max(b.extent) + 2.0;
+        let length = a.pos.distance(b.pos);
+        let along = (length / WALK).ceil().max(1.0) as usize;
+        let across = (reach / WALK).ceil() as i32;
+        for i in 0..=along {
+            let t = i as f32 / along as f32;
+            let centre = a.pos.lerp(b.pos, t);
+            let normal = a.normal.lerp(b.normal, t).normalize_or_zero();
+            for j in -across..=across {
+                let p = centre + normal * (j as f32 * WALK);
+                if let Some(cell) = overlay.get(p.x, p.y) {
+                    under.set(p.x, p.y, cell);
+                }
             }
         }
     }

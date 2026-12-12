@@ -79,7 +79,7 @@ pub(crate) fn plan_circuit(
         .collect();
     towns.extend(zone_spans(&sections, &along, &plain));
     // Where it crosses itself, nothing else is built and the road is paved.
-    let levels = plan_levels(terrain, &sections);
+    let mut levels = plan_levels(terrain, &sections);
     towns.extend(levels.iter().flat_map(|l| l.spans(&along)));
     // The crossings the stations were held over as jumps, not bridges.
     let ring: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
@@ -89,6 +89,9 @@ pub(crate) fn plan_circuit(
         .map(|c| ring[c.first])
         .collect();
     let mut planned = crate::world::structures::plan(terrain, &sections, &towns, &jump_sites);
+    if let Some(levels) = &mut levels {
+        levels.make_room(&mut planned, &along, length);
+    }
     planned.extend(levels.iter().flat_map(Levels::structures));
     let jumps: Vec<(usize, usize)> = planned
         .iter()

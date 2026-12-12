@@ -60,7 +60,7 @@ mod walls;
 
 pub(crate) use crossing::LowerGround;
 pub(crate) use forks::Fork;
-pub(crate) use plan::{plan, JUMP_MAX_GAP};
+pub(crate) use plan::{plan, JUMP_MAX_GAP, START_CLEAR};
 pub(crate) use structure::Structure;
 pub(crate) use walls::{Wall, Walls};
 

@@ -267,6 +267,7 @@ pub(crate) fn stations_over(
     let crossings = river_crossings(terrain, &xz);
     hold_over_rivers(&mut heights, &crossings);
     // Where the lap crosses itself, one stretch is carried over the other.
+    let unheld = heights.clone();
     let level = hold_levels(&xz, &mut heights, water + CIRCUIT_ABOVE_WATER);
 
     // Start on the straightest stretch well clear of every set piece and
@@ -282,21 +283,40 @@ pub(crate) fn stations_over(
     let straightest = |candidates: &mut dyn Iterator<Item = usize>| {
         candidates.min_by(|&a, &b| bend(a).total_cmp(&bend(b)).then(a.cmp(&b)))
     };
+    // Where the lap crosses itself, its levels are already held: a start
+    // within reach of the crossing would leave a ramp across the seam,
+    // where no deck can be planned, so every choice keeps clear of it.
+    let off_level = |i: usize| level.is_none_or(|p| p.distance(xz[i]) > START_CLEAR + LEVEL_REACH);
     let clear = |i: usize| {
         zones.iter().all(|z| !z.contains(xz[i], START_CLEAR))
             && crossings
                 .iter()
                 .all(|c| xz[c.first].distance(xz[i]) > START_CLEAR)
-            && level.is_none_or(|p| p.distance(xz[i]) > START_CLEAR + LEVEL_REACH)
+            && off_level(i)
     };
     // Failing that, at least outside them all: a town straddling the start
     // would have its main street split across the seam.
     let start = straightest(&mut (0..n).filter(|&i| clear(i)))
         .or_else(|| {
-            straightest(&mut (0..n).filter(|&i| zones.iter().all(|z| !z.contains(xz[i], 30.0))))
+            straightest(
+                &mut (0..n)
+                    .filter(|&i| off_level(i) && zones.iter().all(|z| !z.contains(xz[i], 30.0))),
+            )
+        })
+        .or_else(|| straightest(&mut (0..n).filter(|&i| off_level(i))))
+        .or_else(|| {
+            // Too short a lap for that: as far from the crossing as it goes.
+            let p = level?;
+            (0..n).max_by(|&a, &b| p.distance(xz[a]).total_cmp(&p.distance(xz[b])))
         })
         .or_else(|| straightest(&mut (0..n)))
         .unwrap_or(0);
+    // A lap too short to start clear of its crossing gets no deck (see
+    // `plan_levels`): its levels are let go rather than leave the upper
+    // stretch on a fill across the lower road.
+    if !off_level(start) {
+        heights = unheld;
+    }
     (0..n)
         .map(|k| {
             let i = (start + k) % n;

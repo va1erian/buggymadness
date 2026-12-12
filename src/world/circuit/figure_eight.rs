@@ -253,10 +253,19 @@ fn keeps_crossing(terrain: &Terrain, points: &[Vec2]) -> bool {
         let a = k as f32 / 16.0 * std::f32::consts::TAU;
         crossing.point + Vec2::new(a.cos(), a.sin()) * LEVEL_REACH
     });
+    // Nor over a river: the lower stretch's ramps could not bridge it.
+    let dry = crate::world::road_geometry::river_crossings(terrain, &built)
+        .iter()
+        .all(|c| built[c.first].distance(crossing.point) > LEVEL_REACH + RIVER_CLEAR);
     clear(crossing.point)
+        && dry
         && ring.into_iter().all(clear)
         && crate::world::road_geometry::plan_levels(terrain, &sections).is_some()
 }
+
+/// How far past the lower stretch's ramps a river keeps from a crossing,
+/// in metres: room for its bridge.
+const RIVER_CLEAR: f32 = 40.0;
 
 /// Whether the ground at `p` can carry a crossing's arm: dry, clear of a
 /// river, and not steep.
