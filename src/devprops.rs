@@ -1,7 +1,7 @@
 //! Run-time switches for profiling on Android, where there is no environment to set.
 //!
 //! `adb shell setprop debug.bm.<name> <value>` sets one; the game reads it at
-//! start-up. Used for `seed`, `demo`, `perf` and `sync` - see
+//! start-up. Used for `seed`, `demo`, `perf`, `sync` and `tier` - see
 //! `docs/duo-profiling.md`. Everywhere else there are none.
 
 /// Whether `debug.bm.<name>` is set to anything but empty or `0`.

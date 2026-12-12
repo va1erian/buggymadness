@@ -36,8 +36,11 @@ void main() {
     v_track = texcoord;
     float track_code = max(-normal.w - 1.0, 0.0);
     float shade_steps = floor(track_code * 0.5 + 0.001);
+    // Deep in a bore the road sees next to no sky: what light it has there
+    // comes from the lamps, and the eye opening up must not turn a sky
+    // left on into a glow.
     float tunnel = shade_steps / 8.0;
-    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, track_code - 2.0 * shade_steps);
+    vec2 track_baked = vec2(1.0 - 0.92 * tunnel, track_code - 2.0 * shade_steps);
     v_baked = mix(texcoord, track_baked, track);
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
@@ -95,6 +98,8 @@ pub fn world_fragment() -> String {
 }
 
 fn fragment(discards: &str) -> String {
+    let tier = crate::gfx::tier();
+    let lamps = beams(tier.beam_slots()) + &lamp_grid(tier.grid_slots());
     format!(
         r#"#version 100
 precision highp float;
@@ -137,6 +142,8 @@ uniform vec4 far_cut;
 // `1` for the towns' buildings, whose vertex alpha is a facade material code
 // rather than a road one - see `facade_shade`.
 uniform float facade;
+// `0` by day to `1` from dusk: street lamps, car lamps and lit windows.
+uniform float lamps_on;
 
 {PACK}
 {NOISE}
@@ -160,6 +167,8 @@ float asphalt_grain(highp vec2 p, bool bumps, out vec2 bump) {{
 }}
 
 {SHADOW}
+{lamps}
+
 void main() {{{discards}
     // A race-track vertex's colour carries data, not paint (curvature in
     // green, its dirt share in alpha): its plain colour is asphalt blending
@@ -430,15 +439,21 @@ void main() {{{discards}
     float specular = pow(max(dot(normal, half_vector), 0.0), 48.0)
                    * specular_strength * v_gloss * step(0.001, lambert);
 
-    vec3 lit = albedo * (ambient + sun_color * lambert * shadow)
+    vec3 lit = albedo * (ambient + sun_color * lambert * shadow + beam_light(v_world, normal) + grid_light(v_world, normal))
              + sun_color * specular * shadow;
 
     // Window glass reflecting the sky, brighter where the sun reaches it.
     lit += facade_glow * mix(0.6, 1.0, shadow);
 
     // Emissive surfaces ignore all of that and show their own colour - cave
-    // rock's still shaded by its texture.
-    lit = mix(lit, v_color.rgb * glow_tint, v_emissive);
+    // rock's still shaded by its texture. Past `1` the flag makes the surface
+    // a light, `gain` times brighter than its colour - see `mesh::light_flag`
+    // - and past `2` one that only comes on with `lamps_on`, an ordinary lit
+    // surface until then.
+    float switched = step(1.95, v_emissive);
+    float gain = max(v_emissive - 1.0 - switched, 0.0) * (16.0 / 0.9);
+    float on = mix(1.0, lamps_on, switched);
+    lit = mix(lit, v_color.rgb * glow_tint * (1.0 + gain * on), min(v_emissive, 1.0) * on);
 
     vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
                                      fog_range, fog_color.rgb, sun_direction, sun_color);
@@ -450,7 +465,7 @@ void main() {{{discards}
     // fully opaque regardless of what it holds. Only an emissive surface
     // (dust, flames) still reads its true alpha for the soft, real
     // transparency those are drawn with - see `effects::billboard_vertex`.
-    float out_alpha = mix(1.0, v_color.a, v_emissive);
+    float out_alpha = mix(1.0, v_color.a, min(v_emissive, 1.0));
     gl_FragColor = vec4(mix(lit, haze, fog), out_alpha);
 }}"#
     )

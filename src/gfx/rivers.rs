@@ -199,7 +199,9 @@ impl Renderer {
                 .f2(fog_range)
                 .f3(eye)
                 .f3(SHALLOW_WATER)
-                .f3(DEEP_WATER);
+                .f3(DEEP_WATER)
+                .f1(self.exposure)
+                .f1(palette.unlit());
             let meshes = visible.iter().filter_map(|tile| tile.gpu.as_ref());
             self.retained.draw_rivers(self.pass, block, meshes);
             return;
@@ -215,6 +217,8 @@ impl Renderer {
         material.set_uniform("camera_position", eye);
         material.set_uniform("shallow_color", SHALLOW_WATER);
         material.set_uniform("deep_color", DEEP_WATER);
+        material.set_uniform("exposure", self.exposure);
+        material.set_uniform("light", palette.unlit());
         gl_use_material(material);
         for tile in visible {
             draw_mesh(&tile.mesh);

@@ -37,6 +37,7 @@ mod cave;
 mod depth;
 mod display;
 mod facade;
+mod lighting;
 mod post;
 mod river;
 mod shadow;
@@ -47,8 +48,9 @@ mod world_retained;
 
 use cave::CAVE;
 pub use depth::{depth_fragment, DEPTH_VERTEX};
-pub use display::{to_display, DIRECT};
+pub use display::{direct, to_display};
 use facade::FACADE;
+use lighting::{beams, lamp_grid};
 pub use post::{BLUR_FRAGMENT, BRIGHT_FRAGMENT, COMPOSITE_FRAGMENT, POST_VERTEX};
 pub use river::{river_fragment, river_vertex};
 use shadow::SHADOW;

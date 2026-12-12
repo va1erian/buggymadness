@@ -40,7 +40,7 @@ pub(crate) struct Loading {
 /// The near and far chunk rings for `seed`, empty, at the tuning panel's
 /// settings, the near one morphing into the far at its edge.
 pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache) {
-    let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+    let sun = gfx::daylight(tuning.time_of_day, tuning.sun_heading).light;
     let near_spec = ChunkSpec::lod0_tuned(
         tuning.near_view_radius.round() as i32,
         tuning.scenery_view_radius,
@@ -148,7 +148,7 @@ impl Game {
     pub(crate) fn new(seed: u64, fonts: Fonts) -> Self {
         let tuning = Tuning::load();
         let (near, far) = ring_caches(&tuning, seed);
-        let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+        let sun = gfx::daylight(tuning.time_of_day, tuning.sun_heading).light;
         let spec = tuning.world_spec();
         Self::from_world(build_world(seed, spec, near, far, sun), tuning, fonts)
     }
@@ -293,6 +293,7 @@ impl Game {
         self.course = world.course;
         self.trackside = world.trackside;
         self.townscape = world.townscape;
+        self.renderer.forget_lamps();
         self.chunks = world.near;
         self.chunks.enable_gpu();
         self.chunks_far = world.far;

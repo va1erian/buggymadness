@@ -242,19 +242,23 @@ impl Renderer {
             .f3(DEEP_WATER)
             .f1(if self.reflection_ready { 1.0 } else { 0.0 })
             .f1(REFLECTION_REACH)
+            .f1(self.exposure)
+            .f1(palette.unlit())
             // The mirrored camera reuses the main camera's projection, so
             // this is the matrix the reflection buffer was drawn with as well.
             .mat4(camera.matrix())
             .f3(self.water_box)
     }
 
-    /// The shadow map and detail textures the retained world shader samples.
-    fn world_textures(&self) -> [TextureId; 4] {
+    /// The shadow map, the detail textures and light grid the retained world
+    /// shader samples.
+    fn world_textures(&self) -> [TextureId; 5] {
         [
             self.shadow_map.texture.raw_miniquad_id(),
             self.detail.ground.raw_miniquad_id(),
             self.detail.rock.raw_miniquad_id(),
             self.detail.cave.raw_miniquad_id(),
+            self.lamp_grid.texture.raw_miniquad_id(),
         ]
     }
 
@@ -270,11 +274,12 @@ impl Renderer {
         palette: &SkyPalette,
         fog_range: Vec2,
     ) -> crate::gpu::Block {
+        let [beam_pos, beam_colour, beam_aim] = self.beam_floats();
         crate::gpu::Block::default()
             .mat4(self.projection)
             .mat4(Mat4::IDENTITY)
             .mat4(self.light_matrix)
-            .f1(2.0 * self.shadow_extent / SHADOW_RESOLUTION as f32 * 2.5)
+            .f1(2.0 * self.shadow_extent / self.tier.shadow_resolution() as f32 * 2.5)
             .f2(self.morph_centre)
             .f4(self.morph_band)
             .f2(self.tree_fade)
@@ -287,9 +292,16 @@ impl Renderer {
             .f3(camera_position)
             .f4(palette.haze.extend(1.0))
             .f2(fog_range)
-            .f2(Vec2::splat(1.0 / SHADOW_RESOLUTION as f32))
+            .f2(Vec2::splat(1.0 / self.tier.shadow_resolution() as f32))
             .f1(specular)
             .f1(detail)
             .f1(self.clip_height)
+            .f1(self.exposure)
+            .f1(palette.lamps_on)
+            .floats(&beam_pos)
+            .floats(&beam_colour)
+            .floats(&beam_aim)
+            .f1(self.beams.count as f32)
+            .f2(self.lamp_grid.origin)
     }
 }

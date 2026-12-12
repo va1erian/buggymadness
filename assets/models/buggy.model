@@ -141,6 +141,7 @@ define lamp
   lathe sides=12  -0.05,0 -0.05,0.03 -0.02,0.05 0,0.052 0,0.052 0,0.044
   gloss 1
   colour lens
+  light 8
   lathe sides=12  -0.004,0.044 0.006,0.03 0.01,0
 end
 # Headlights in the nose's front corners, a bar of four on the roof.
@@ -153,7 +154,9 @@ box at=0,1.24,-0.295 half=0.30,0.012,0.04 bevel=0.005
 # Tail lights on the rear uprights.
 gloss 0.9
 colour tail_lens
+light 5
 box at=0.335,0.46,1.50 rot=-5.73,0,0 half=0.045,0.035,0.02 bevel=0.008 mirror
+light 0
 # Dark grille across the nose, between the headlights.
 gloss 0.3
 colour trim

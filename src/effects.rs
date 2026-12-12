@@ -129,7 +129,10 @@ impl Dust {
     /// transparent ones, which gives a soft round falloff without needing a
     /// texture. Drawn as flat quads they read as hard-edged cards, which is
     /// exactly what dust must not look like.
-    pub fn mesh(&self, camera_right: Vec3, camera_up: Vec3) -> Option<Mesh> {
+    ///
+    /// Dust is drawn unlit, so `brightness` (`0..1`, `SkyPalette::unlit`)
+    /// stands in for the light it is seen by: night dust is not a glow.
+    pub fn mesh(&self, camera_right: Vec3, camera_up: Vec3, brightness: f32) -> Option<Mesh> {
         const RIM: usize = 8;
 
         let mut vertices = Vec::new();
@@ -140,7 +143,7 @@ impl Dust {
             // Puffs grow as they disperse and fade out over their whole life.
             let size = particle.size * (0.6 + age * 1.4);
             let alpha = (1.0 - age) * 0.55;
-            let tint = particle.tint;
+            let tint = particle.tint * brightness;
 
             let centre = vertices.len() as u16;
             vertices.push(billboard_vertex(particle.pos, tint, alpha));

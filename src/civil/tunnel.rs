@@ -2,6 +2,7 @@
 //! lining of the stubs behind its portals only (see [`super::cave`]).
 
 use super::*;
+use crate::lights::Light;
 use crate::world::structures::{Structure, HALF_WIDTH, TUNNEL_CLEAR};
 
 /// The lining's inner face across the bore, `(lateral, up)` from one foot of
@@ -42,6 +43,11 @@ const LAMP_EVERY: usize = 3;
 const TILE: Vec3 = Vec3::new(0.66, 0.65, 0.60);
 const CROWN: Vec3 = Vec3::new(0.32, 0.32, 0.33);
 const LAMP: Vec3 = Vec3::new(1.0, 0.92, 0.72);
+/// How much brighter than its colour a lamp's face is - see
+/// `mesh::light_flag`.
+const LAMP_GAIN: f32 = 6.0;
+/// How much light a lamp throws on the lining and the road under it.
+const TUNNEL_LIGHT: f32 = 3.0;
 
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, tunnel: &Structure) {
     let sections = &tunnel.sections;
@@ -88,7 +94,8 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, tunnel: &Structure) 
             face(builder, quad, CONCRETE, centre - axis);
         }
         if k % LAMP_EVERY == LAMP_EVERY / 2 {
-            builder.glowing(|builder| {
+            // Lit day and night: a tunnel is dark whatever the hour.
+            builder.lamp(LAMP_GAIN, false, |builder| {
                 for side in [-1.0f32, 1.0] {
                     oriented_box(
                         builder,
@@ -99,6 +106,16 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, tunnel: &Structure) 
                     );
                 }
             });
+            for side in [-1.0f32, 1.0] {
+                batch.light(Light {
+                    pos: at(a, side * 7.6, 5.15),
+                    colour: LAMP,
+                    switched: false,
+                    halo: 0.6,
+                    power: TUNNEL_LIGHT,
+                    reach: 15.0,
+                });
+            }
         }
     }
     let n = sections.len();

@@ -19,6 +19,8 @@ pub const WATER_UNIFORMS: &[(&str, UniformType)] = &[
     ("deep_color", UniformType::Float3),
     ("reflection_amount", UniformType::Float1),
     ("reflection_reach", UniformType::Float1),
+    ("exposure", UniformType::Float1),
+    ("light", UniformType::Float1),
     ("view_projection", UniformType::Mat4),
     ("grid_box", UniformType::Float3),
     ("far_sheet", UniformType::Float1),

@@ -17,6 +17,8 @@ impl Game {
     // -----------------------------------------------------------------------
 
     pub(crate) fn update(&mut self, dt: f32) {
+        self.tuning.time_of_day =
+            gfx::advance_clock(self.tuning.time_of_day, dt, self.tuning.day_minutes);
         // Smoothed so the readout is legible rather than flickering.
         if dt > 0.0 {
             self.fps += (1.0 / dt - self.fps) * (1.0 - (-3.0 * dt).exp());

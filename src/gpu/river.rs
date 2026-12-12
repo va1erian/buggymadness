@@ -17,6 +17,8 @@ pub const RIVER_UNIFORMS: &[(&str, UniformType)] = &[
     ("camera_position", UniformType::Float3),
     ("shallow_color", UniformType::Float3),
     ("deep_color", UniformType::Float3),
+    ("exposure", UniformType::Float1),
+    ("light", UniformType::Float1),
 ];
 
 pub(super) fn build(params: PipelineParams) -> Option<Program> {

@@ -5,15 +5,19 @@
 /// composite pass to finish. A handheld's driver charges heavily for a render
 /// pass, and the composite is one that only does arithmetic the scene shaders
 /// can do as they go - at the price of the speed blur and the bloom, which are
-/// left out there.
-pub const DIRECT: bool = cfg!(target_os = "android");
+/// left out there. Set by the quality tier (`gfx::Tier::direct_display`).
+pub fn direct() -> bool {
+    crate::gfx::tier().direct_display()
+}
 
-/// [`COMPOSITE_FRAGMENT`](super::COMPOSITE_FRAGMENT)'s tone mapping,
-/// saturation and vignette, with the same constants. `ndc` is the pixel's
+/// [`COMPOSITE_FRAGMENT`](super::COMPOSITE_FRAGMENT)'s exposure, tone
+/// mapping, saturation and vignette, with the same constants. `ndc` is the pixel's
 /// position in normalised device coordinates, `-1..1` across the screen.
 const DISPLAY: &str = r#"
+uniform float exposure;
+
 vec3 display(vec3 x, vec2 ndc) {
-    x *= 1.30;
+    x *= exposure;
     vec3 c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = clamp(mix(vec3(luma), c, 1.08), 0.0, 1.0);
@@ -31,9 +35,17 @@ vec3 display(vec3 x, vec2 ndc) {
 /// its `clip_height`, the sky by a `display_on` uniform the renderer sets.
 /// Shaders other than the scene's are returned as they are.
 pub fn to_display(name: &str, vertex: &str, fragment: &str) -> (String, String) {
+    if !direct() {
+        return (vertex.to_owned(), fragment.to_owned());
+    }
+    finish_in_shader(name, vertex, fragment)
+}
+
+/// [`to_display`]'s rewrite, whatever the tier.
+fn finish_in_shader(name: &str, vertex: &str, fragment: &str) -> (String, String) {
     // Variants of a shader are named after it: "world solid".
     let name = name.split(' ').next().unwrap_or(name);
-    if !DIRECT || !matches!(name, "world" | "sky" | "water") {
+    if !matches!(name, "world" | "sky" | "water" | "river") {
         return (vertex.to_owned(), fragment.to_owned());
     }
     let mut vs = vertex.replacen(
@@ -76,22 +88,19 @@ mod tests {
 
     #[test]
     fn other_shaders_are_left_alone() {
-        assert_eq!(to_display("depth", VS, FS), (VS.to_owned(), FS.to_owned()));
+        assert_eq!(
+            finish_in_shader("depth", VS, FS),
+            (VS.to_owned(), FS.to_owned())
+        );
     }
 
     #[test]
-    fn a_scene_shader_ends_in_the_display_step_when_direct() {
-        let (vs, fs) = to_display("world", VS, FS);
-        if DIRECT {
-            assert!(vs.contains("v_clip = gl_Position.xyw;"));
-            assert!(fs.contains("clip_height < -1.0e6"));
-            assert!(fs.trim_end().ends_with('}'));
-            // The display step comes after the colour is written.
-            assert!(
-                fs.find("display(gl_FragColor").unwrap() > fs.find("gl_FragColor = vec4").unwrap()
-            );
-        } else {
-            assert_eq!((vs, fs), (VS.to_owned(), FS.to_owned()));
-        }
+    fn a_scene_shader_ends_in_the_display_step() {
+        let (vs, fs) = finish_in_shader("world", VS, FS);
+        assert!(vs.contains("v_clip = gl_Position.xyw;"));
+        assert!(fs.contains("clip_height < -1.0e6"));
+        assert!(fs.trim_end().ends_with('}'));
+        // The display step comes after the colour is written.
+        assert!(fs.find("display(gl_FragColor").unwrap() > fs.find("gl_FragColor = vec4").unwrap());
     }
 }

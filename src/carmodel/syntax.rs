@@ -14,7 +14,7 @@ pub(super) struct Statement {
 }
 
 /// Every word that starts a statement. None of them can be a name.
-pub(super) const KEYWORDS: [&str; 28] = [
+pub(super) const KEYWORDS: [&str; 29] = [
     "title",
     "palette",
     "let",
@@ -24,6 +24,7 @@ pub(super) const KEYWORDS: [&str; 28] = [
     "part",
     "colour",
     "gloss",
+    "light",
     "group",
     "end",
     "define",

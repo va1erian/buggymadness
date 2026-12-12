@@ -23,6 +23,7 @@ mod draw;
 mod font;
 mod generation;
 mod help;
+mod interface;
 mod options;
 mod pause;
 mod picker;
@@ -289,15 +290,19 @@ impl Game {
         std::mem::take(&mut self.want_screenshot)
     }
 
-    /// Direction towards the sun, from the tuning panel's elevation and
-    /// azimuth sliders.
+    /// Direction towards the light, the sun or the moon, at the tuning's
+    /// time of day.
     pub(crate) fn sun(&self) -> Vec3 {
-        gfx::sun_direction(self.tuning.sun_elevation, self.tuning.sun_azimuth)
+        self.daylight().light
     }
 
-    /// Sky, ambient and sun colours for the current sun position.
+    /// Sky, ambient and light colours at the tuning's time of day.
     fn sky(&self) -> gfx::SkyPalette {
-        gfx::sky_palette(self.tuning.sun_elevation)
+        self.daylight().palette
+    }
+
+    fn daylight(&self) -> gfx::Daylight {
+        gfx::daylight(self.tuning.time_of_day, self.tuning.sun_heading)
     }
 
     /// Distances the fog starts creeping in and finishes hiding the world, in

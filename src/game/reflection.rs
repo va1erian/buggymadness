@@ -7,8 +7,11 @@ use crate::{config, gfx, render};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Whether this is a handheld, where the reflection pass is made cheaper.
-const HANDHELD: bool = cfg!(target_os = "android");
+/// Whether this is a handheld's frame, where the reflection pass is made
+/// cheaper.
+fn handheld() -> bool {
+    gfx::tier().is_handheld()
+}
 
 /// How far from the eye the reflection pass draws ground on a handheld, in
 /// metres.
@@ -63,7 +66,7 @@ impl Game {
         // A handheld redraws the reflection every other frame: the ripples
         // hide a buffer one frame old, and each pass is costly there.
         static FRAME: AtomicU32 = AtomicU32::new(0);
-        if HANDHELD
+        if handheld()
             && self.renderer.reflection_ready()
             && FRAME.fetch_add(1, Ordering::Relaxed) % 2 == 1
         {
@@ -75,7 +78,7 @@ impl Game {
         // Mirrored water shows the near shore, not the far hills, through its
         // ripples: the handheld draws only the ground within reach of that.
         let view = self.view(camera3d);
-        let view = if HANDHELD {
+        let view = if handheld() {
             view.within(REFLECTED_REACH)
         } else {
             view
@@ -94,7 +97,7 @@ impl Game {
             // A handheld skips the far ring here: a mirrored distant range is
             // the least noticed part of the reflection and a real share of its
             // cost.
-            let far = if HANDHELD {
+            let far = if handheld() {
                 Vec::new()
             } else {
                 self.chunks_far.gpu_visible(eye, view)
@@ -122,7 +125,7 @@ impl Game {
         self.renderer.draw_sky(eye, sun, sky);
         self.renderer
             .bind_world(eye, 0.15, 0.0, sun, sky, fog_range);
-        if !HANDHELD {
+        if !handheld() {
             let gates = render::gates_mesh(&self.course, &self.terrain, time);
             self.renderer
                 .draw_lit_mesh(&gates, eye, 0.15, 0.0, sun, sky, fog_range, false);
@@ -132,9 +135,9 @@ impl Game {
         self.renderer
             .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
         // On a handheld only the player's own car is mirrored.
-        let cars = if HANDHELD { 1 } else { usize::MAX };
+        let cars = if handheld() { 1 } else { usize::MAX };
         if buggies.uploaded() {
-            let flexing = buggies.flexing(true, !HANDHELD);
+            let flexing = buggies.flexing(true, !handheld());
             self.renderer
                 .draw_retained_static(eye, 0.85, 0.0, sun, sky, fog_range, flexing, false);
         } else {
@@ -147,8 +150,9 @@ impl Game {
             .draw_retained_placed(eye, 0.85, 0.0, sun, sky, fog_range, &placed);
 
         self.renderer.bind_world(eye, 0.0, 0.0, sun, sky, fog_range);
-        if !HANDHELD {
-            if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time) {
+        if !handheld() {
+            if let Some(mesh) = render::gate_curtain(&self.course, &self.terrain, time, sky.unlit())
+            {
                 self.renderer
                     .draw_lit_mesh(&mesh, eye, 0.0, 0.0, sun, sky, fog_range, false);
             }

@@ -119,7 +119,7 @@ Standing at the race start (seed 1000), then autopilot driving:
 | Change | fps | Notes |
 | --- | --- | --- |
 | Start (live sky view off) | 20 | |
-| Shadow map 4096 to 2048, reflection buffer half size | 23 | `SHADOW_RESOLUTION`, `REFLECTION_DIVISOR` in `src/gfx/mod.rs` |
+| Shadow map 4096 to 2048, reflection buffer half size | 23 | `SHADOW_RESOLUTION`, `REFLECTION_DIVISOR` in `src/gfx/mod.rs` (now `gfx::Tier`) |
 | `Tuning::handheld` draw distances (near 4 tiles, scenery 230 m, far 8, shadow 55 m) | 27 | `src/tuning/mod.rs`; saved settings still override |
 | Trackside and towns uploaded once, drawn retained | 30 | `src/game/static_geometry.rs` |
 | Terrain shader skips unused texture reads | 35 | `src/shaders/world.rs` |
@@ -127,7 +127,7 @@ Standing at the race start (seed 1000), then autopilot driving:
 | No far terrain ring in the reflection pass | 45 | |
 | Driving, not standing: | 43 | autopilot, seed 1000 and 7 |
 | Tile culling by the camera's real field of view (`chunks::View`), fogged-out tiles dropped | 44 | exact: 55-60 percent of the old triangle count; not what limits the frame |
-| **No bloom on Android** (`BLOOM` in `src/gfx/mod.rs`) | 48 | three of the four post passes; composite and tone mapping stay |
+| **No bloom on Android** (`BLOOM` in `src/gfx/mod.rs`, now `gfx::Tier::bloom`) | 48 | three of the four post passes; composite and tone mapping stay |
 | **Reflection every other frame, player car only, no gates** (`src/game/reflection.rs`) | 58 | the water shader reads a buffer one frame old; the ripples hide it |
 
 Also: the world vertex shader used the GLSL ES reserved word `packed`, so on the

@@ -15,8 +15,12 @@ use macroquad::prelude::*;
 use macroquad::window::miniquad::*;
 
 use crate::config::{DEEP_WATER, SHALLOW_WATER, WATER_LEVEL};
+use crate::lights::BEAM_SLOTS;
 use crate::terrain::Terrain;
 
+mod adapt;
+mod daylight;
+mod lampgrid;
 mod lighting;
 mod materials;
 mod meshes;
@@ -25,31 +29,23 @@ mod pools;
 mod retained;
 mod rivers;
 mod targets;
+mod tier;
 
+pub use adapt::exposure_target;
+pub use daylight::{
+    advance_clock, daylight, parse_time, set_time_override, time_override, Daylight,
+};
 use lighting::to_color;
-pub use lighting::{sky_palette, sun_direction, SkyPalette};
+pub use lighting::{sun_direction, SkyPalette};
+pub(crate) use materials::keep_alpha;
 use materials::{
     build_blur_material, build_bright_material, build_composite_material, build_depth_material,
     build_sky_material, build_water_material, build_world_material,
 };
 use meshes::{build_sky_dome, far_water_sheet, water_grid};
 use targets::{blit, build_scene_targets, screen_size};
+pub use tier::{set_tier, tier, Tier};
 
-/// Resolution of the shadow map, in texels per side. Fixed - unlike the
-/// extent below, this is a texture size, not a distance, and does not follow
-/// `Tuning::shadow_distance`; widening the extent at a fixed resolution
-/// simply spends the same texel budget over more ground, coarsening shadows
-/// rather than growing the texture.
-///
-/// A handheld's GPU is bound by fill and memory bandwidth, and 4096 squared is
-/// sixteen million texels cleared and written every frame: it gets 1536
-/// squared, a seventh of that, which still leaves the volume (55 m there, 85 m
-/// on a desktop) 4-7 cm a texel.
-const SHADOW_RESOLUTION: u32 = if cfg!(target_os = "android") {
-    1536
-} else {
-    4096
-};
 /// Default half-width of the area the shadow map covers, in metres - live at
 /// `Tuning::shadow_distance` from here, not read directly; see
 /// [`Renderer::shadow_pass`]. Small enough to keep the texels dense around
@@ -100,17 +96,6 @@ const WATER_BIAS: f32 = 0.15;
 /// render mesh is four times finer than the lattice for free.
 const SEABED_STRIDE: usize = 2;
 
-/// The planar reflection is rendered at this fraction of the window size.
-///
-/// Full size, because halving it buys nothing. The pass is a second run over
-/// the whole visible world and it is bound by that geometry, not by fill: on a
-/// lake view it measured 2.5 ms either way, while against a scene target that
-/// is itself 1.5x oversampled a half-size buffer lands three times magnified on
-/// screen. Paying the same for visible blocks is not a trade.
-///
-/// On a handheld the pass is bound by fill instead, so there it is half size.
-const REFLECTION_DIVISOR: u32 = if cfg!(target_os = "android") { 2 } else { 1 };
-
 /// How far a bent reflection ray is followed before being projected back onto
 /// the reflection buffer, in metres.
 ///
@@ -136,19 +121,32 @@ const NO_CLIP: f32 = -1.0e9;
 /// is the cheapest way to clean up the hard edges a low-poly world is full of.
 const SUPERSAMPLE: f32 = 1.0;
 
-/// Whether the bloom chain runs at all: not on a handheld, where each of its
-/// three render passes is expensive - see [`Renderer::present`].
-const BLOOM: bool = !cfg!(target_os = "android");
-
 /// The bloom chain runs at a fraction of the screen size. Blurring at reduced
 /// resolution is both cheaper and wider for the same tap count.
 const BLOOM_DIVISOR: u32 = 4;
+
+/// The exposure a frame is shown at until told otherwise - see
+/// [`Renderer::exposure`]: midday's.
+const EXPOSURE: f32 = 1.30;
 
 /// Radius the sky dome is drawn at. Any value works; this one keeps it clear of
 /// the near plane without needing a distant far plane.
 const SKY_DOME_RADIUS: f32 = 40.0;
 
 pub struct Renderer {
+    /// The quality tier the targets were sized and the shaders compiled for.
+    tier: Tier,
+    /// What linear scene colour is multiplied by before tone mapping - in the
+    /// composite pass, or in the scene shaders themselves on a handheld (see
+    /// `shaders::display`). Adapts towards each frame's target - see
+    /// [`Renderer::adapt_exposure`].
+    exposure: f32,
+    /// Whether `exposure` has had a target yet: the first is taken at once.
+    exposure_settled: bool,
+    /// The headlights lighting this frame - see [`Renderer::set_beams`].
+    beams: crate::lights::Beams,
+    /// Every lamp's light, round the camera - see [`Renderer::place_lamps`].
+    lamp_grid: lampgrid::LampGrid,
     world: Option<Material>,
     depth: Option<Material>,
     sky: Option<Material>,
@@ -239,9 +237,10 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new() -> Self {
+        let tier = tier();
         let shadow_map = render_target_ex(
-            SHADOW_RESOLUTION,
-            SHADOW_RESOLUTION,
+            tier.shadow_resolution(),
+            tier.shadow_resolution(),
             RenderTargetParams {
                 depth: true,
                 ..Default::default()
@@ -251,9 +250,14 @@ impl Renderer {
 
         let (sky_dome, dome_directions) = build_sky_dome();
         let size = screen_size();
-        let (scene, bloom, reflection) = build_scene_targets(size);
+        let (scene, bloom, reflection) = build_scene_targets(size, tier);
 
         Self {
+            tier,
+            exposure: EXPOSURE,
+            exposure_settled: false,
+            beams: Default::default(),
+            lamp_grid: lampgrid::LampGrid::new(tier.grid_slots()),
             world: build_world_material(),
             depth: build_depth_material(),
             sky: build_sky_material(),
@@ -296,13 +300,47 @@ impl Renderer {
         }
     }
 
+    /// Sets the headlights that light the frame, before any pass binds them.
+    pub fn set_beams(&mut self, beams: crate::lights::Beams) {
+        self.beams = beams;
+    }
+
+    /// The headlights, flattened for the shader: positions and reaches,
+    /// colours and aims, `BEAM_SLOTS` of each.
+    fn beam_floats(&self) -> [[f32; 4 * BEAM_SLOTS]; 3] {
+        let flat = |v: &[Vec4; BEAM_SLOTS]| {
+            let mut out = [0.0; 4 * BEAM_SLOTS];
+            for (chunk, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(v) {
+                *chunk = v.to_array();
+            }
+            out
+        };
+        [
+            flat(&self.beams.pos),
+            flat(&self.beams.colour),
+            flat(&self.beams.aim),
+        ]
+    }
+
+    /// Moves the exposure the frame is drawn at `dt` seconds towards
+    /// `target` (see [`exposure_target`]), as an eye adapts; before any
+    /// pass binds it. The first target is taken at once.
+    pub fn adapt_exposure(&mut self, target: f32, dt: f32) {
+        self.exposure = if self.exposure_settled {
+            adapt::adapt(self.exposure, target, dt)
+        } else {
+            target
+        };
+        self.exposure_settled = true;
+    }
+
     /// Rebuilds the offscreen targets when the window changes size.
     fn resize_targets(&mut self) {
         let size = screen_size();
         if size == self.target_size {
             return;
         }
-        let (scene, bloom, reflection) = build_scene_targets(size);
+        let (scene, bloom, reflection) = build_scene_targets(size, self.tier);
         self.scene = scene;
         self.bloom = bloom;
         self.reflection = reflection;
@@ -364,7 +402,7 @@ impl Renderer {
         // Bloom is three render passes, and on a handheld's driver every pass
         // switch costs milliseconds of CPU time: it is a faint glow on the
         // brightest highlights there, so it is left out.
-        if BLOOM {
+        if self.tier.bloom() {
             // Bright pass: scene into bloom[0], at reduced resolution. Not
             // displayed on its own, so no flip - see blit's doc comment.
             bright.set_uniform("threshold", 0.72f32);
@@ -398,10 +436,13 @@ impl Renderer {
         }
 
         // Composite onto the screen.
-        composite.set_uniform("bloom_strength", if BLOOM { 0.55f32 } else { 0.0 });
+        composite.set_uniform(
+            "bloom_strength",
+            if self.tier.bloom() { 0.55f32 } else { 0.0 },
+        );
         composite.set_uniform("speed_blur", speed.clamp(0.0, 1.0).powf(1.5) * 1.2);
         composite.set_uniform("vignette_strength", 0.38f32);
-        composite.set_uniform("exposure", 1.30f32);
+        composite.set_uniform("exposure", self.exposure);
         composite.set_uniform("saturation", 1.08f32);
         composite.set_texture("bloom", self.bloom[0].texture.clone());
         blit(
@@ -418,7 +459,7 @@ impl Renderer {
     /// Whether the whole post chain compiled. If any part of it is missing, the
     /// world is drawn straight to the screen instead.
     fn post_enabled(&self) -> bool {
-        if crate::shaders::DIRECT {
+        if self.tier.direct_display() {
             return false;
         }
         self.bright.is_some() && self.blur.is_some() && self.composite.is_some()

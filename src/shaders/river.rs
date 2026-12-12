@@ -90,6 +90,10 @@ uniform vec3 camera_position;
 uniform vec2 fog_range;
 uniform vec3 shallow_color;
 uniform vec3 deep_color;
+// How bright the light the water is seen by is, over midday's
+// (`SkyPalette::unlit`): the body and the foam are colours, which the
+// night darkens; the sky and the sun it mirrors darken by themselves.
+uniform float light;
 
 {NOISE}
 {AERIAL}
@@ -148,6 +152,9 @@ void main() {{
     float deepness = clamp(max(depth, cut) / 3.5 + slope.x * 0.4 * (1.0 - 0.8 * v_under), 0.0, 1.0);
     vec3 body = mix(shallow_color * 1.05, deep_color * 1.3, deepness);
     body += shallow_color * pow(1.0 - deepness, 3.0) * 0.25;
+    // Underground there is no hour: only open water takes the night.
+    float daylight = mix(light, 1.0, v_under);
+    body *= daylight;
 
     // The sky along the reflected ray, as the dome draws it.
     vec3 bounce = reflect(-view, sheen);
@@ -180,7 +187,7 @@ void main() {{
     float bank = smoothstep(0.85, 1.0, across) * (0.3 + churn * 0.5);
     float foam = clamp(white * detail + max(shallow, bank) * (0.25 + churn * 0.35), 0.0, 1.0);
     foam *= 1.0 - 0.8 * v_under;
-    colour = mix(colour, vec3(0.88, 0.93, 0.95), foam * 0.7);
+    colour = mix(colour, vec3(0.88, 0.93, 0.95) * daylight, foam * 0.7);
 
     vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
                                      fog_range, fog_color.rgb, sun_direction, sun_color);

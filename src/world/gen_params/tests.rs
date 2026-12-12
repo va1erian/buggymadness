@@ -181,3 +181,14 @@ fn every_preset_builds_a_circuit() {
         }
     });
 }
+
+#[test]
+fn changes_names_only_the_knobs_moved_off_the_default() {
+    assert_eq!(GenParams::DEFAULT.changes(), "");
+    let caves = GenParams::DEFAULT.apply_overrides("cave=1").unwrap();
+    assert_eq!(caves.changes(), "cave-chance=1");
+    assert_eq!(
+        GenParams::DEFAULT.apply_overrides(&caves.changes()),
+        Ok(caves)
+    );
+}

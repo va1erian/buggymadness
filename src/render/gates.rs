@@ -136,8 +136,11 @@ pub fn gates_mesh(course: &Course, terrain: &Terrain, time: f32) -> Mesh {
 }
 
 /// A faint, pulsing curtain of light filling the gate being hunted, so it can
-/// be picked out from a distance and down a straight.
-pub fn gate_curtain(course: &Course, terrain: &Terrain, time: f32) -> Option<Mesh> {
+/// be picked out from a distance and down a straight. `light` is the sky's
+/// brightness over midday's (`SkyPalette::unlit`): the night's exposure would
+/// blow a midday glow out over everything seen through the gate, so it fades
+/// to a quarter of it.
+pub fn gate_curtain(course: &Course, terrain: &Terrain, time: f32, light: f32) -> Option<Mesh> {
     let (left, right, under) = gate_frame(course, terrain, course.next)?;
     let pulse = 0.5 + 0.5 * (time * 2.4).sin();
     let mut builder = MeshBuilder::new();
@@ -156,7 +159,7 @@ pub fn gate_curtain(course: &Course, terrain: &Terrain, time: f32) -> Option<Mes
                 0.05,
             ),
             Vec3::new(1.0, 0.9, 0.4),
-            0.06 + 0.05 * pulse,
+            (0.06 + 0.05 * pulse) * (0.25 + 0.75 * light.clamp(0.0, 1.0)),
         );
     });
     Some(builder.finish())
@@ -199,16 +202,18 @@ pub fn start_lights_mesh(
     } else {
         5
     };
-    builder.glowing(|builder| {
-        for k in 0..5 {
-            let on = k < lit;
-            let colour = if countdown <= 0.0 {
-                Vec3::new(0.15, 1.0, 0.25)
-            } else if on {
-                Vec3::new(1.0, 0.12, 0.06)
-            } else {
-                Vec3::new(0.12, 0.04, 0.04)
-            };
+    for k in 0..5 {
+        let on = k < lit;
+        let colour = if countdown <= 0.0 {
+            Vec3::new(0.15, 1.0, 0.25)
+        } else if on {
+            Vec3::new(1.0, 0.12, 0.06)
+        } else {
+            Vec3::new(0.12, 0.04, 0.04)
+        };
+        // A light that is on burns bright enough to bloom.
+        let gain = if on || countdown <= 0.0 { 6.0 } else { 0.0 };
+        builder.lamp(gain, false, |builder| {
             for face in [-1.0f32, 1.0] {
                 builder.box_at(
                     mid,
@@ -219,7 +224,7 @@ pub fn start_lights_mesh(
                     1.0,
                 );
             }
-        }
-    });
+        });
+    }
     Some(builder.finish())
 }

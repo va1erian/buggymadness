@@ -235,6 +235,10 @@ buggymadness --gen quiet-country
 buggymadness --gen-params cave=1,crossing=1 --structure-stats 24
 ```
 
+The stats tools' `--spawn-at` commands carry the run's generation params
+along (`--gen <preset>`, or `--gen-params` with the knobs off their
+defaults), so pasted back they land in the same world.
+
 ## Road network
 
 `Terrain::new` runs two more passes after erosion and biomes finish, both
@@ -720,7 +724,9 @@ trackside furniture off the structure as before.
 inside each chamber and one at a pool, the triangles its mesh takes, and a
 tally by look; on seeds 1-24, 12 tunnels: 3 lined, 3 natural rock bores and
 6 caves (3 single chambers, 2 chains, 1 with a pool), the rock lit by lamps
-in 2 and crystals in 7.
+in 2 and crystals in 7. The lamps and crystals are baked into the rock, and handed to
+the light grid as well (see [rendering](rendering.md)), which lights the
+road and the cars through the cave.
 
 **Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
 along each approach) and the barriers across forks and closed town streets are wall segments the buggy collides

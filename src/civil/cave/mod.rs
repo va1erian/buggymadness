@@ -1,11 +1,12 @@
 //! A rock bore or a cave: its rock surface, meshed from its density field
 //! (see [`crate::world::caves`]), and the lamps or crystals that light it.
 //!
-//! There are no dynamic lights, so the light is baked: each vertex of the
-//! rock carries how much lamp or crystal light reaches it, as a part-emissive
-//! colour (the world shader mixes `normal.w` of a vertex's own colour over
-//! its lit one), and almost no sky and no sun - daylight comes no further
-//! than the lined stub behind each portal.
+//! The light is baked into the rock: each vertex carries how much lamp or
+//! crystal light reaches it, as a part-emissive colour (the world shader
+//! mixes `normal.w` of a vertex's own colour over its lit one), and almost
+//! no sky and no sun - daylight comes no further than the lined stub behind
+//! each portal. The same lights go to the light grid ([`crate::lightgrid`])
+//! too, which lights what the bake cannot: the road and the cars on it.
 //!
 //! The rock is textured in the world shader with miniscent's rock (see
 //! `shaders::cave`), which it asks for with a sun visibility of
@@ -23,17 +24,27 @@ mod nets;
 #[cfg(test)]
 mod tests;
 
-/// Sky a cave's rock still sees, deep inside and at the stubs.
-const SKY_DEEP: f32 = 0.08;
+/// Sky a cave's rock still sees, deep inside and at the stubs: next to none
+/// deep in, so rock no lamp reaches is barely there.
+const SKY_DEEP: f32 = 0.015;
 const SKY_STUB: f32 = 0.4;
 /// The sun visibility that marks a vertex as cave rock for the world shader,
 /// which reads it as none.
 const CAVE_ROCK: f32 = -1.0;
 /// Most of a vertex's colour the baked light may take over.
 const MOST_GLOW: f32 = 0.7;
+/// A fitting's light in the light grid: as bright as a tunnel lamp's, and
+/// carrying this many times its baked reach, which is only to half.
+const GRID_POWER: f32 = 3.0;
+const GRID_REACH: f32 = 2.0;
 
 const ROCK: Vec3 = Vec3::new(0.42, 0.39, 0.35);
 const FLOOR: Vec3 = Vec3::new(0.33, 0.30, 0.26);
+
+/// How many times its half-light reach a baked light is gone by entirely:
+/// pools of light with dark between, rather than every lamp in the cave
+/// adding up to a glow over all of it.
+const BAKE_CUTOFF: f32 = 2.5;
 
 /// One light baked into the rock: where, what colour, and how far it
 /// carries before it has fallen to half, in metres.
@@ -54,6 +65,16 @@ pub(super) fn build(batch: &mut Batcher, tunnel: &Structure) {
         let at = bore.frames.world(fixture.at.x, fixture.at.y, fixture.at.z);
         let builder = batch.next(at);
         lamps.extend(fittings::build(builder, bore, fixture, hue, &mut rng));
+    }
+    for lamp in &lamps {
+        batch.light(crate::lights::Light {
+            pos: lamp.at,
+            colour: lamp.colour,
+            switched: false,
+            halo: 0.4,
+            power: GRID_POWER,
+            reach: lamp.reach * GRID_REACH,
+        });
     }
     let samples = nets::Samples::new(bore);
     let mut first = 0;
@@ -98,11 +119,13 @@ fn rock(
             let to = lamp.at - world;
             let d = to.length().max(0.1);
             let facing = (to / d).dot(normal).max(0.0) * 0.8 + 0.2;
-            sum + lamp.colour * facing / (1.0 + (d / lamp.reach).powi(2))
+            let gone = 1.0 - smoothstep(lamp.reach, lamp.reach * BAKE_CUTOFF, d);
+            sum + lamp.colour * facing * gone / (1.0 + (d / lamp.reach).powi(2))
         });
-        // Compressed, so a wall a dozen lights reach is lit, not blown out.
+        // Compressed, so a wall a dozen lights reach is lit, not blown out,
+        // and squared, so what little reaches far off falls away to dark.
         let strength = light.max_element();
-        let glow = (1.0 - (-0.55 * strength).exp()) * MOST_GLOW;
+        let glow = (1.0 - (-0.55 * strength).exp()).powi(2) * MOST_GLOW;
         let tint = light / strength.max(1e-3);
         let colour = albedo * tint * 1.7;
         let sky = SKY_DEEP + (SKY_STUB - SKY_DEEP) * (1.0 - bore.inside(p.x));

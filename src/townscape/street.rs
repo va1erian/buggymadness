@@ -4,6 +4,7 @@
 use macroquad::prelude::*;
 
 use super::Batcher;
+use crate::lights::Light;
 use crate::mesh::MeshBuilder;
 use crate::terrain::Terrain;
 use crate::world::settlements::{Kind, SpinePoint, Town, KERB, PAVEMENT};
@@ -19,6 +20,11 @@ const LAMP_SPACING: f32 = 30.0;
 const LAMP_HEIGHT: f32 = 6.2;
 const IRON: Vec3 = Vec3::new(0.16, 0.17, 0.18);
 const LAMP_GLOW: Vec3 = Vec3::new(1.0, 0.86, 0.55);
+/// How much brighter than its colour a lit lamp head is - see
+/// `mesh::light_flag`.
+const LAMP_GAIN: f32 = 10.0;
+/// How much light a lamp throws on the street under it.
+const STREET_LIGHT: f32 = 6.0;
 
 /// Adds `town`'s street furniture to `batch`.
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, town: &Town) {
@@ -169,15 +175,24 @@ fn lamps(
             IRON,
             1.0,
         );
-        builder.glowing(|builder| {
+        let head = foot + Vec3::Y * (LAMP_HEIGHT - 0.18) + out * 1.5;
+        builder.lamp(LAMP_GAIN, true, |builder| {
             builder.box_at(
-                foot + Vec3::Y * (LAMP_HEIGHT - 0.18) + out * 1.5,
+                head,
                 yaw,
                 Vec3::ZERO,
                 Vec3::new(0.28, 0.1, 0.18),
                 LAMP_GLOW,
                 1.0,
             );
+        });
+        batch.light(Light {
+            pos: head - Vec3::Y * 0.12,
+            colour: LAMP_GLOW,
+            switched: true,
+            halo: 1.6,
+            power: STREET_LIGHT,
+            reach: 22.0,
         });
     }
 }

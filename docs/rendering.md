@@ -123,15 +123,73 @@ that matters:
   then a couple of plain bold sans-serifs, wherever the host OS keeps its
   fonts, and uses whichever loads first; on a machine with none of them it
   falls back to macroquad's built-in bitmap font rather than failing to start.
-- **Sky** - a procedural gradient dome with forward scattering, a layered sun
-  disc and corona, and a screen-space lens flare drawn over it in the HUD. The
-  sun's elevation and azimuth are tunable from the `F2` panel, and the whole
-  palette - sky, haze, ambient and sun colour - is interpolated between a
-  midday and a low, reddened sunset preset from the elevation alone, so moving
-  the sun changes the colour of the world along with the light. Moving it also
-  invalidates the baked terrain shadow lattice, since that is marched towards
-  the sun at chunk-build time; the world quietly rebakes over the next couple
-  of seconds the same way it does on a seed change.
+- **Sky and time of day** - a procedural gradient dome with forward
+  scattering, a layered sun disc and corona, and a screen-space lens flare
+  drawn over it in the HUD. The light follows a clock (`gfx::daylight`): the
+  `F2` panel's `time h` sets the hour, `day minutes` lets it run (0, the
+  default, stops it) and `sun heading deg` turns the sun's path round the
+  world; `--time 21:30` starts a run at that hour. The sun moves on a real
+  path for a mid-latitude late spring, 60 degrees up at noon and setting
+  around 19:00. The palette - sky, haze, ambient, sun colour and exposure -
+  is blended from five keys by the sun's elevation: midday, a low reddened
+  sun, sunset, the blue hour and night. Once the sun is three degrees under
+  the horizon a full moon, opposite it, takes over as the light that casts
+  shadows and highlights, faint and blue, and the night's higher exposure
+  brings it up to a moonlit landscape under a hashed star field. The sun has
+  stopped lighting anything by the time it hands over and the moon has not
+  started, so the swap cannot be seen. Moving the light invalidates the
+  baked terrain shadow lattice, since that is marched towards the light at
+  chunk-build time: the world rebakes over the next couple of seconds each
+  time it has turned 1.5 degrees (`RELIGHT_COS`), while the shadow map and
+  the shading follow it continuously.
+- **Lamps** - a lamp is geometry whose `normal.w` (`mesh::light_flag`)
+  carries an HDR gain, so its face burns up to 16 times brighter than its
+  colour and blooms; one flagged *switched* only lights as the palette's
+  `lamps_on` rises at dusk (sun under 5 degrees, full under -2). Street
+  lamps and the cars' head and tail lights (the model statement `light`)
+  are switched; tunnel lamps, the closures' warning lights and the start
+  lights burn whatever the hour, so a tunnel at midday is a dark lining
+  between bright lamps. After dark two windows in five glow with warm room
+  light (`shaders/facade.rs`). Street and tunnel lamps are listed as they
+  are built (`lights::Light`, `Townscape::lights`), and each frame those in
+  reach get a soft camera-facing halo (`lights::halos`) - the glow the
+  bloom gives on a desktop and the only one a handheld, which has none,
+  gets, so there it is drawn half as large again. Every blend keeps the
+  target's alpha (`gfx::keep_alpha`): a handheld draws straight to the
+  screen, and a translucent halo or dust puff must not make it see-through.
+  Unlit dust dims with the light it is seen in (`SkyPalette::unlit`).
+- **Lamp light** - every lamp lights the world shader, through a light
+  grid (`lightgrid`): forward shading clustered in world space, on the
+  ground plane. Around the camera, 160 x 160 cells of 6 m (960 m across)
+  each list the lamps whose reach touches them - up to 8, or 4 on a
+  handheld (`Tier::grid_slots`), keeping those that light the cell most
+  when more crowd in - packed into an RGBA8 texture (`lamp_grid`): two
+  texels a lamp, its position against the cell's centre and its height in
+  sixteen bits, then its light, reach and whether it is switched. A pixel
+  reads only its own cell's list and stops at the first empty slot, so it
+  pays for the lamps near it, however many the world holds, and with no
+  ranking by distance no lamp pops in or out. Lamp light is inverse
+  square, eased to nothing at each lamp's reach, with no shadows. The grid
+  is built again round the camera on another thread once it has strayed
+  80 m from the centre (`Renderer::place_lamps`), and lamp light fades out
+  from 330 to 380 m, inside what the old grid still covers, so the swap
+  cannot be seen. No deferred pass: GLES2 has no multiple render targets,
+  and a handheld cannot afford the extra passes. Array uniforms are written
+  `name[n]` in a retained layout (`gpu::block::split_array`).
+- **Headlights** - the cars' headlights move, so they are uniforms
+  rather than grid entries (`lights::Beams`, `beam_*`): spot lights with a
+  direction and a cone, and a gentler falloff, a lens throwing light far.
+  The player's always, and the two rivals nearest it too except on a
+  handheld (`Tier::beam_slots`). They come on with the street lamps at
+  dusk and in tunnels whatever the hour.
+- **Eye adaptation** - the exposure moves towards a target each frame
+  (`gfx::exposure_target`, `Renderer::adapt_exposure`), evenly in stops:
+  slowly when it opens up into the dark (1.4 s), quickly when it closes
+  into the light (0.45 s). Deep in a tunnel (`Structures::tunnel_cover`)
+  the target doubles by day, so the bore is seen by its lamps and the
+  portal ahead burns white, and halves at night, when the lamps outshine
+  the moonlit world. Worked out on the CPU from where the eye is - nothing
+  is read back from the GPU, which a handheld could not afford.
 - **Terrain LOD** - two independently-cached rings, not one mesh that
   changes resolution: a fine near ring (`ChunkSpec::LOD0`, full tessellation
   and scenery) for what you are actually driving on, and a coarse far ring

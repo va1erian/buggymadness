@@ -44,3 +44,16 @@ fn the_solid_world_shader_never_discards() {
     assert!(!solid.contains("discard"));
     assert!(solid.contains("void main()"));
 }
+
+#[test]
+fn the_beam_arrays_hold_every_slot() {
+    let len = |name| {
+        WORLD_UNIFORMS
+            .iter()
+            .find(|(n, _)| block::split_array(n).0 == name)
+            .map(|(n, _)| block::split_array(n).1)
+    };
+    assert_eq!(len("beam_pos"), Some(crate::lights::BEAM_SLOTS));
+    assert_eq!(len("beam_colour"), Some(crate::lights::BEAM_SLOTS));
+    assert_eq!(len("beam_aim"), Some(crate::lights::BEAM_SLOTS));
+}

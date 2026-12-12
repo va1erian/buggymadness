@@ -151,6 +151,12 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         vec3 sun_glint = sun_color * pow(max(dot(bounce, sun_direction), 0.0), 900.0) * 6.0;
         glow = (facade_environment(bounce) + sun_glint) * reflectance;
         albedo *= 1.0 - reflectance * 0.7;
+        // After dark, rooms in two windows of five are lit: warm lamplight
+        // behind the glass, dimmer through drawn curtains, brightest low
+        // where the lamp stands.
+        float lit_room = step(fract(h * 31.7), 0.4) * lamps_on * (1.0 - wood);
+        vec3 lamplight = mix(vec3(1.0, 0.66, 0.34), vec3(1.0, 0.86, 0.62), fract(h * 5.3));
+        glow += lamplight * lit_room * (h < 0.3 ? 0.45 : 0.9) * mix(1.0, 0.7, uv.y);
         return 1.0 - wood;
     }
     if (code < 9.5) {

@@ -98,6 +98,7 @@ fn print_mesh_stats<'a>(label: &str, meshes: impl Iterator<Item = &'a Mesh>) {
 /// scoring, the cost weights, or the topology step without needing #32's
 /// tessellation to exist first.
 pub(crate) fn road_stats(seed: u64) {
+    let args = super::world_args(seed);
     let terrain = Terrain::new(seed);
     println!("road network stats for seed {seed}");
 
@@ -154,7 +155,7 @@ pub(crate) fn road_stats(seed: u64) {
         if let Some(site) = nearest_site {
             println!(
                 "    nearest site to origin: {:?} at ({:.0}, {:.0}), {:.0} m away - see it now: \
-                 --seed {seed} {}",
+                 {args} {}",
                 site.kind,
                 site.pos.x,
                 site.pos.y,
@@ -170,6 +171,7 @@ pub(crate) fn road_stats(seed: u64) {
 /// they get - along with a `--spawn-at` command looking down each main
 /// street, and how long building and padding them all took.
 pub(crate) fn settlement_stats(seed: u64) {
+    let args = super::world_args(seed);
     use world::settlements::Use;
     let start = std::time::Instant::now();
     let terrain = Terrain::new(seed);
@@ -227,7 +229,7 @@ pub(crate) fn settlement_stats(seed: u64) {
                 let eye = Vec3::new(eye.x, terrain.height(eye.x, eye.y) + 12.0, eye.y);
                 let look = Vec3::new(b.centre.x, b.base + 4.0, b.centre.y) - eye;
                 println!(
-                    "    see its {what}: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+                    "    see its {what}: {args} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
                     eye.x,
                     eye.y,
                     eye.z,
@@ -238,7 +240,7 @@ pub(crate) fn settlement_stats(seed: u64) {
         }
         let street = &town.spine[town.spine.len() / 2];
         println!(
-            "    see it now: --seed {seed} {}",
+            "    see it now: {args} {}",
             spawn_at_command(&terrain, street.pos)
         );
         // From a driver's eye at the edge of town, looking down the street.
@@ -246,7 +248,7 @@ pub(crate) fn settlement_stats(seed: u64) {
         let eye = Vec3::new(from.pos.x, from.height + 2.2, from.pos.y);
         let look = Vec3::new(to.pos.x, to.height + 1.5, to.pos.y) - eye;
         println!(
-            "    drive in: --seed {seed} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
+            "    drive in: {args} --spawn-at {:.0},{:.1},{:.0},{:.0},{:.0}",
             eye.x,
             eye.y,
             eye.z,

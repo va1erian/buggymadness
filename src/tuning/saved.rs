@@ -29,12 +29,12 @@ const VERSIONS: &[(&str, &[&str])] = &[
 const HEADER: &str = VERSIONS[VERSIONS.len() - 1].0;
 
 impl Tuning {
-    /// The defaults on this platform. A handheld's GPU pays for every pass, so
+    /// The defaults for this quality tier. A handheld's GPU pays for every pass, so
     /// there far fewer tiles are drawn, scenery stops sooner and the shadow
     /// volume is tighter. Saved settings and the panel's reset both use these.
     pub(super) fn platform_default() -> Self {
         let mut tuning = Self::default();
-        if cfg!(target_os = "android") {
+        if crate::gfx::tier().is_handheld() {
             tuning.handheld();
         }
         tuning
@@ -53,10 +53,18 @@ impl Tuning {
     /// a file written by an older build still works.
     pub fn load() -> Self {
         let mut tuning = Self::platform_default();
-        let Ok(text) = fs::read_to_string(path()) else {
-            return tuning;
-        };
+        if let Ok(text) = fs::read_to_string(path()) {
+            tuning.apply_saved(&text);
+        }
+        if let Some(hour) = crate::gfx::time_override() {
+            tuning.time_of_day = hour;
+        }
+        tuning
+    }
 
+    /// Takes the values a saved file holds, bar any retuned since it was
+    /// written.
+    fn apply_saved(&mut self, text: &str) {
         let saved: Vec<(String, f32)> = text
             .lines()
             .filter_map(|line| {
@@ -80,7 +88,7 @@ impl Tuning {
                 .iter()
                 .any(|(_, fields)| fields.contains(&name))
         };
-        for field in tuning.fields() {
+        for field in self.fields() {
             if retuned_since(field.name) {
                 continue;
             }
@@ -90,7 +98,6 @@ impl Tuning {
                 }
             }
         }
-        tuning
     }
 
     pub(crate) fn save(&mut self) {

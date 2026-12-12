@@ -31,6 +31,8 @@ mod gfx;
 mod gpu;
 mod hud;
 mod input;
+mod lightgrid;
+mod lights;
 mod loading;
 mod map;
 mod mesh;
@@ -140,6 +142,28 @@ pub extern "C" fn quad_main() {
 #[macroquad::main(window_conf)]
 async fn main() {
     let options = parse_args();
+    // Before anything sizes a render target or compiles a shader. Android
+    // has no command line: `adb shell setprop debug.bm.tier high`.
+    if let Some(name) = options.tier.clone().or_else(|| devprops::get("tier")) {
+        let Some(tier) = gfx::Tier::parse(&name) else {
+            let names: Vec<&str> = gfx::Tier::ALL.iter().map(|t| t.name()).collect();
+            // Logged rather than printed: Android's goes to logcat.
+            macroquad::miniquad::error!(
+                "--tier: no tier called `{}` (try {})",
+                name,
+                names.join(", ")
+            );
+            return;
+        };
+        gfx::set_tier(tier);
+    }
+    if let Some(text) = &options.time {
+        let Some(hour) = gfx::parse_time(text) else {
+            macroquad::miniquad::error!("--time: `{}` is not an hour (21:30, 6.5)", text);
+            return;
+        };
+        gfx::set_time_override(hour);
+    }
     if let Some(name) = &options.car {
         if name.is_empty() || !carmodel::Car::choose(name) {
             let names: Vec<&str> = carmodel::Car::ALL.iter().map(|c| c.name()).collect();
@@ -270,7 +294,7 @@ async fn main() {
     // so the window opens straight away onto the loading screen.
     let tuning = Tuning::load();
     let (near, far) = ring_caches(&tuning, seed);
-    let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
+    let sun = gfx::daylight(tuning.time_of_day, tuning.sun_heading).light;
     let loading = spawn_world(seed, tuning.world_spec(), near, far, sun);
     hud::warm_font(&fonts);
     while !loading.handle.is_finished() {

@@ -122,6 +122,21 @@ fn print_grid_stats<T: Copy>(name: &str, grid: &Grid<T>) {
     );
 }
 
+/// The arguments that rebuild `seed`'s world as the stats saw it: the seed,
+/// and the generation params the command line set, if it set any - without
+/// them a printed `--spawn-at` would land in another world.
+fn world_args(seed: u64) -> String {
+    use crate::world::GenParams;
+    if !GenParams::overridden() {
+        return format!("--seed {seed}");
+    }
+    let params = GenParams::active();
+    match params.preset_name() {
+        Some(name) => format!("--seed {seed} --gen {name}"),
+        None => format!("--seed {seed} --gen-params {}", params.changes()),
+    }
+}
+
 /// An oblique-approach `--spawn-at` argument (`x,y,z,yaw,pitch`) looking
 /// down at `target` from up and behind it - the same framing
 /// `biome_tour_waypoints` uses, so whatever is at `target` actually reads

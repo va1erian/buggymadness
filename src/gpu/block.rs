@@ -10,6 +10,7 @@ pub(super) const WORLD_SAMPLERS: &[&str] = &[
     "ground_tex",
     "rock_tex",
     "cave_tex",
+    "lamp_grid",
 ];
 
 /// Uniforms of the retained world pipeline, in block order. The vertex
@@ -35,9 +36,26 @@ pub const WORLD_UNIFORMS: &[(&str, UniformType)] = &[
     ("specular_strength", UniformType::Float1),
     ("detail_strength", UniformType::Float1),
     ("clip_height", UniformType::Float1),
+    ("exposure", UniformType::Float1),
+    ("lamps_on", UniformType::Float1),
+    // Arrays of `lights::BEAM_SLOTS`, by the count after the name.
+    ("beam_pos[4]", UniformType::Float4),
+    ("beam_colour[4]", UniformType::Float4),
+    ("beam_aim[4]", UniformType::Float4),
+    ("beam_count", UniformType::Float1),
+    ("lamp_grid_origin", UniformType::Float2),
     ("far_cut", UniformType::Float4),
     ("facade", UniformType::Float1),
 ];
+
+/// A layout entry's uniform name and how many elements it has: `name[n]`
+/// is an array of `n`.
+pub(super) fn split_array(name: &str) -> (&str, usize) {
+    match name.strip_suffix(']').and_then(|n| n.split_once('[')) {
+        Some((base, count)) => (base, count.parse().expect("an array length")),
+        None => (name, 1),
+    }
+}
 
 /// Where `Model` sits in both blocks, in floats: straight after `Projection`.
 pub(super) const MODEL: usize = 16;
@@ -71,6 +89,10 @@ impl Block {
     }
     pub fn f4(mut self, v: Vec4) -> Self {
         self.0.extend_from_slice(&[v.x, v.y, v.z, v.w]);
+        self
+    }
+    pub fn floats(mut self, v: &[f32]) -> Self {
+        self.0.extend_from_slice(v);
         self
     }
 }

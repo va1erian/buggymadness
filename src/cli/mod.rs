@@ -76,6 +76,11 @@ pub(crate) struct Options {
     /// The car to drive, by model name (`--car stratos`), over the saved
     /// choice.
     pub(crate) car: Option<String>,
+    /// The graphics quality tier, by name (`--tier ultra|high|handheld`),
+    /// over the platform's own.
+    pub(crate) tier: Option<String>,
+    /// The hour every world starts at (`--time 21:30`), over the tuning's.
+    pub(crate) time: Option<String>,
 }
 
 pub(crate) fn parse_args() -> Options {
@@ -106,6 +111,8 @@ pub(crate) fn parse_args() -> Options {
         world_scale: None,
         gen_params: None,
         car: None,
+        tier: None,
+        time: None,
     };
     let mut args = std::env::args().skip(1).peekable();
     let mut world_preset: Option<WorldScale> = None;
@@ -137,6 +144,8 @@ pub(crate) fn parse_args() -> Options {
             "--race-tour" => options.race_tour = true,
             "--textures" => options.textures = true,
             "--car" => options.car = Some(args.next().unwrap_or_default()),
+            "--tier" => options.tier = Some(args.next().unwrap_or_default()),
+            "--time" => options.time = Some(args.next().unwrap_or_default()),
             "--race-sim" => {
                 options.race_sim = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(10));
             }

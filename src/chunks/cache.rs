@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// The light has moved far enough to rebake the terrain's sun term once it
+/// has turned this far - the cosine of 1.5 degrees. Finer would rebake every
+/// chunk every few seconds of a running day for a change no one can see;
+/// the shadow map and the shading follow the light continuously meanwhile.
+const RELIGHT_COS: f32 = 0.999_66;
+
 impl ChunkCache {
     pub(crate) fn with_spec(seed: u64, sun: Vec3, spec: ChunkSpec) -> Self {
         Self {
@@ -105,10 +111,10 @@ impl ChunkCache {
             self.clear();
             self.seed = seed;
             self.sun = sun;
-        } else if self.sun.dot(sun) < 0.9999 {
-            // A dot product near 1 means the sun has not moved enough to
-            // matter; this keeps a slider being nudged by a rounding error
-            // from queuing a relight every frame. Past that, every cached
+        } else if self.sun.dot(sun) < RELIGHT_COS {
+            // The sun has not moved enough to matter until it is past
+            // `RELIGHT_COS`; this keeps a running clock, or a slider being
+            // nudged, from queuing a relight every frame. Past that, every cached
             // chunk's baked sun term is stale, but its geometry, albedo and
             // sky term are not - so queue it for a relight rather than
             // dropping it.

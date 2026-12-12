@@ -61,8 +61,10 @@ fn vertex_is_opaque_lit_and_finite(v: &Vertex) {
     assert!(v.position.is_finite() && v.normal.is_finite());
     // A lit surface's alpha below 0.9 would be read as a road material.
     assert_eq!(v.color[3], 255);
-    // Gloss flag only: no emissive, no race-track flag.
-    assert!((-0.4..=0.0).contains(&v.normal.w), "w = {}", v.normal.w);
+    // A gloss flag, or a lamp that is lit only after dusk (`light_flag`):
+    // no plain emissive, no race-track flag.
+    let w = v.normal.w;
+    assert!((-0.4..=0.0).contains(&w) || w >= 2.0, "w = {w}");
     let n = v.normal.truncate().length();
     assert!((n - 1.0).abs() < 0.02, "normal length {n}");
 }
@@ -122,6 +124,14 @@ fn the_tread_reaches_the_contact_radius() {
             (reach - WHEEL_RADIUS).abs() < 0.005,
             "{car:?}: tread reaches {reach}"
         );
+    }
+}
+
+#[test]
+fn every_car_has_lamps_for_the_night() {
+    for car in Car::ALL {
+        let mesh = buggy_mesh(&parked(), car, Vec3::ZERO);
+        assert!(mesh.vertices.iter().any(|v| v.normal.w >= 2.0), "{car:?}");
     }
 }
 

@@ -121,6 +121,10 @@ uniform vec3 camera_position;
 uniform vec2 fog_range;
 uniform vec3 shallow_color;
 uniform vec3 deep_color;
+// How bright the light the water is seen by is, over midday's
+// (`SkyPalette::unlit`): the body and the foam are colours, which the
+// night darkens; the sky and the sun it mirrors darken by themselves.
+uniform float light;
 // 1 when the reflection pass ran this frame, 0 when it could not, in which case
 // the shader falls back to the sky gradient it used before.
 uniform float reflection_amount;
@@ -197,6 +201,7 @@ void main() {{
     // Light scattering back up out of the shallows, which is what keeps the
     // edges of a lake green rather than simply pale.
     body += shallow_color * pow(1.0 - depth_below, 3.0) * 0.30;
+    body *= light;
 
     // --- What is on top of it ----------------------------------------------
 
@@ -281,7 +286,7 @@ void main() {{
     // would hide it. `shallowness` alone still places the foam edge.
     froth = mix(0.5, froth, detail);
     float foam = smoothstep(0.62, 1.0, shallowness * (0.45 + froth * 0.90));
-    colour = mix(colour, vec3(0.90, 0.95, 0.97), foam * 0.75);
+    colour = mix(colour, vec3(0.90, 0.95, 0.97) * light, foam * 0.75);
 
     vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
                                      fog_range, fog_color.rgb, sun_direction, sun_color);
