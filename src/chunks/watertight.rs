@@ -40,8 +40,9 @@ type EdgeKey = ((i64, i64), (i64, i64));
 /// Over a tunnel or under a bridge the mesh has two layers at once: the
 /// road, and the natural ground drawn over or under it
 /// (`ribbon::Kind::Cover`). So folds are counted within a layer - a triangle
-/// with a corner more than a metre off the ground physics reads is the
-/// cover. Holes are still looked for across both, by position alone.
+/// with a corner nearer the ground drawn there (`Terrain::cover_height`)
+/// than the ground stamped is the cover. (At a deck's ends the ground
+/// under it comes within a metre of the road, inside the slab.) Holes are still looked for across both, by position alone.
 fn defects(terrain: &Terrain, mesh: &Mesh, min: Vec2, max: Vec2) -> (Vec<(Vec2, Vec2)>, usize) {
     let key = |p: Vec3| ((p.x * 1000.0).round() as i64, (p.z * 1000.0).round() as i64);
     let mut edges: HashMap<EdgeKey, usize> = HashMap::new();
@@ -62,7 +63,8 @@ fn defects(terrain: &Terrain, mesh: &Mesh, min: Vec2, max: Vec2) -> (Vec<(Vec2, 
         if area > 1e-4 && 2.0 * area / longest.max(1e-6) > 0.012 {
             let cover = vs.iter().any(|v| {
                 let p = v.position;
-                (p.y - terrain.height(p.x, p.z)).abs() > 1.0
+                let (road, under) = (terrain.height(p.x, p.z), terrain.cover_height(p.x, p.z));
+                (road - under).abs() > 0.05 && (p.y - under).abs() < (p.y - road).abs()
             });
             for i in 0..3 {
                 let (a, b) = (key(vs[i].position), key(vs[(i + 1) % 3].position));
@@ -220,6 +222,13 @@ fn check(seed: u64) {
 #[test]
 fn the_circuit_corridor_has_no_holes() {
     check(1000);
+}
+
+/// And where the lap passes over itself: the deck, the road under it and
+/// the ground round both.
+#[test]
+fn a_crossing_corridor_has_no_holes() {
+    check(18);
 }
 
 /// The same over more seeds; slow, run with `--ignored`.

@@ -65,6 +65,7 @@ pub(super) fn build_world_material() -> Option<Material> {
                 "shadow_map".to_string(),
                 "ground_tex".to_string(),
                 "rock_tex".to_string(),
+                "cave_tex".to_string(),
             ],
             uniforms: vec![
                 UniformDesc::new("track_start", UniformType::Float1),

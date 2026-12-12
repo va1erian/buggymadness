@@ -22,6 +22,8 @@ pub struct Scene<'a> {
     pub roads: &'a [Vec<Vec2>],
     pub buildings: &'a [Vec2],
     pub lap: &'a [Vec2],
+    /// The lap's stretches over a crossing's deck, drawn over the rest.
+    pub over: &'a [Vec<Vec2>],
 }
 
 /// Draws the backdrop of `scene` into a fresh canvas for `frame`.
@@ -45,6 +47,14 @@ pub fn paint(frame: &Frame, scene: &Scene) -> Canvas {
     }
     for &(a, b) in &pairs {
         canvas.line(a, b, 3.5, LAP);
+    }
+    for stretch in scene.over {
+        let line: Vec<Vec2> = stretch.iter().map(px).collect();
+        for (width, colour) in [(6.0, LAP_EDGE), (3.5, LAP)] {
+            for pair in line.windows(2) {
+                canvas.line(pair[0], pair[1], width, colour);
+            }
+        }
     }
     canvas
 }
@@ -109,6 +119,7 @@ mod tests {
             roads: &[],
             buildings: &[],
             lap: &lap,
+            over: &[],
         };
         let c = paint(&f, &scene);
         let sea = c.get(8, 10);
@@ -128,6 +139,7 @@ mod tests {
             roads: &[],
             buildings: &[],
             lap: &[],
+            over: &[],
         };
         let c = paint(&f, &scene);
         let sum = |c: [u8; 3]| c.iter().map(|&v| v as u32).sum::<u32>();

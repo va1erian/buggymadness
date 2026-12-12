@@ -9,13 +9,13 @@ pub(super) fn build_base_heights(
     seed: u64,
     resolution: usize,
     spacing: f32,
-    half: f32,
+    origin: macroquad::math::Vec2,
 ) -> Vec<f32> {
     let mut base = vec![0.0f32; resolution * resolution];
     for iz in 0..resolution {
-        let z = iz as f32 * spacing - half;
+        let z = origin.y + iz as f32 * spacing;
         for ix in 0..resolution {
-            let x = ix as f32 * spacing - half;
+            let x = origin.x + ix as f32 * spacing;
             base[iz * resolution + ix] = analytic_height(params, seed, x, z);
         }
     }
@@ -53,7 +53,12 @@ pub(super) fn erode_droplets(heights: &mut [f32], resolution: usize, seed: u64) 
     // bilinear stencil's `+1` neighbour is always in bounds.
     let max_coord = (resolution - 2) as f32;
 
-    for _ in 0..DROPLET_COUNT {
+    // As many droplets per cell as the full-size grid was tuned with, so a
+    // smaller field erodes just as deep.
+    let droplets = (DROPLET_COUNT as f64 * (resolution * resolution) as f64
+        / (DROPLET_REFERENCE * DROPLET_REFERENCE) as f64)
+        .round() as u32;
+    for _ in 0..droplets {
         let mut pos_x = rng.range(1.0, max_coord);
         let mut pos_z = rng.range(1.0, max_coord);
         let mut dir_x = 0.0f32;

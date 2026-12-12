@@ -1,0 +1,109 @@
+//! Saving the tuning to disk and loading it back, and the defaults a platform starts from.
+
+use std::fs;
+use std::path::PathBuf;
+
+use super::Tuning;
+
+const FILE_NAME: &str = "tuning.txt";
+/// The first lines a saved file has had, oldest first, each with the fields
+/// whose defaults changed with it for a reason an older file's saved value
+/// must not override: a file keeps its value for a field only if no later
+/// version retuned it.
+const VERSIONS: &[(&str, &[&str])] = &[
+    // The world grew to mountain scale: a 400 m fog hid every massif, and
+    // the seam bias was too small for their slopes.
+    (
+        "# buggymadness tuning v2",
+        &["fog_near", "fog_far", "far_height_bias_steep"],
+    ),
+    // The terrain rings stopped overlapping, so the far ring no longer has
+    // to sit metres under the near one - and what is left of that bias is
+    // how far the ground sinks as the near ring morphs into the far.
+    (
+        "# buggymadness tuning v3",
+        &["far_height_bias", "far_height_bias_steep"],
+    ),
+];
+/// First line of a file saved now.
+const HEADER: &str = VERSIONS[VERSIONS.len() - 1].0;
+
+impl Tuning {
+    /// The defaults on this platform. A handheld's GPU pays for every pass, so
+    /// there far fewer tiles are drawn, scenery stops sooner and the shadow
+    /// volume is tighter. Saved settings and the panel's reset both use these.
+    pub(super) fn platform_default() -> Self {
+        let mut tuning = Self::default();
+        if cfg!(target_os = "android") {
+            tuning.handheld();
+        }
+        tuning
+    }
+
+    /// The draw distances a handheld gets - see [`Self::platform_default`].
+    pub(super) fn handheld(&mut self) {
+        self.near_view_radius = 4.0;
+        self.scenery_view_radius = 230.0;
+        self.far_view_radius = 8.0;
+        self.far_tree_radius = 0.0;
+        self.shadow_distance = 55.0;
+    }
+
+    /// Loads a saved set, falling back to the defaults for anything missing so
+    /// a file written by an older build still works.
+    pub fn load() -> Self {
+        let mut tuning = Self::platform_default();
+        let Ok(text) = fs::read_to_string(path()) else {
+            return tuning;
+        };
+
+        let saved: Vec<(String, f32)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let (name, value) = (parts.next()?, parts.next()?);
+                Some((name.to_string(), value.parse().ok()?))
+            })
+            .collect();
+
+        // An older file holds the old defaults for whatever has been
+        // retuned since, and would pin them there for good. Its values for
+        // those are dropped, once; the next save writes the current header,
+        // so later edits stick.
+        let first_line = text.lines().next();
+        let version = VERSIONS
+            .iter()
+            .position(|(header, _)| Some(*header) == first_line)
+            .map_or(0, |index| index + 1);
+        let retuned_since = |name: &str| {
+            VERSIONS[version..]
+                .iter()
+                .any(|(_, fields)| fields.contains(&name))
+        };
+        for field in tuning.fields() {
+            if retuned_since(field.name) {
+                continue;
+            }
+            if let Some((_, value)) = saved.iter().find(|(name, _)| name == field.name) {
+                if value.is_finite() {
+                    *field.value = *value;
+                }
+            }
+        }
+        tuning
+    }
+
+    pub(crate) fn save(&mut self) {
+        let mut text = format!("{HEADER}\n");
+        for field in self.fields() {
+            text.push_str(&format!("{} {}\n", field.name, field.value));
+        }
+        if let Err(error) = fs::write(path(), text) {
+            eprintln!("could not write {}: {error}", path().display());
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    crate::storage::data_path(FILE_NAME)
+}

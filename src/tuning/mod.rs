@@ -15,34 +15,9 @@
 //! in [`crate::config`]: those are baked into cached meshes or into the course
 //! layout, so changing them mid-run would only produce an inconsistent world.
 
-use std::fs;
-use std::path::PathBuf;
-
 mod panel;
+mod saved;
 pub use panel::draw_panel;
-
-const FILE_NAME: &str = "tuning.txt";
-/// The first lines a saved file has had, oldest first, each with the fields
-/// whose defaults changed with it for a reason an older file's saved value
-/// must not override: a file keeps its value for a field only if no later
-/// version retuned it.
-const VERSIONS: &[(&str, &[&str])] = &[
-    // The world grew to mountain scale: a 400 m fog hid every massif, and
-    // the seam bias was too small for their slopes.
-    (
-        "# buggymadness tuning v2",
-        &["fog_near", "fog_far", "far_height_bias_steep"],
-    ),
-    // The terrain rings stopped overlapping, so the far ring no longer has
-    // to sit metres under the near one - and what is left of that bias is
-    // how far the ground sinks as the near ring morphs into the far.
-    (
-        "# buggymadness tuning v3",
-        &["far_height_bias", "far_height_bias_steep"],
-    ),
-];
-/// First line of a file saved now.
-const HEADER: &str = VERSIONS[VERSIONS.len() - 1].0;
 
 /// One editable value: everything the panel and the save file need.
 pub struct TuningField<'a> {
@@ -271,6 +246,29 @@ tuning! {
         world_snow_line = 260.0, 0.0, 2_000.0, "snow line m";
     }
 
+    "Generation (next world)" {
+        /// What the track is built with - see `world::GenParams`, whose
+        /// `DEFAULT` these defaults match, and whose knobs give the ranges
+        /// (a count is rounded, a switch is on from 0.5). Each field is
+        /// `gen_` and its knob's key. The custom generation screen edits
+        /// them; `--gen` and `--gen-params` override every one of them.
+        gen_lap_length = 3_000.0, 2_000.0, 4_500.0, "lap length m";
+        gen_crossing_chance = 0.4, 0.0, 1.0, "figure eights";
+        gen_cave_chance = 0.25, 0.0, 1.0, "caves";
+        gen_max_towns = 3.0, 0.0, 4.0, "most towns";
+        gen_switchbacks = 1.0, 0.0, 1.0, "switchbacks";
+        gen_hairpin = 1.0, 0.0, 1.0, "hairpin";
+        gen_corkscrew = 1.0, 0.0, 1.0, "corkscrew";
+        gen_max_tunnels = 3.0, 0.0, 8.0, "most tunnels";
+        gen_max_bridges = 4.0, 0.0, 8.0, "most bridges";
+        gen_min_tunnel = 30.0, 15.0, 120.0, "shortest tunnel m";
+        gen_tunnel_cover = 7.5, 7.5, 30.0, "tunnel cover m";
+        gen_jumps = 1.0, 0.0, 1.0, "river jumps";
+        gen_max_forks = 3.0, 0.0, 6.0, "most side roads";
+        gen_dead_ends = 2.0, 0.0, 6.0, "dead ends until";
+        gen_dirt = 1.0, 0.0, 2.0, "dirt x";
+    }
+
     "LOD" {
         /// Near-ring (LOD0: full tessellation, shadows, scenery) tiles kept
         /// loaded in every direction, in `CHUNK_SIZE` (64 m) units - this is
@@ -378,6 +376,39 @@ impl Tuning {
         )
     }
 
+    /// The generation params the next generated world should use: the
+    /// "Generation" group, unless the command line set them.
+    pub fn gen_params(&self) -> crate::world::GenParams {
+        crate::world::GenParams::active_or(self.saved_gen_params())
+    }
+
+    /// The "Generation" group's params, whatever the command line says:
+    /// what the custom generation screen edits.
+    pub fn saved_gen_params(&self) -> crate::world::GenParams {
+        let mut params = crate::world::GenParams::DEFAULT;
+        let mut this = *self;
+        for field in this.fields() {
+            if let Some(knob) = gen_knob(field.name) {
+                (knob.set)(&mut params, *field.value);
+            }
+        }
+        params.sanitised()
+    }
+
+    /// Stores `params` in the "Generation" group.
+    pub fn set_gen_params(&mut self, params: &crate::world::GenParams) {
+        for field in self.fields() {
+            if let Some(knob) = gen_knob(field.name) {
+                *field.value = (knob.get)(params);
+            }
+        }
+    }
+
+    /// Everything the next generated world is made from besides its seed.
+    pub fn world_spec(&self) -> crate::world::WorldSpec {
+        crate::world::WorldSpec::new(self.world_scale(), self.gen_params())
+    }
+
     /// How far trees are carried on the far ring, or `0` for not at all -
     /// see `far_tree_radius`.
     ///
@@ -396,84 +427,12 @@ impl Tuning {
             self.far_tree_radius
         }
     }
-
-    /// The defaults on this platform. A handheld's GPU pays for every pass, so
-    /// there far fewer tiles are drawn, scenery stops sooner and the shadow
-    /// volume is tighter. Saved settings and the panel's reset both use these.
-    fn platform_default() -> Self {
-        let mut tuning = Self::default();
-        if cfg!(target_os = "android") {
-            tuning.handheld();
-        }
-        tuning
-    }
-
-    /// The draw distances a handheld gets - see [`Self::platform_default`].
-    fn handheld(&mut self) {
-        self.near_view_radius = 4.0;
-        self.scenery_view_radius = 230.0;
-        self.far_view_radius = 8.0;
-        self.far_tree_radius = 0.0;
-        self.shadow_distance = 55.0;
-    }
-
-    /// Loads a saved set, falling back to the defaults for anything missing so
-    /// a file written by an older build still works.
-    pub fn load() -> Self {
-        let mut tuning = Self::platform_default();
-        let Ok(text) = fs::read_to_string(path()) else {
-            return tuning;
-        };
-
-        let saved: Vec<(String, f32)> = text
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.split_whitespace();
-                let (name, value) = (parts.next()?, parts.next()?);
-                Some((name.to_string(), value.parse().ok()?))
-            })
-            .collect();
-
-        // An older file holds the old defaults for whatever has been
-        // retuned since, and would pin them there for good. Its values for
-        // those are dropped, once; the next save writes the current header,
-        // so later edits stick.
-        let first_line = text.lines().next();
-        let version = VERSIONS
-            .iter()
-            .position(|(header, _)| Some(*header) == first_line)
-            .map_or(0, |index| index + 1);
-        let retuned_since = |name: &str| {
-            VERSIONS[version..]
-                .iter()
-                .any(|(_, fields)| fields.contains(&name))
-        };
-        for field in tuning.fields() {
-            if retuned_since(field.name) {
-                continue;
-            }
-            if let Some((_, value)) = saved.iter().find(|(name, _)| name == field.name) {
-                if value.is_finite() {
-                    *field.value = *value;
-                }
-            }
-        }
-        tuning
-    }
-
-    pub(crate) fn save(&mut self) {
-        let mut text = format!("{HEADER}\n");
-        for field in self.fields() {
-            text.push_str(&format!("{} {}\n", field.name, field.value));
-        }
-        if let Err(error) = fs::write(path(), text) {
-            eprintln!("could not write {}: {error}", path().display());
-        }
-    }
 }
 
-fn path() -> PathBuf {
-    crate::storage::data_path(FILE_NAME)
+/// The generation knob a "Generation" field holds: `gen_` and its key.
+fn gen_knob(field: &str) -> Option<&'static crate::world::Knob> {
+    let key = field.strip_prefix("gen_")?.replace('_', "-");
+    crate::world::KNOBS.iter().find(|knob| knob.key == key)
 }
 
 #[cfg(test)]

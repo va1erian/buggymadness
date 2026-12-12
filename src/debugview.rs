@@ -23,7 +23,7 @@
 
 use macroquad::camera::{Camera3D, Projection};
 use macroquad::color::Color;
-use macroquad::math::Vec3;
+use macroquad::math::{Vec2, Vec3};
 use macroquad::models::{Mesh, Vertex};
 
 use crate::world::WorldField;
@@ -106,17 +106,17 @@ impl Default for FieldView {
 /// An orthographic camera looking straight down over the whole generated
 /// arena.
 ///
-/// Framed on the world origin - where every `WorldField` grid is centred -
-/// rather than the player, so driving around never scrolls the map out from
+/// Framed on the centre of the field's baked area - `centre`, where every
+/// `WorldField` grid is centred - rather than the player, so driving around never scrolls the map out from
 /// under the view; this is a map of the seed, not a radar around the buggy.
 /// `up` points along `-Z` rather than the usual `+Y` because looking straight
 /// down leaves the camera's forward axis parallel to world up, which a
 /// look-at basis cannot resolve against `+Y` itself - `-Z` keeps north at the
 /// top of the screen instead.
-pub fn top_down_camera(half_extent: f32) -> Camera3D {
+pub fn top_down_camera(centre: Vec2, half_extent: f32) -> Camera3D {
     Camera3D {
-        position: Vec3::new(0.0, half_extent.max(1.0) * 4.0, 0.0),
-        target: Vec3::ZERO,
+        position: Vec3::new(centre.x, half_extent.max(1.0) * 4.0, centre.y),
+        target: Vec3::new(centre.x, 0.0, centre.y),
         up: Vec3::new(0.0, 0.0, -1.0),
         // `fovy` is reused as the orthographic view width - see the doc
         // comment on `macroquad::camera::Camera3D::fovy`.
@@ -137,15 +137,15 @@ pub fn top_down_camera(half_extent: f32) -> Camera3D {
 /// colour per cell with macroquad's existing (textureless, per-vertex colour)
 /// rendering path.
 pub fn build_mesh(field: &WorldField, layer: FieldLayer) -> Mesh {
-    let half_extent = layer_half_extent(field, layer);
+    let (centre, half_extent) = layer_extent(field, layer);
     let stride = VIEW_RESOLUTION + 1;
     let step = half_extent * 2.0 / VIEW_RESOLUTION as f32;
 
     let mut vertices = Vec::with_capacity(stride * stride);
     for row in 0..stride {
         for column in 0..stride {
-            let x = -half_extent + column as f32 * step;
-            let z = -half_extent + row as f32 * step;
+            let x = centre.x - half_extent + column as f32 * step;
+            let z = centre.y - half_extent + row as f32 * step;
             let color = sample_color(field, layer, x, z);
             let mut vertex = Vertex::new(x, 0.0, z, 0.0, 0.0, color);
             vertex.normal = Vec3::Y.extend(0.0);
@@ -172,7 +172,7 @@ pub fn build_mesh(field: &WorldField, layer: FieldLayer) -> Mesh {
     }
 }
 
-/// The extent to frame the mesh at for `layer`. The coarse grids and the
+/// The centre and half-extent to frame the mesh at for `layer`. The coarse grids and the
 /// biome grid are built at different resolutions and spacings but the same
 /// total extent (see `world::mod`'s module doc), so in practice these all
 /// agree - this stays per-layer anyway so a future layer at a different
@@ -180,13 +180,17 @@ pub fn build_mesh(field: &WorldField, layer: FieldLayer) -> Mesh {
 ///
 /// Public so the caller can frame [`top_down_camera`] on exactly the same
 /// extent [`build_mesh`] draws to, rather than the two drifting apart.
-pub fn layer_half_extent(field: &WorldField, layer: FieldLayer) -> f32 {
+pub fn layer_extent(field: &WorldField, layer: FieldLayer) -> (Vec2, f32) {
     match layer {
-        FieldLayer::HeightResidual => field.height_residual().half_extent(),
-        FieldLayer::Flow => field.flow().half_extent(),
-        FieldLayer::Surface => field.surface().half_extent(),
-        FieldLayer::Biome => field.biome().half_extent(),
+        FieldLayer::HeightResidual => extent_of(field.height_residual()),
+        FieldLayer::Flow => extent_of(field.flow()),
+        FieldLayer::Surface => extent_of(field.surface()),
+        FieldLayer::Biome => extent_of(field.biome()),
     }
+}
+
+fn extent_of<T: Copy>(grid: &crate::world::Grid<T>) -> (Vec2, f32) {
+    (grid.centre(), grid.half_extent())
 }
 
 /// The colour for `layer` at world position `(x, z)`.

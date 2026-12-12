@@ -39,7 +39,7 @@ pub(crate) fn trace(
     area: &[f32],
     resolution: usize,
     spacing: f32,
-    half: f32,
+    origin: Vec2,
 ) -> Vec<Trace> {
     let mut wet: Vec<usize> = (0..area.len())
         .filter(|&i| area[i] >= WET_THRESHOLD)
@@ -48,11 +48,16 @@ pub(crate) fn trace(
 
     let position = |idx: usize| {
         Vec2::new(
-            (idx % resolution) as f32 * spacing - half,
-            (idx / resolution) as f32 * spacing - half,
+            origin.x + (idx % resolution) as f32 * spacing,
+            origin.y + (idx / resolution) as f32 * spacing,
         )
     };
-    let inside = |p: Vec2| p.x.abs().max(p.y.abs()) < half - EDGE_STOP;
+    let half = (resolution - 1) as f32 * spacing / 2.0;
+    let centre = origin + Vec2::splat(half);
+    let inside = |p: Vec2| {
+        let d = (p - centre).abs();
+        d.x.max(d.y) < half - EDGE_STOP
+    };
 
     // Which trace, and which point of it, each visited cell became.
     let mut visited: Vec<u32> = vec![u32::MAX; area.len()];

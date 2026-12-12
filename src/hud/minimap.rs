@@ -33,6 +33,15 @@ pub fn draw_minimap(map: &Minimap, x: f32, y: f32, size: f32) {
         to_screen(map.line[0]),
     );
     draw_line(a.x, a.y, b.x, b.y, 3.0, track);
+    // The deck over the road beneath: an edge either side, then the road.
+    for stretch in map.over {
+        for (width, colour) in [(6.0, Color::new(0.05, 0.05, 0.08, 1.0)), (3.0, track)] {
+            for pair in stretch.windows(2) {
+                let (a, b) = (to_screen(pair[0]), to_screen(pair[1]));
+                draw_line(a.x, a.y, b.x, b.y, width, colour);
+            }
+        }
+    }
     if let Some(target) = map.target {
         let t = to_screen(target);
         draw_circle(t.x, t.y, 5.0, ACCENT);

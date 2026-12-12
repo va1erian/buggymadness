@@ -10,11 +10,12 @@ use crate::debugview::FieldView;
 use crate::effects::Dust;
 use crate::hud::Fonts;
 use crate::input::{Bindings, Input};
+use crate::loading::Progress;
 use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
 use crate::vehicle::{Controls, Vehicle};
-use crate::world::WorldScale;
+use crate::world::WorldSpec;
 use crate::COUNTDOWN;
 use crate::{config, gfx, loading, townscape, trackside};
 
@@ -62,21 +63,36 @@ pub(crate) fn ring_caches(tuning: &Tuning, seed: u64) -> (ChunkCache, ChunkCache
 /// and the chunks round the start line, built across every core.
 pub(crate) fn build_world(
     seed: u64,
-    scale: WorldScale,
+    spec: WorldSpec,
+    near: ChunkCache,
+    far: ChunkCache,
+    sun: Vec3,
+) -> World {
+    loading::reset();
+    let progress = loading::Screen;
+    let terrain = Arc::new(Terrain::sketch_with(seed, spec, &progress).finish_with(&progress));
+    finish_world(seed, terrain, near, far, sun)
+}
+
+/// The rest of [`build_world`] on terrain already grown - by the title
+/// screen's track picker, say: the race, its furniture and towns, and the
+/// chunks round the start.
+fn finish_world(
+    seed: u64,
+    terrain: Arc<Terrain>,
     mut near: ChunkCache,
     mut far: ChunkCache,
     sun: Vec3,
 ) -> World {
-    loading::reset();
-    let terrain = Arc::new(Terrain::with_scale(seed, scale));
-    loading::stage(loading::COURSE);
+    let progress = loading::Screen;
+    progress.stage(loading::COURSE);
     let course = Course::generate(&terrain);
     let trackside = trackside::Trackside::build(&course, &terrain);
     let townscape = townscape::Townscape::build(&terrain);
-    loading::stage(loading::MESHING);
-    near.prime_with(&terrain, course.start, sun, &|f| loading::within(f * 0.8));
+    progress.stage(loading::MESHING);
+    near.prime_with(&terrain, course.start, sun, &|f| progress.within(f * 0.8));
     far.prime_with(&terrain, course.start, sun, &|f| {
-        loading::within(0.8 + f * 0.2)
+        progress.within(0.8 + f * 0.2)
     });
     World {
         seed,
@@ -93,14 +109,34 @@ pub(crate) fn build_world(
 /// and the loading screen keeps moving - while it runs.
 pub(crate) fn spawn_world(
     seed: u64,
-    scale: WorldScale,
+    spec: WorldSpec,
     near: ChunkCache,
     far: ChunkCache,
     sun: Vec3,
 ) -> Loading {
     let handle = std::thread::Builder::new()
         .name("world-generation".to_owned())
-        .spawn(move || build_world(seed, scale, near, far, sun))
+        .spawn(move || build_world(seed, spec, near, far, sun))
+        .expect("could not start the world generation thread");
+    Loading { seed, handle }
+}
+
+/// [`spawn_world`] for a track the picker already holds: `keep` becomes the
+/// terrain on the new thread, and only the rest is built.
+pub(crate) fn spawn_world_from(
+    seed: u64,
+    keep: crate::picker::Keep,
+    near: ChunkCache,
+    far: ChunkCache,
+    sun: Vec3,
+) -> Loading {
+    let handle = std::thread::Builder::new()
+        .name("world-generation".to_owned())
+        .spawn(move || {
+            loading::reset();
+            let terrain = keep.into_terrain(&loading::Screen);
+            finish_world(seed, terrain, near, far, sun)
+        })
         .expect("could not start the world generation thread");
     Loading { seed, handle }
 }
@@ -113,8 +149,8 @@ impl Game {
         let tuning = Tuning::load();
         let (near, far) = ring_caches(&tuning, seed);
         let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-        let scale = tuning.world_scale();
-        Self::from_world(build_world(seed, scale, near, far, sun), tuning, fonts)
+        let spec = tuning.world_spec();
+        Self::from_world(build_world(seed, spec, near, far, sun), tuning, fonts)
     }
 
     pub(crate) fn from_world(world: World, tuning: Tuning, fonts: Fonts) -> Self {
@@ -157,7 +193,10 @@ impl Game {
             pause_selected: 0,
             message: None,
             seed_input: seed.to_string(),
+            seed_typed: None,
             seed_repeat: Default::default(),
+            picker: Default::default(),
+            loading_shown: 0.0,
             finish_time: 0.0,
             final_position: None,
             new_record: false,
@@ -173,6 +212,7 @@ impl Game {
             input: Input::new(),
             bindings: Bindings::load(),
             options: options::OptionsMenu::default(),
+            generation: generation::GenerationMenu::default(),
             preview: None,
             preview_after_load: false,
             free_cam,
@@ -183,6 +223,7 @@ impl Game {
             second_screen: Default::default(),
             buggy_models: None,
             minimap_line: Vec::new(),
+            minimap_over: Vec::new(),
             loading: None,
         }
     }
@@ -193,8 +234,8 @@ impl Game {
     /// [`Self::update_loading`]). With `preview`, the fly-over of the course
     /// shows first, and the race waits for the player to commit to it.
     pub(crate) fn start_race(&mut self, seed: u64, preview: bool) {
-        let scale = self.tuning.world_scale();
-        if seed == self.seed && *self.terrain.scale() == scale {
+        let spec = self.tuning.world_spec();
+        if seed == self.seed && self.terrain.spec() == spec {
             self.course = Course::generate(&self.terrain);
             self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
             self.prime_start();
@@ -203,7 +244,7 @@ impl Game {
         }
         self.preview_after_load = preview;
         let (near, far) = ring_caches(&self.tuning, seed);
-        self.loading = Some(spawn_world(seed, scale, near, far, self.sun()));
+        self.loading = Some(spawn_world(seed, spec, near, far, self.sun()));
         self.screen = Screen::Loading;
     }
 
@@ -238,6 +279,7 @@ impl Game {
             return;
         }
         let loading = self.loading.take().expect("checked above");
+        self.loading_shown = 0.0;
         let world = match loading.handle.join() {
             Ok(world) => world,
             Err(_) => {
@@ -276,6 +318,7 @@ impl Game {
             .take_while(|&s| s <= route.length())
             .map(|s| route.at(s).0)
             .collect();
+        self.minimap_over = self.course.over_lines();
 
         self.preview = preview.then(|| preview::Preview::new(&self.course, &self.terrain));
         self.screen = if preview {

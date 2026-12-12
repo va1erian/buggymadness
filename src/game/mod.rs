@@ -21,9 +21,11 @@ use crate::{config, course, gfx, townscape, trackside};
 
 mod draw;
 mod font;
+mod generation;
 mod help;
 mod options;
 mod pause;
+mod picker;
 mod preview;
 mod reflection;
 mod secondscreen;
@@ -48,6 +50,8 @@ enum Screen {
     Results,
     /// Controls and race settings - see [`options::OptionsMenu`].
     Options,
+    /// The custom generation screen - see [`generation::GenerationMenu`].
+    Generation,
 }
 
 pub(crate) struct Game {
@@ -89,10 +93,18 @@ pub(crate) struct Game {
 
     /// Banner text and its remaining lifetime.
     message: Option<(String, f32)>,
-    /// Seed being typed on the title screen.
+    /// Seed being typed on the title screen; between edits, the picker's
+    /// first seed.
     seed_input: String,
-    /// Up and Down held on the title screen, winding the seed.
+    /// Seconds since a digit was last typed, while the picker has yet to
+    /// turn to it.
+    seed_typed: Option<f32>,
+    /// The page buttons held on the title screen, winding through the seeds.
     seed_repeat: (HoldRepeat, HoldRepeat),
+    /// The title screen's grid of tracks - see [`crate::picker`].
+    picker: crate::picker::Picker,
+    /// The furthest the loading bar has shown, for this load.
+    loading_shown: f32,
 
     finish_time: f32,
     /// Where the player placed, on a road race with a field.
@@ -128,6 +140,8 @@ pub(crate) struct Game {
     bindings: Bindings,
     /// The options screen's cursor.
     options: options::OptionsMenu,
+    /// The custom generation screen's cursor.
+    generation: generation::GenerationMenu,
     /// The fly-over shown on [`Screen::Preview`].
     preview: Option<preview::Preview>,
     /// Whether the world being loaded opens on the preview rather than
@@ -150,6 +164,8 @@ pub(crate) struct Game {
     want_screenshot: bool,
     /// The road race's route, sampled for the HUD's minimap; empty otherwise.
     minimap_line: Vec<Vec2>,
+    /// The stretches of it over each crossing's deck, drawn on top.
+    minimap_over: Vec<Vec<Vec2>>,
     /// [`Game::water_in_view`]'s cache: camera cell, seed, answer.
     water_near: Option<((i32, i32), u64, bool)>,
     /// The course map for a handheld's second screen - see [`crate::second_screen`].

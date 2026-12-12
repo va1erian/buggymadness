@@ -36,6 +36,7 @@ mod map;
 mod mesh;
 mod noise;
 mod perf;
+mod picker;
 mod pregen;
 mod racesim;
 mod records;
@@ -65,8 +66,8 @@ use crate::tuning::Tuning;
 use cli::parse_args;
 use game::{load_fonts, ring_caches, spawn_world, Game};
 use tools::{
-    biome_tour, buggy_tour, geom_stats, inspect, race_tour, render_bench, road_flight, road_stats,
-    road_tour, save_screenshot, settlement_stats, structure_stats,
+    biome_tour, buggy_tour, geom_stats, inspect, picker_shot, race_tour, render_bench, road_flight,
+    road_stats, road_tour, save_screenshot, settlement_stats, structure_stats,
 };
 
 pub use ai::{autopilot, autopilot_towards, collide_cars, cool_down, cpu_pace, Pace};
@@ -148,6 +149,9 @@ async fn main() {
     }
     if let Some(scale) = options.world_scale {
         world::WorldScale::set_override(scale);
+    }
+    if let Some(params) = options.gen_params {
+        world::GenParams::set_override(params);
     }
     // Android has no command line, so a profiling build fixes the seed at
     // compile time: `BM_SEED=1000 android/build.sh`.
@@ -267,7 +271,7 @@ async fn main() {
     let tuning = Tuning::load();
     let (near, far) = ring_caches(&tuning, seed);
     let sun = gfx::sun_direction(tuning.sun_elevation, tuning.sun_azimuth);
-    let loading = spawn_world(seed, tuning.world_scale(), near, far, sun);
+    let loading = spawn_world(seed, tuning.world_spec(), near, far, sun);
     hud::warm_font(&fonts);
     while !loading.handle.is_finished() {
         let (stage, fraction) = loading::current();
@@ -278,6 +282,10 @@ async fn main() {
     let mut game = Game::from_world(world, tuning, fonts);
     if cfg!(target_os = "android") && game.draws_retained() {
         gl_set_drawcall_buffer_capacity(HANDHELD_BATCH_VERTICES, HANDHELD_BATCH_INDICES);
+    }
+    if options.picker_shot {
+        picker_shot(game).await;
+        return;
     }
     if options.demo || option_env!("BM_DEMO").is_some() || devprops::flag("demo") {
         game.demo = true;

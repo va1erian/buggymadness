@@ -1,8 +1,7 @@
 //! Closed loops: the race circuit's centreline, cross-sections and stamp.
 
 use super::*;
-use crate::world::circuit::{DirtSectors, Zone};
-use crate::world::structures::{Kind as StructureKind, Structure};
+use crate::world::circuit::Zone;
 
 // ---------------------------------------------------------------------------
 // Closed loops (the race circuit)
@@ -175,6 +174,25 @@ pub(crate) fn circuit_stations(
     profile: &RoadProfile,
     zones: &[Zone],
 ) -> Vec<Station> {
+    // Under a cave's massif, the ground it was raised on: the road holds
+    // its line through it, and the massif is bored.
+    let features = terrain.circuit_features();
+    let ground = |p: Vec2| {
+        terrain.height(p.x, p.y) - crate::world::circuit::features::bore_lift(features, p)
+    };
+    stations_over(terrain, loop_points, profile, zones, &ground)
+}
+
+/// [`circuit_stations`] over the ground `ground` gives, rather than the
+/// terrain's own: what the set pieces' planning asks before the landforms
+/// it plans are raised.
+pub(crate) fn stations_over(
+    terrain: &Terrain,
+    loop_points: &[Vec2],
+    profile: &RoadProfile,
+    zones: &[Zone],
+    ground: &dyn Fn(Vec2) -> f32,
+) -> Vec<Station> {
     let limit = |p: Vec2| {
         zones
             .iter()
@@ -194,7 +212,7 @@ pub(crate) fn circuit_stations(
     let raw: Vec<f32> = xz
         .iter()
         .map(|p| {
-            let ground = terrain.height(p.x, p.y);
+            let ground = ground(*p);
             let floor = if ground < water {
                 water + CIRCUIT_OVER_WATER
             } else {
@@ -248,6 +266,9 @@ pub(crate) fn circuit_stations(
     // taken it down.
     let crossings = river_crossings(terrain, &xz);
     hold_over_rivers(&mut heights, &crossings);
+    // Where the lap crosses itself, one stretch is carried over the other.
+    let unheld = heights.clone();
+    let level = hold_levels(&xz, &mut heights, water + CIRCUIT_ABOVE_WATER);
 
     // Start on the straightest stretch well clear of every set piece and
     // town.
@@ -262,20 +283,40 @@ pub(crate) fn circuit_stations(
     let straightest = |candidates: &mut dyn Iterator<Item = usize>| {
         candidates.min_by(|&a, &b| bend(a).total_cmp(&bend(b)).then(a.cmp(&b)))
     };
+    // Where the lap crosses itself, its levels are already held: a start
+    // within reach of the crossing would leave a ramp across the seam,
+    // where no deck can be planned, so every choice keeps clear of it.
+    let off_level = |i: usize| level.is_none_or(|p| p.distance(xz[i]) > START_CLEAR + LEVEL_REACH);
     let clear = |i: usize| {
         zones.iter().all(|z| !z.contains(xz[i], START_CLEAR))
             && crossings
                 .iter()
                 .all(|c| xz[c.first].distance(xz[i]) > START_CLEAR)
+            && off_level(i)
     };
     // Failing that, at least outside them all: a town straddling the start
     // would have its main street split across the seam.
     let start = straightest(&mut (0..n).filter(|&i| clear(i)))
         .or_else(|| {
-            straightest(&mut (0..n).filter(|&i| zones.iter().all(|z| !z.contains(xz[i], 30.0))))
+            straightest(
+                &mut (0..n)
+                    .filter(|&i| off_level(i) && zones.iter().all(|z| !z.contains(xz[i], 30.0))),
+            )
+        })
+        .or_else(|| straightest(&mut (0..n).filter(|&i| off_level(i))))
+        .or_else(|| {
+            // Too short a lap for that: as far from the crossing as it goes.
+            let p = level?;
+            (0..n).max_by(|&a, &b| p.distance(xz[a]).total_cmp(&p.distance(xz[b])))
         })
         .or_else(|| straightest(&mut (0..n)))
         .unwrap_or(0);
+    // A lap too short to start clear of its crossing gets no deck (see
+    // `plan_levels`): its levels are let go rather than leave the upper
+    // stretch on a fill across the lower road.
+    if !off_level(start) {
+        heights = unheld;
+    }
     (0..n)
         .map(|k| {
             let i = (start + k) % n;
@@ -355,110 +396,4 @@ pub(crate) fn cross_sections_closed(stations: &[Station]) -> Vec<CrossSection> {
         .collect();
     sections.push(sections[0]);
     sections
-}
-
-/// Picks the arc-length spans of a circuit, from its unstamped
-/// cross-sections, that must stay tarmac - see [`stamp_circuit`].
-pub(crate) type KeepPaved<'a> = dyn FnMut(&[CrossSection]) -> Vec<(f32, f32)> + 'a;
-
-/// Stamps the race circuit into `overlay`; see [`circuit_stations`] and
-/// [`cross_sections_closed`]. The returned stations and sections both end
-/// with a copy of their first entry, closing the loop. The circuit is
-/// tarmac but for its seeded dirt sectors, which come back with it, and
-/// carried through hills and over valleys and water on the tunnels and
-/// bridges [`crate::world::structures::plan`] finds for it, which come back
-/// too.
-///
-/// `keep_paved` sees the circuit's cross-sections before they are stamped and
-/// returns the arc-length spans that must stay tarmac whatever the dirt
-/// sectors say - the main streets of the towns sited along it. No structure
-/// is built in one either.
-pub(crate) fn stamp_circuit(
-    terrain: &Terrain,
-    loop_points: &[Vec2],
-    zones: &[Zone],
-    profile: &RoadProfile,
-    overlay: &mut Overlay,
-    keep_paved: &mut KeepPaved,
-) -> (EdgeSurface, DirtSectors, Vec<Structure>) {
-    let stations = circuit_stations(terrain, loop_points, profile, zones);
-    let sections = cross_sections_closed(&stations);
-    let mut positions: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
-    if let Some(&first) = positions.first() {
-        positions.push(first);
-    }
-    let along = crate::world::settlements::arc_lengths(&sections);
-    let length = along.last().copied().unwrap_or(0.0);
-    let mut towns = keep_paved(&sections);
-    // The set pieces are paved and carry no tunnel or bridge either.
-    towns.extend(zone_spans(&sections, &along, zones));
-    // The crossings the stations were held over as jumps, not bridges.
-    let ring: Vec<Vec2> = stations.iter().map(|s| s.pos).collect();
-    let jump_sites: Vec<Vec2> = river_crossings(terrain, &ring)
-        .iter()
-        .filter(|c| c.jumpable)
-        .map(|c| ring[c.first])
-        .collect();
-    let planned = crate::world::structures::plan(terrain, &sections, &towns, &jump_sites);
-    let jumps: Vec<(usize, usize)> = planned
-        .iter()
-        .filter(|(kind, _, _)| *kind == StructureKind::Jump)
-        .map(|&(_, first, last)| (first, last))
-        .collect();
-    let river_bridges: Vec<(usize, usize)> = planned
-        .iter()
-        .filter(|(kind, _, _)| matches!(kind, StructureKind::Bridge { .. }))
-        .map(|&(_, first, last)| (first, last))
-        .collect();
-    let mut sections = sections;
-    hold_bridges_over_rivers(terrain, &mut sections, &river_bridges);
-    build_ramps(&mut sections, &jumps);
-    // A structure is paved, with a little approach either side.
-    let mut paved = towns;
-    let mut held: Vec<Option<u8>> = vec![None; sections.len()];
-    for &(kind, first, last) in &planned {
-        paved.push((along[first] - 30.0, along[last] + 30.0));
-        let earthwork = match kind {
-            StructureKind::Tunnel => ROAD_CUT,
-            StructureKind::Bridge { .. } => ROAD_BRIDGE,
-            StructureKind::Jump => ROAD_GAP,
-        };
-        for slot in &mut held[first..=last] {
-            *slot = Some(earthwork);
-        }
-    }
-    let dirt = DirtSectors::generate(terrain.seed, length).clear_of(&paved);
-    let sections = stamp_sections(terrain, sections, profile, overlay, true, &held, &|s| {
-        dirt.pavement_at(s)
-    });
-    let structures = planned
-        .into_iter()
-        .map(|(kind, first, last)| Structure::new(kind, &sections, first, last))
-        .collect();
-    (
-        EdgeSurface {
-            stations: positions,
-            sections,
-        },
-        dirt,
-        structures,
-    )
-}
-
-/// The arc-length spans of `sections` that run through any of `zones`, a
-/// little past either side.
-fn zone_spans(sections: &[CrossSection], along: &[f32], zones: &[Zone]) -> Vec<(f32, f32)> {
-    let mut spans = Vec::new();
-    for zone in zones {
-        let mut run: Option<(f32, f32)> = None;
-        for (section, &s) in sections.iter().zip(along) {
-            if zone.contains(section.pos, 10.0) {
-                run = Some(run.map_or((s, s), |(a, _)| (a, s)));
-            } else if let Some(r) = run.take() {
-                spans.push(r);
-            }
-        }
-        spans.extend(run);
-    }
-    spans
 }

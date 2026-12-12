@@ -17,11 +17,6 @@ use crate::noise::Rng;
 use crate::world::road_geometry::{self, Station};
 use crate::world::Overlay;
 
-/// Most forks one lap gets...
-const MAX_FORKS: usize = 3;
-/// ...and how many dead ends are tried for when fewer than this rejoin the
-/// network (a lap with no straight to spare may still get none).
-const MIN_FORKS: usize = 2;
 /// Least distance from the circuit at which a side road meets a former road,
 /// and keeps from it all the way along that road's line, in metres.
 const FORMER_MEET: f32 = 55.0;
@@ -98,7 +93,12 @@ pub(crate) struct Spur {
 /// Side roads that rejoin the network come first: one that runs out along a
 /// former road's own line, back to the junction it led to, reads as a road
 /// the circuit cut, which is the whole point. Dead ends are tried for only
-/// while the lap has fewer than [`MIN_FORKS`].
+/// while the lap has fewer than [`GenParams::dead_ends`] (a lap with no
+/// straight to spare may still get none), and never more than
+/// [`GenParams::max_forks`] in all.
+///
+/// [`GenParams::dead_ends`]: crate::world::GenParams::dead_ends
+/// [`GenParams::max_forks`]: crate::world::GenParams::max_forks
 pub(crate) fn plan(
     terrain: &Terrain,
     circuit: &[CrossSection],
@@ -166,7 +166,8 @@ pub(crate) fn plan(
         .into_iter()
         .flat_map(|free| candidates.iter().map(move |i| (free, i)))
     {
-        if spurs.len() >= MAX_FORKS || (free && spurs.len() >= MIN_FORKS) {
+        let params = terrain.generation();
+        if spurs.len() >= params.max_forks || (free && spurs.len() >= params.dead_ends) {
             break;
         }
         let s = along[i];

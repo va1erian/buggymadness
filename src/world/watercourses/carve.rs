@@ -36,7 +36,8 @@ pub(super) fn carve(
     let grid = field.height_residual();
     let resolution = grid.resolution();
     let spacing = grid.spacing();
-    let half = grid.half_extent();
+    let (x0, z0) = grid.world_pos(0, 0);
+    let origin = Vec2::new(x0, z0);
     let mut wants: Vec<Option<Want>> = vec![None; resolution * resolution];
     for river in rivers {
         for pair in river.points.windows(2) {
@@ -44,14 +45,20 @@ pub(super) fn carve(
             let reach = a.half_width.max(b.half_width) + BANK;
             let lo = a.pos.min(b.pos) - Vec2::splat(reach);
             let hi = a.pos.max(b.pos) + Vec2::splat(reach);
-            let index = |v: f32| ((v + half) / spacing).clamp(0.0, (resolution - 1) as f32);
-            let (x0, x1) = (index(lo.x).floor() as usize, index(hi.x).ceil() as usize);
-            let (z0, z1) = (index(lo.y).floor() as usize, index(hi.y).ceil() as usize);
+            let index = |v: f32, o: f32| ((v - o) / spacing).clamp(0.0, (resolution - 1) as f32);
+            let (x0, x1) = (
+                index(lo.x, origin.x).floor() as usize,
+                index(hi.x, origin.x).ceil() as usize,
+            );
+            let (z0, z1) = (
+                index(lo.y, origin.y).floor() as usize,
+                index(hi.y, origin.y).ceil() as usize,
+            );
             let d = b.pos - a.pos;
             let len2 = d.length_squared().max(1e-6);
             for iz in z0..=z1 {
                 for ix in x0..=x1 {
-                    let p = Vec2::new(ix as f32 * spacing - half, iz as f32 * spacing - half);
+                    let p = origin + Vec2::new(ix as f32 * spacing, iz as f32 * spacing);
                     let t = ((p - a.pos).dot(d) / len2).clamp(0.0, 1.0);
                     let off = p.distance(a.pos + d * t);
                     let half_width = a.half_width + (b.half_width - a.half_width) * t;
@@ -80,7 +87,7 @@ pub(super) fn carve(
             let Some(want) = wants[iz * resolution + ix] else {
                 continue;
             };
-            let p = Vec2::new(ix as f32 * spacing - half, iz as f32 * spacing - half);
+            let p = origin + Vec2::new(ix as f32 * spacing, iz as f32 * spacing);
             changes.push((ix, iz, (want.height - ground(field, p)) * want.weight));
         }
     }

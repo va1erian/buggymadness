@@ -25,7 +25,7 @@ mod river;
 mod tests;
 mod water;
 pub use block::{Block, WORLD_UNIFORMS};
-use block::{DEPTH_UNIFORMS, MODEL};
+use block::{DEPTH_UNIFORMS, MODEL, WORLD_SAMPLERS};
 pub use morph::MorphVertex;
 pub use river::RIVER_UNIFORMS;
 
@@ -251,7 +251,7 @@ impl Retained {
             &crate::shaders::world_vertex_retained(),
             &crate::shaders::world_fragment(),
             WORLD_UNIFORMS,
-            &["Texture", "shadow_map", "ground_tex", "rock_tex"],
+            WORLD_SAMPLERS,
             params,
         );
         let world_solid = build(
@@ -259,7 +259,7 @@ impl Retained {
             &crate::shaders::world_vertex_retained(),
             &crate::shaders::world_fragment_solid(),
             WORLD_UNIFORMS,
-            &["Texture", "shadow_map", "ground_tex", "rock_tex"],
+            WORLD_SAMPLERS,
             PipelineParams {
                 color_blend: None,
                 ..params
@@ -270,7 +270,7 @@ impl Retained {
             &crate::shaders::world_vertex_retained(),
             &crate::shaders::world_fragment(),
             WORLD_UNIFORMS,
-            &["Texture", "shadow_map", "ground_tex", "rock_tex"],
+            WORLD_SAMPLERS,
             PipelineParams {
                 depth_test: Comparison::Less,
                 ..params
@@ -319,7 +319,7 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<(Block, Vec<&GpuMesh>)>,
-        textures: [TextureId; 3],
+        textures: [TextureId; 4],
         whole: bool,
     ) {
         let groups = groups
@@ -339,12 +339,12 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<(Block, Vec<&GpuMesh>)>,
-        textures: [TextureId; 3],
+        textures: [TextureId; 4],
     ) {
         let Some(program) = self.world_behind.as_ref().or(self.world.as_ref()) else {
             return;
         };
-        let images = vec![self.white, textures[0], textures[1], textures[2]];
+        let images = [self.white].into_iter().chain(textures).collect();
         let groups = groups
             .into_iter()
             .map(|(block, meshes)| (block, meshes.into_iter().map(|m| (m, None)).collect()))
@@ -358,11 +358,11 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         groups: Vec<Group>,
-        textures: [TextureId; 3],
+        textures: [TextureId; 4],
         whole: bool,
     ) {
         let Some(program) = &self.world else { return };
-        let images = vec![self.white, textures[0], textures[1], textures[2]];
+        let images = [self.white].into_iter().chain(textures).collect();
         let Some(solid) = self.world_solid.as_ref().filter(|_| whole) else {
             self.draw_groups(program, pass, images, groups);
             return;
@@ -388,7 +388,7 @@ impl Retained {
         &self,
         pass: Option<macroquad::window::miniquad::RenderPass>,
         uniforms: Block,
-        textures: [TextureId; 3],
+        textures: [TextureId; 4],
         placed: impl Iterator<Item = (&'a GpuMesh, Mat4)>,
         whole: bool,
     ) {

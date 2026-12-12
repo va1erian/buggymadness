@@ -16,15 +16,16 @@ mod flare;
 mod menus;
 mod minimap;
 mod options;
+mod picker;
 mod touch;
 
 pub use flare::draw_sun_flare;
 pub use menus::{
-    draw_banner, draw_field_view_hud, draw_loading, draw_results, draw_title, ordinal, warm_font,
-    PauseView,
+    draw_banner, draw_field_view_hud, draw_loading, draw_results, ordinal, warm_font, PauseView,
 };
 use minimap::draw_minimap;
 pub use options::{draw_options, draw_preview, OptionsRow, OptionsView, PreviewInfo};
+pub use picker::{draw_picker, PickerTile, PickerView, TileStatus};
 pub use touch::{draw_drive_pad, draw_touch_buttons, DrivePad};
 
 const PANEL: Color = Color::new(0.05, 0.06, 0.09, 0.55);
@@ -105,6 +106,9 @@ pub struct DebugInfo {
 /// The road race's map: the route, where everyone is, the gate to make for.
 pub struct Minimap<'a> {
     pub line: &'a [Vec2],
+    /// Where the lap passes over itself: the upper stretch, drawn over the
+    /// rest so it reads on top.
+    pub over: &'a [Vec<Vec2>],
     pub player: Vec2,
     pub rivals: Vec<(Vec2, Color)>,
     pub target: Option<Vec2>,

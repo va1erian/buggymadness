@@ -42,9 +42,9 @@
 //! # Search grid
 //!
 //! Site selection and the A* solver both run on their own dedicated
-//! [`ROUTE_RESOLUTION`]x[`ROUTE_RESOLUTION`] grid at [`ROUTE_SPACING`]
-//! metres, coarser than [`crate::world::WorldField`]'s 4 m coarse layers.
-//! Running A* candidate-pair searches directly on the 1024x1024 coarse grid
+//! [`RouteGrid`] at [`ROUTE_SPACING`] metres over the field's baked area,
+//! coarser than [`crate::world::WorldField`]'s 4 m coarse layers.
+//! Running A* candidate-pair searches directly on the coarse grid
 //! (over a million nodes) would multiply erosion's own near-1.2 s budget by
 //! however many candidate site pairs the topology step considers - the
 //! 16 m spacing here (matching the biome grid's own resolution) keeps each
@@ -81,11 +81,9 @@ pub(crate) use simplification::*;
 pub(crate) use sites::*;
 use topology::*;
 
-/// Cells across one edge of the routing search grid. Matches
-/// [`crate::world`]'s own biome grid resolution - see the module doc's
-/// "Search grid" section for why this is coarser than the 4 m coarse layers.
-pub(crate) const ROUTE_RESOLUTION: usize = 256;
-/// Spacing of the routing search grid, in metres.
+/// Spacing of the routing search grid, in metres. Matches [`crate::world`]'s
+/// own biome grid spacing - see the module doc's "Search grid" section for
+/// why this is coarser than the 4 m coarse layers.
 pub(crate) const ROUTE_SPACING: f32 = 16.0;
 /// Cells kept clear of the grid's own edge when scanning for sites, so a
 /// candidate is never picked from ground already deep in
@@ -95,24 +93,51 @@ pub(crate) const ROUTE_SPACING: f32 = 16.0;
 /// 300 m band.
 pub(crate) const EDGE_MARGIN_CELLS: usize = 20;
 
-fn route_half_extent() -> f32 {
-    (ROUTE_RESOLUTION - 1) as f32 * ROUTE_SPACING / 2.0
+/// The routing search grid: [`ROUTE_SPACING`] metres apart over the same
+/// square as the field's coarse layers - the same mapping every
+/// [`crate::world::Grid`] uses, kept independent of that type since the
+/// routing grid stores no per-cell data of its own, only positions to query
+/// [`Terrain`] at.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RouteGrid {
+    /// World position of cell `(0, 0)`, the square's least corner.
+    origin: Vec2,
+    /// Cells across one edge.
+    n: usize,
 }
 
-/// World position of a routing grid cell - the same `resolution * spacing -
-/// half_extent` mapping every [`crate::world::Grid`] uses, kept independent
-/// of that type since the routing grid stores no per-cell data of its own,
-/// only positions to query [`Terrain`] at.
-pub(crate) fn cell_world(ix: usize, iz: usize) -> Vec2 {
-    let half = route_half_extent();
-    Vec2::new(
-        ix as f32 * ROUTE_SPACING - half,
-        iz as f32 * ROUTE_SPACING - half,
-    )
-}
+impl RouteGrid {
+    /// The routing grid over `field`'s baked area.
+    pub(crate) fn of(field: &crate::world::WorldField) -> Self {
+        let (lo, hi) = field.bounds();
+        Self {
+            origin: lo,
+            n: ((hi.x - lo.x) / ROUTE_SPACING).floor() as usize + 1,
+        }
+    }
 
-pub(crate) fn cell_index(ix: usize, iz: usize) -> usize {
-    iz * ROUTE_RESOLUTION + ix
+    /// Cells across one edge.
+    pub(crate) fn n(&self) -> usize {
+        self.n
+    }
+
+    /// World position of a cell.
+    pub(crate) fn world(&self, ix: usize, iz: usize) -> Vec2 {
+        self.origin + Vec2::new(ix as f32, iz as f32) * ROUTE_SPACING
+    }
+
+    /// Index of a cell in a row-major array over the grid.
+    pub(crate) fn index(&self, ix: usize, iz: usize) -> usize {
+        iz * self.n + ix
+    }
+
+    /// The cell nearest `p`, clamped to the grid.
+    pub(crate) fn cell(&self, p: Vec2) -> (usize, usize) {
+        let clamp = |v: f32, o: f32| {
+            (((v - o) / ROUTE_SPACING).round() as i32).clamp(0, self.n as i32 - 1) as usize
+        };
+        (clamp(p.x, self.origin.x), clamp(p.y, self.origin.y))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +234,10 @@ pub(crate) fn generate(terrain: &Terrain, profile: &RoadProfile) -> RoadNetwork 
     let mut scored: Vec<Scored> = Vec::new();
     for (a, b) in candidates {
         if let Some((path, cost)) = astar(&cells, profile, sites[a].cell, sites[b].cell) {
-            let raw: Vec<Vec2> = path.iter().map(|&(ix, iz)| cell_world(ix, iz)).collect();
+            let raw: Vec<Vec2> = path
+                .iter()
+                .map(|&(ix, iz)| cells.grid().world(ix, iz))
+                .collect();
             let polyline = simplify(&raw, SIMPLIFY_EPSILON);
             if !can_be_built(terrain, profile, &polyline) {
                 continue;

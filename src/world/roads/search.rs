@@ -91,10 +91,11 @@ pub(crate) fn astar_with(
     goal: (usize, usize),
     extra: &dyn Fn(usize, Vec2) -> f32,
 ) -> Option<(Vec<(usize, usize)>, f32)> {
-    let n = ROUTE_RESOLUTION;
-    let start_i = cell_index(start.0, start.1);
-    let goal_i = cell_index(goal.0, goal.1);
-    let goal_pos = cell_world(goal.0, goal.1);
+    let grid = *cells.grid();
+    let n = grid.n();
+    let start_i = grid.index(start.0, start.1);
+    let goal_i = grid.index(goal.0, goal.1);
+    let goal_pos = grid.world(goal.0, goal.1);
 
     let mut g_score = vec![f32::INFINITY; n * n];
     let mut came_from = vec![usize::MAX; n * n];
@@ -103,7 +104,7 @@ pub(crate) fn astar_with(
 
     g_score[start_i] = 0.0;
     heap.push(QueueEntry {
-        priority: heuristic(cell_world(start.0, start.1), goal_pos),
+        priority: heuristic(grid.world(start.0, start.1), goal_pos),
         index: start_i,
     });
 
@@ -124,7 +125,7 @@ pub(crate) fn astar_with(
         }
 
         let (ix, iz) = (index % n, index / n);
-        let here = cell_world(ix, iz);
+        let here = grid.world(ix, iz);
         let g = g_score[index];
         for (dx, dz) in NEIGHBOUR_OFFSETS {
             let (nix, niz) = (ix as i32 + dx, iz as i32 + dz);
@@ -132,11 +133,11 @@ pub(crate) fn astar_with(
                 continue;
             }
             let (nix, niz) = (nix as usize, niz as usize);
-            let neighbour_index = cell_index(nix, niz);
+            let neighbour_index = grid.index(nix, niz);
             if visited[neighbour_index] {
                 continue;
             }
-            let there = cell_world(nix, niz);
+            let there = grid.world(nix, niz);
             let length = here.distance(there);
             let Some(step) = edge_cost(cells, profile, index, neighbour_index, length) else {
                 continue;

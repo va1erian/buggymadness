@@ -28,7 +28,9 @@ use super::*;
 //   the water to draw (faded out where a river runs into a lake or another
 //   river, whose own surface carries on).
 // - `normal.xz`: the unit direction the water runs; `normal.w` the ground
-//   under the water (the bed, or the natural ground under a bridge).
+//   under the water (the bed, or the natural ground under a bridge);
+//   `normal.y` is `1` on a cave's underground pool (`gfx::pools`), which
+//   sees no sky and no sun, `0` on a river.
 
 pub fn river_vertex() -> String {
     r#"#version 100
@@ -47,6 +49,7 @@ varying highp vec2 v_river;
 varying highp vec2 v_flow;
 varying highp float v_depth;
 varying highp float v_bed;
+varying lowp float v_under;
 varying lowp vec4 v_state;
 
 void main() {
@@ -55,6 +58,7 @@ void main() {
     v_river = texcoord;
     v_flow = normal.xz;
     v_bed = normal.w;
+    v_under = normal.y;
     v_state = color0;
     highp vec4 clip = Projection * world;
     v_depth = clip.w;
@@ -73,6 +77,7 @@ varying highp vec2 v_river;
 varying highp vec2 v_flow;
 varying highp float v_depth;
 varying highp float v_bed;
+varying lowp float v_under;
 varying lowp vec4 v_state;
 
 uniform sampler2D Texture;
@@ -96,10 +101,10 @@ const float PATTERN_SPEED = 1.6;
 // The ripple's slope in the river's own frame (`x` downstream, `y` across),
 // from two layers drifting at slightly different rates so the surface boils
 // rather than sliding past as one sheet.
-vec2 ripple_slope(vec2 river, float rapids) {{
-    float downstream = (river.x - time) * PATTERN_SPEED;
+vec2 ripple_slope(vec2 river, float rapids, float clock) {{
+    float downstream = (river.x - clock) * PATTERN_SPEED;
     vec2 a = vec2(downstream, river.y) * vec2(0.55, 0.8);
-    vec2 b = vec2(downstream * 1.9 + time * 0.35 + 17.0, river.y * 1.7) * 1.15;
+    vec2 b = vec2(downstream * 1.9 + clock * 0.35 + 17.0, river.y * 1.7) * 1.15;
     float e = 0.08;
     float ax = surface_noise(a + vec2(e, 0.0)) - surface_noise(a - vec2(e, 0.0));
     float ay = surface_noise(a + vec2(0.0, e)) - surface_noise(a - vec2(0.0, e));
@@ -116,13 +121,16 @@ void main() {{
         discard;
     }}
 
+    // A still pool's ripples drift on a slow clock, its travel time
+    // counting metres rather than seconds.
+    float clock = time * (1.0 - 0.92 * v_under);
     float speed = v_state.r * 5.0;
     float rapids = v_state.g;
     float half_width = max(v_state.b * 20.0, 0.5);
     float across = abs(v_river.y) / half_width;
 
     float detail = 1.0 - smoothstep(25.0, 140.0, v_depth);
-    vec2 slope = ripple_slope(v_river, rapids) * detail;
+    vec2 slope = ripple_slope(v_river, rapids, clock) * detail;
     // Into the world: downstream along the flow, across to its left.
     vec2 flow = normalize(v_flow);
     vec2 left = vec2(-flow.y, flow.x);
@@ -137,7 +145,7 @@ void main() {{
     // gravel, so it never gets as dark as a lake.
     // As deep as the river was cut, not as the coarse bed reads back.
     float cut = (0.45 + half_width * 0.09) * (1.0 - across * across);
-    float deepness = clamp(max(depth, cut) / 3.5 + slope.x * 0.4, 0.0, 1.0);
+    float deepness = clamp(max(depth, cut) / 3.5 + slope.x * 0.4 * (1.0 - 0.8 * v_under), 0.0, 1.0);
     vec3 body = mix(shallow_color * 1.05, deep_color * 1.3, deepness);
     body += shallow_color * pow(1.0 - deepness, 3.0) * 0.25;
 
@@ -151,11 +159,17 @@ void main() {{
     float ndoth = max(dot(chop, half_vector), 0.0);
     float glint = pow(ndoth, 300.0) * 2.0 + pow(ndoth, 40.0) * 0.08;
 
+    // Underground there is no sky to reflect and no sun to glint: only the
+    // dark water, faintly lit.
+    float open_air = 1.0 - v_under;
+    sky *= open_air;
+    glint *= open_air;
+    body *= 1.0 - 0.75 * v_under;
     vec3 colour = mix(body, sky, fresnel) + sun_color * glint;
 
     // White water: streaks carried downstream wherever the river runs fast
     // or falls, and a fringe where it laps at the banks and thins out.
-    float downstream = (v_river.x - time) * PATTERN_SPEED;
+    float downstream = (v_river.x - clock) * PATTERN_SPEED;
     float streak = value_noise(vec2(downstream * 0.45, v_river.y * 1.9));
     float churn = value_noise(vec2(downstream * 1.3 + 5.0, v_river.y * 3.1));
     float white = smoothstep(0.62, 0.98, streak * (0.3 + rapids * 0.8 + speed * 0.06))
@@ -165,6 +179,7 @@ void main() {{
     float shallow = (1.0 - clamp(depth / 0.1, 0.0, 1.0)) * smoothstep(0.6, 0.9, across);
     float bank = smoothstep(0.85, 1.0, across) * (0.3 + churn * 0.5);
     float foam = clamp(white * detail + max(shallow, bank) * (0.25 + churn * 0.35), 0.0, 1.0);
+    foam *= 1.0 - 0.8 * v_under;
     colour = mix(colour, vec3(0.88, 0.93, 0.95), foam * 0.7);
 
     vec4 aerial = aerial_perspective(v_depth, v_world, camera_position, view,
@@ -175,6 +190,9 @@ void main() {{
     float edge = clamp(max(depth, cut * 0.5) / 0.5, 0.0, 1.0);
     float alpha = mix(0.45, 0.9, edge) * (1.0 - aerial.a * 0.4) + aerial.a * 0.6;
     alpha = max(alpha, foam * 0.85) * v_state.a;
+    // Underground the pool is near enough opaque, and its own dark body.
+    colour = mix(colour, body, 0.85 * v_under);
+    alpha = mix(alpha, 0.94, v_under);
     gl_FragColor = vec4(colour, alpha);
 }}"#
     )

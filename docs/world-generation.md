@@ -8,13 +8,17 @@ pass's other output. `Terrain::height` adds them together, so the physics and
 the renderer always see one number regardless of how it was arrived at.
 
 The residual field ([`src/world/`](../src/world)) is a coarse 4 m grid covering
-a roughly 4 km square centred on the seed's origin, fading back to pure
-analytic terrain over the last few hundred metres before its edge - the world
-stays infinite outside it, just uninhabited. Two passes write into it at load:
+only the square round the race circuit - about 2 km across, the lap's own
+extent plus some 400 m on every side (see "Staged generation" below) -
+fading back to pure analytic terrain over the last 300 m before its edge. The
+world stays infinite outside it, just uninhabited, and the far terrain ring
+still draws a horizon of analytic hills and massifs out there. Two passes
+write into it at load:
 
 - **Erosion and hydrology**
   ([`src/world/erosion/`](../src/world/erosion/)) - droplet hydraulic
-  erosion (350,000 droplets, each stepping downhill and eroding or depositing
+  erosion (350,000 droplets for a 1024-cell square, as many per cell on a
+  smaller one, each stepping downhill and eroding or depositing
   by how much sediment it can carry) carves the height residual; a few sweeps
   of thermal relaxation cap slope at a repose angle so the eroded terrain stays
   climbable; priority-flood fills spurious pits before D8 flow accumulation
@@ -35,8 +39,74 @@ stays infinite outside it, just uninhabited. Two passes write into it at load:
 Both passes are seeded from the world seed alone with a fixed iteration order
 throughout - droplet sequence, sweep order, flood and flow tie-breaks - so the
 same seed produces a bit-identical field every time; `WorldField::content_hash`
-is what the test suite checks that against. Together they run in well under a
-second on a modern machine. Press `F4` in-game to see the raw fields directly,
+is what the test suite checks that against. Together they run in about a
+quarter of a second on a modern machine.
+
+## Staged generation
+
+A world is generated in two steps
+([`src/terrain/sketch.rs`](../src/terrain/sketch.rs),
+[`src/terrain/generate.rs`](../src/terrain/generate.rs)):
+
+1. **`Terrain::sketch(seed, scale)`** does just what it takes to know the
+   race track exactly. It scouts the circuit's country (below), bakes the
+   field over the square round it (erosion, biomes, rivers), routes the
+   circuit, splices in its set pieces and towns and sculpts their landforms,
+   and plans its height profile and its tunnels, bridges and jumps
+   (`road_geometry::plan_circuit`). Nothing is stamped: no road network, no
+   ribbons, towns or side roads. The `Sketch` says what the track will be:
+   the lap's polyline, length and climb, its towns, set pieces and
+   structures with their spans along the lap, the seed and scale, and a
+   cheap `height(x, z)` for drawing a thumbnail. It is `Send`, so several
+   can be built at once on worker threads.
+2. **`Sketch::finish()`** resumes from there, redoing nothing: it routes the
+   road network over the sculpted ground, stamps it and the circuit exactly
+   as planned (`road_geometry::stamp_planned`), builds the ribbons, the
+   towns and the side roads. `Terrain::new` is the two in a row.
+
+A cave (see "Race circuit") is settled in the sketch: kept or turned down
+by its road's profile while the set pieces are planned, and its tunnel
+planned like any other, so the sketch's set pieces and tunnel spans are
+the finished world's. Only its inside - the bore, chambers, fittings and
+the floor stamped across them - is laid out in `finish`, once the road
+through it is stamped.
+
+Both take an optional progress sink (`sketch_with`, `finish_with`, see
+[`src/loading.rs`](../src/loading.rs)): the loading screen passes one that
+moves its bar; a sketch built in the background passes `Silent`.
+`--pregen-bench` passes one that times every stage.
+
+**Scouting the country.** Baking the field is most of the cost, and the race
+only reaches the ground round its own lap. So the circuit's candidate loops
+(see "Race circuit") are first pre-scored before anything is baked
+([`src/world/circuit/scout.rs`](../src/world/circuit/scout.rs)): on the
+analytic terrain, with the ridges raised on a coarse (64 m) mountain mask,
+and with the biome provinces read straight from their Worley cells. The best
+candidate fixes the country: a square reaching 416 m past the furthest point
+of its outline, snapped to 32 m, which is all that gets baked. Inside it the
+circuit is routed as before, from that candidate, eleven seeded variations
+on it (same centre, a fresh wobble, never reaching further) and any other
+candidate that fits, all pre-scored again on the baked ground. A leg pays
+heavily to come within 320 m of the square's edge, a lap that still does is
+thrown out, and set pieces keep the same margin, so the lap stays out of the
+field's fade (checked over seeds 1-100). Far trees past the square take their
+kind from the same province cells the field was baked from. Should nothing
+route, the next-best country is baked and tried, up to three.
+
+The margin leaves a catchment round the lap for its rivers, room for the road
+network the side roads join, and the lap itself clear of the fade. Rivers
+come from that smaller catchment, so the widest river in a world is narrower
+than it was on the old 4 km square (about 10 m against 15 m, on average over
+24 seeds), but the lap crosses about as many.
+
+Seeds 1, 7 and 1000 on a 24-thread desktop (release, `--pregen-bench`):
+
+| | before (4 km square) | after |
+| --- | --- | --- |
+| whole world | 2676 / 1989 / 2015 ms | 1066 / 668 / 801 ms |
+| sketch | 1136 ms (seed 1) | 286 / 227 / 276 ms |
+| sketch on 1 thread | 1630 ms (seed 1) | 423 / 298 / 397 ms |
+| field grids | 5.8 MB | 1.2-1.5 MB | Press `F4` in-game to see the raw fields directly,
 coloured by whichever layer `Tab` selects.
 
 A sparse 0.5 m overlay sits alongside the coarse grid, holding road corridor
@@ -61,7 +131,7 @@ Mulla's fill), so water runs on across a filled pit or a level basin floor
 instead of stopping at its edge - on the plain fill no catchment grew past a
 few hundredths of a square kilometre. Every channel draining more than about
 a twelfth of a square kilometre is traced downstream from its source,
-highest first, to a lake, the arena's edge or the river it joins. Once the
+highest first, to a lake, the field's edge or the river it joins. Once the
 massifs are raised (the drainage was routed without them, so a river is cut
 where it would cross one), each trace becomes a river: the D8 path smoothed
 and resampled every 4 m, a half-width from 2.5 m to 16 m growing with the
@@ -101,12 +171,69 @@ buggymadness --world grand --world-scale mountain=900,mountain-width=2400,lake-s
 Alpine provinces raise **massifs** from a mountain mask: the alpine weight
 box-blurred over a third of a province, so a peak several hundred metres tall
 rises out of foothills instead of standing at the province border as a wall.
-The mask covers a 12 km square, as far as the far terrain ring reaches. Wide
+The mask covers the baked square and 4 km more on every side, as far as the
+far terrain ring reaches from the lap. Wide
 basins flatten their own floors, so a deep one floods as one big lake rather
 than a scatter of ponds between hilltops. Roads and the race circuit pay a
 cost per metre of massif and go round through the valleys. A candidate road
 whose relaxed profile cannot hold its grade, or needs more than 16 m of cut or
 fill, is never built.
+
+## Generation parameters
+
+What the track is built *with* comes from `GenParams`
+([`src/world/gen_params.rs`](../src/world/gen_params.rs)), as the land's size
+comes from `WorldScale`. Each knob replaced a constant in the generator that
+reads it, and `GenParams::DEFAULT` holds exactly those constants: with the
+defaults, every seed builds the world it always did (same field content hash,
+same structures).
+
+| Key | Default | Range | What it does |
+| --- | --- | --- | --- |
+| `lap-length` (`lap`) | 3000 | 2000-4500 m | Lap length the circuit's scoring aims for. Candidate loops' radii, figure eights' lengths and the "too long" penalty scale with it, so a longer lap also bakes a bigger country |
+| `crossing-chance` (`crossing`, `eight`) | 0.4 | 0-1 | Chance a seed tries for a figure eight first |
+| `cave-chance` (`cave`) | 0.25 | 0-1 | Chance a lap tries for a cave |
+| `max-towns` (`towns`) | 3 | 0-4 | Most towns along the lap (a city, a town, villages) |
+| `switchbacks`, `hairpin`, `corkscrew` | on | on/off | Whether the lap may take each set piece |
+| `max-tunnels` (`tunnels`) | 3 | 0-8 | Most tunnels through natural hills; a cave is always bored |
+| `max-bridges` (`bridges`) | 4 | 0-8 | Most bridges over dry ground or a lake; a river is always crossed |
+| `min-tunnel` | 30 | 15-120 m | Shortest tunnel worth boring |
+| `tunnel-cover` (`cover`) | 7.5 | 7.5-30 m | Least hill over the road for a tunnel rather than a cutting |
+| `jumps` | on | on/off | Whether a narrow river on a straight is jumped rather than bridged |
+| `max-forks` (`forks`) | 3 | 0-6 | Most side roads off the lap |
+| `dead-ends` | 2 | 0-6 | Dead-end side roads are tried for while the lap has fewer forks than this (`max-forks` still caps them all) |
+| `dirt` | 1 | 0-2 | Dirt sectors' length, times the usual; 0 is an all-tarmac lap, and below about 0.5 a sector cut by a town is dropped |
+
+The presets are `default`, `set-pieces-galore` (a cave every lap, figure
+eights more often, two towns), `tunnels-and-caves` (a cave every lap, up to
+six tunnels from 20 m), `figure-eights` (every seed tries one) and
+`quiet-country` (a 3.5 km lap, no set pieces, eights or caves, few structures,
+more dirt). A chance of 1 is an attempt every time, not a guarantee: an eight
+that will not route, or a cave whose road the lap holds up, still falls back.
+
+The params travel with the world: `Terrain::sketch(seed, spec)` takes a
+`WorldSpec` (scale and params together), the terrain keeps it, and every
+generator reads its knob from `terrain.generation()` - or, before any ground
+is baked, from the spec the scouting is handed. Nothing reads a global, so
+the track picker's workers can each grow a world from other params. A world's
+identity is `WorldSpec::fingerprint`: the scale's own fingerprint with the
+default params (so lap records keep their key), and a different one with any
+other. The picker's cache and the records file are keyed by it.
+
+In the game, `G` on the title screen (`X` / west on a pad, or `CUSTOM` on the
+touchscreen) opens the **custom generation** screen: a preset row, every
+knob stepped with left and right (`TAB` / north / `DEFAULT` puts one back),
+and a reset. The params are the tuning's "Generation" group, saved with the
+rest of the tuning in `tuning.txt` (on Android, in the app's files). Back on
+the title the picker sees the new fingerprint and regrows its nine tiles; its
+header says `GEN: ...` while the params are not the default. On the command
+line, `--gen <preset>` and `--gen-params key=value,...` override them for the
+run, as `--world` and `--world-scale` do the scale:
+
+```sh
+buggymadness --gen quiet-country
+buggymadness --gen-params cave=1,crossing=1 --structure-stats 24
+```
 
 ## Road network
 
@@ -329,12 +456,31 @@ second:
 
 1. **Shape.** Candidate loops are star-shaped blobs - a circle of 340-520 m
    radius whose radius wobbles with its 2nd, 3rd and 5th harmonics, so no two
-   are alike and none can cross itself - dropped at seeded spots across the
-   arena.
+   are alike and none can cross itself - dropped at seeded spots across a
+   4 km arena round the origin.
+
+   About two seeds in five (`GenParams::crossing_chance`, 0.4 by default; `CROSSING=1`
+   or `0` forces it either way) try a **figure eight** first
+   ([`figure_eight.rs`](../src/world/circuit/figure_eight.rs)): a lemniscate
+   of 2.7-3.5 km whose two lobes cross at 68-90 degrees. Its candidates are
+   scouted on the analytic ground like the blobs, and the best one's square
+   is the first country baked. The crossing is laid as two straight arms,
+   each running `LEVEL_REACH` + 40 m either side of the centre so both ramps
+   stay straight; the lobes are routed with the same A* as below, with the
+   ground round the centre exempt from the crowding cost, and the
+   closest-approach test skips pairs of points both that near the crossing.
+   A candidate is kept only if the lap as built crosses itself exactly once,
+   at 60 degrees or more, and stays `LAP_MARGIN` clear of the baked
+   square's edge. The best eight's square holds it and fifteen variations
+   on it (the crossing moved up to 150 m, a fresh heading and angle) and
+   nothing else; when none routes, the seed moves on to the countries
+   scouted for blobs, exactly as if it had never drawn an eight.
 2. **Pre-score.** Each outline is sampled for open water and steep ground
    (bad) and for how many distinct biome provinces it passes through, each
    for at least 120 m (good: a lap should be a tour, not four kilometres of
-   one kind of country).
+   one kind of country). This is done first on the analytic ground, to pick
+   the country to bake (see "Staged generation"), then again on the baked
+   ground for the candidates that fit in it.
 3. **Route.** The best few are routed for real. Control points every ~230 m
    round the outline are nudged onto the gentlest dry ground within 64 m and
    joined in order by the network's own A* (a `RACE` profile that dislikes
@@ -360,6 +506,23 @@ there is still room:
   19%.
 - **A hairpin** turns off up a spur 150-190 m long, swings round a 30 m
   hairpin at its end and comes back down beside itself.
+- **A cave** runs straight for 260-330 m under a massif raised over it, and
+  the lap tunnels through it into caverns (see Tunnels below). Natural
+  cover deep enough for a cavern is rare, so the cave raises its own: a ridge
+  46 m over the ground, full height out to 40 m either side of the road and
+  gone by 108 m, falling away to nothing at the stretch's ends. It is tried
+  on about a quarter of seeds (`GenParams::cave_chance`, 0.25 by default) right
+  after the towns, before the other set pieces, since it needs the longest
+  run; a cave is laid as a chord from where it leaves the lap to where it
+  rejoins it, turning no more than about 35 degrees at either end. Once
+  every set piece is planned, the lap's height profile is worked out as it
+  will come out (`road_geometry::stations_over`, over the ground with the
+  other landforms raised), and the cave is kept only if the road runs at
+  least 18 m under the massif wherever the massif stands near its full
+  height; otherwise the set pieces are planned again without it. A cave
+  across a valley between two long climbs fails this: the grade limit holds
+  its road up the valley's sides, and the hill over it is too thin to bore.
+  On seeds 1-24 a cave lands on 6 of them.
 
 The landforms need not exist already: each set piece raises its own into the
 height residual before the lap is built over it (`features::Sculpt`). The
@@ -375,13 +538,19 @@ the raised ground or through a town's grid are left out like those near the
 circuit. `--structure-stats N` lists each seed's set pieces with `--spawn-at`
 commands to see them.
 
+A cave's road must run under its massif, not over it: the lap's height
+profile reads the ground with every cave's massif taken back off it
+(`features::bore_lift`), so it holds the height of the ground the massif was
+raised on, and the structure planner finds tens of metres of hill over it.
+
 The result gets the road-geometry treatment, closed: a closed Catmull-Rom fit
 resampled evenly all the way round, curvature relaxation round the loop, and
 a height profile that is the terrain's own height **blurred along the loop
 first** (about 30 m either way) and only then held to a 10% grade - so the
 road rides over the country's long swells but not its bumps, with cut and
 fill taking up the difference - kept 1.2 m above the water plane where it
-crosses a lake on a bridge (see below); in a set piece's zone the blur is shorter and
+crosses a lake on a bridge (see below), and where a figure eight crosses
+itself the two passes are parted (see "Crossings" below); in a set piece's zone the blur is shorter and
 the grade limit its own. It starts on its straightest stretch at least 150 m
 from any set piece or town, and its
 cross-sections are spaced evenly all the way round with the last a copy of the
@@ -413,7 +582,8 @@ past either edge of the carriageway: a run where the hill stands at least
 run where the road stands at least 5 m over the ground right across it, or
 over open water, at least 16 m long, becomes a bridge (short gaps that nearly
 qualify are joined over). None is built within 160 m of the start or 70 m of
-a town's main street, a lap gets at most three tunnels and four bridges, and
+a town's main street, a lap gets at most three tunnels and four bridges (by default - see
+"Generation parameters"), and
 structures are kept paved (the dirt sectors give way). Over open water the
 circuit's floor is raised to 3.2 m above it, so a bridge clears the water.
 
@@ -468,6 +638,89 @@ every other so the circuit wins where they meet. It is closed where its near
 edge has just cleared the circuit's: barrier boards across the carriageway
 with amber lamps, a "road closed" sign, no-entry signs either side, a taped
 fence across the verges and cones along the circuit's edge across the mouth.
+
+**Crossings.** Where a figure eight passes over itself
+([`road_geometry/levels.rs`](../src/world/road_geometry/levels.rs),
+[`structures/crossing.rs`](../src/world/structures/crossing.rs)), the height
+profile is pulled apart after the blurs, like the river crossings: the pass
+already higher is held 3.75 m above the mean of the two and the other 3.75 m
+below, a 7.5 m gap on a 48 m plateau with ramps at 8% either side
+(`LEVEL_REACH`, about 71 m from the crossing). The upper stretch's sections
+over the lower road become an **overpass**: the lap is stamped first with
+them left out, the overlay cells under the deck are copied into the
+overpass's own `LowerGround`, and only then is the deck stamped, narrow and
+on top. So the overlay holds the deck there, and `Terrain::cover_height`
+reads the road under it; `ground`, `ground_normal` and `ground_surface` pick
+one or the other by the body's height, as they do over a tunnel, and
+`Terrain::road_height(p, dir)` picks by heading for placing a car or a gate.
+The deck runs on from the crossing as a viaduct for as long as the upper
+stretch stands 5 m or more over the ground (`BRIDGE_DROP`, as for a
+bridge) or over the lower road's cutting, whose banks are taken to rise
+at the stamp's steepest slope from just past its edge - up to `DECK_REACH`
+(800 m) either way. No other structure may be planned there, so without
+it a stretch on a tall fill would be an earth bank the lower road cuts
+through in a slot no wider than its own stamp, a sheer wall either side
+as tall as the fill; and a lower road in a deep cutting would meet the
+upper stretch's corridor beside a short deck in a wall as deep as the
+cutting. The viaduct stands on evenly spaced piers clear of the lower
+road. Under the deck the ground drawn is kept below the slab, and just
+past its footprint (where the ground drawn under it can land a hair
+outside) it is the stamped ground beside it, not the natural ground.
+The lower stretch is an **underpass**, listed so it is kept clear of
+furniture and scenery but with no works of its own. The deck is drawn like
+any bridge, with three pier columns on each side standing 2.25 m clear of
+the lower road's edge; its parapets stand at the deck's height, so a car underneath
+meets none. The ribbon draws the lower carriageway at its own height
+(`ribbon::Kind::Lower`) and shaded under the deck, with the deck's banks
+left out over it. No checkpoint gate stands within reach of either pass
+where they cross, the minimap and the second screen draw the upper stretch
+over the lower (only there, however far the viaduct runs), and the
+chase camera keeps under the soffit. `--structure-stats` lists each crossing
+with `--spawn-at` commands from above, from below, under the deck and
+driving in on each level.
+A crossing never lands in a cave: a figure eight whose crossing would fall in
+a set piece's zone, or under one's landform, is turned down.
+
+**Rock bores and caves.** A tunnel is no longer always lined
+([`src/world/caves/`](../src/world/caves/)). One bored through a cave's
+massif is always built, whatever the structure limits (the planner holds it
+past the start and town clearances, the count and the merges), and gets the
+cave's look: one big chamber, a chain of three or four with rock pillars
+either side of the road, or a chamber with an underground pool beside it -
+lit by lamps (posts along the road, floodlights on the chamber walls) or by
+glowing crystal clusters, by the seed. A natural tunnel at least 60 m long
+with at least 9 m of hill over 70% of it is left as rough unlined rock half
+the time; otherwise it keeps the lining. Few natural tunnels are that long
+and deep: on seeds 1-24, three came out rock.
+
+Inside, a rock bore is a density field in the tunnel's own frame (`s` along,
+`l` across, `y` up from the road), positive in rock: a rounded bore 11-12 m
+either side and 8-9 m high, smoothly unioned with ellipsoid chambers (20-60 m
+wide, 12-30 m high, placed where the hill stands highest over them),
+roughened by two octaves of seeded 3D noise, with pillars stood back in, a
+channel kept open for the road (the carriageway and 0.7 m more, 6 m high),
+the floor below and a ceiling above: the hill's surface less `HILL_REACH` +
+0.6 m, so nothing in the cave is ever within reach of the hill's own layer.
+Each end keeps an 8 m lined stub behind an ordinary portal, and the bore
+flares out of it over 14 m, so the portals are a lined tunnel's and the
+chambers stay out of the thin cover by the mouths.
+
+Everything reads the field. Its slice at 1.2 m over the road, by marching
+squares, is the walls the cars hit - pillars, a low wall round the pool and
+the lamp posts included - and the lining's walls stand only in the stubs. The
+floor beside the road, out to the walls, is stamped into the overlay as dirt
+(`road_class(ROAD_CUT, Dirt)`), and the tunnel's footprint widened to it, so
+`Terrain::ground` still picks the hill above and the floor below across the
+whole chamber; the near terrain (`Structures::cave_floor`) draws the hill
+there, not the stamped floor. The chase camera stays under the bore's own
+headroom. Scenery keeps off the stamped floor, as off any stamp, and
+trackside furniture off the structure as before.
+
+`--structure-stats` prints each tunnel's look and light, a `--spawn-at` from
+inside each chamber and one at a pool, the triangles its mesh takes, and a
+tally by look; on seeds 1-24, 12 tunnels: 3 lined, 3 natural rock bores and
+6 caves (3 single chambers, 2 chains, 1 with a pool), the rock lit by lamps
+in 2 and crystals in 7.
 
 **Walls.** Tunnel linings, portal faces, bridge parapets (run on a little
 along each approach) and the barriers across forks and closed town streets are wall segments the buggy collides
@@ -628,24 +881,25 @@ touched `Terrain::new` or `WorldField` - not in the test.
 
 ## Tooling
 
-- `F4` opens an orthographic top-down field inspector over the whole generated
-  arena, coloured by whichever layer is selected; `Tab` cycles layers. It
+- `F4` opens an orthographic top-down field inspector over the whole baked
+  area, centred on it, coloured by whichever layer is selected; `Tab` cycles layers. It
   bypasses the normal lighting and post-processing chain entirely, since there
   is nothing to light - just raw field data.
 - `--inspect` prints pregeneration timing, the field's content hash, and each
   layer's resolution and extent, alongside the usual course layout, without
   opening a window.
-- `--pregen-bench` times `Terrain::new` (erosion, biomes, route finding,
-  road geometry, settlement siting and pad levelling all run inside it, so
-  this is their combined cost) and prints a total report, for profiling
-  generation without opening a window.
+- `--pregen-bench` times every stage of generation through a progress sink,
+  the sketch and the finish separately, and prints what the sketch says the
+  track will be and the baked area's size and memory, for profiling
+  generation without opening a window. `GEN_THREADS=n` caps the threads
+  generation fans out over, to time it as a phone's spare core or two would.
 - `--road-stats` builds the road network for both cost profiles and prints
   each one's site counts (by kind), edge count, total simplified length,
   average edge cost, and how many overlay cells the corridor stamp wrote
   and how long that took - without opening a window or needing a mesh to
   exist. It also prints a ready-to-paste `--spawn-at` command for the site
   nearest the origin: the road network's sites are scattered across the
-  whole ~4 km arena with no relationship yet to where a course actually
+  whole baked area with no relationship yet to where a course actually
   starts (that's issue #45, "lay the course out on the road network," not
   done yet), so a road can be many hundreds of metres from a normal spawn
   point and easy to never stumble across while just driving.

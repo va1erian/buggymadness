@@ -26,6 +26,10 @@ pub(super) fn build(terrain: &Terrain, lap: &Lap, i: usize, kind: Kind) -> Optio
         Kind::Switchbacks => Shape::Switchbacks {
             tiers: if rng.next_f32() < 0.5 { 4 } else { 5 },
         },
+        Kind::Cave => {
+            let (length, site) = super::cave::site(terrain.seed, terrain.generation().cave_chance)?;
+            return super::cave::build(terrain, lap, i, length, &site);
+        }
     };
     [1.0f32, -1.0]
         .into_iter()
@@ -59,7 +63,7 @@ fn frame(lap: &Lap, i: usize, j: usize, ahead: f32) -> Zone {
 
 /// How good the natural ground under `path` is to build on: lower and
 /// gentler is better, mountains worst.
-fn ground(terrain: &Terrain, path: &[Vec2]) -> f32 {
+pub(super) fn ground(terrain: &Terrain, path: &[Vec2]) -> f32 {
     let (mut steep, mut massif, mut count) = (0.0, 0.0, 0.0);
     for p in path.iter().step_by(4) {
         steep += terrain.steepness(p.x, p.y);
@@ -129,6 +133,7 @@ fn hairpin(terrain: &Terrain, lap: &Lap, i: usize, side: f32, tongue: f32) -> Op
             zone,
             height,
             hairpins: 1,
+            cave: None,
         }),
         town: None,
         path,
@@ -211,6 +216,7 @@ fn corkscrew(terrain: &Terrain, lap: &Lap, i: usize, side: f32, drop: f32) -> Op
             zone,
             height: drop,
             hairpins: 0,
+            cave: None,
         }),
         town: None,
         path,
@@ -292,6 +298,7 @@ fn switchbacks(terrain: &Terrain, lap: &Lap, i: usize, side: f32, tiers: usize) 
             zone,
             height,
             hairpins: tiers - 1,
+            cave: None,
         }),
         town: None,
         path,

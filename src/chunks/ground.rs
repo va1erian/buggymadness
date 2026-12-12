@@ -141,6 +141,11 @@ impl<'a> Ground<'a> {
     ) -> Vertex {
         let x = self.origin_x + column * self.cell;
         let z = self.origin_z + row * self.cell;
+        // A cave's floor is stamped under the hill, and drawn by `civil`:
+        // the terrain draws the hill over it.
+        if self.terrain.structures().cave_floor(Vec2::new(x, z)) {
+            return self.natural_at(column, row);
+        }
         let height = self.terrain.height(x, z);
         let normal = self.terrain.normal(x, z);
         let sky_term = self.sky.sample(column * self.lattice, row * self.lattice);
@@ -257,15 +262,15 @@ impl<'a> Ground<'a> {
         vertex
     }
 
-    /// The natural ground under a stamp - a tunnel's hill, the valley floor
-    /// under a bridge (`ribbon::Kind::Cover`): [`Self::vertex_at`] for open
-    /// ground, reading the ground's own height and normal rather than the
-    /// overlay's.
+    /// The ground drawn under a stamp - a tunnel's hill, the valley floor
+    /// under a bridge, the lower road under an overpass
+    /// (`ribbon::Kind::Cover`): [`Self::vertex_at`] for open ground, reading
+    /// [`Terrain::cover_height`] rather than the stamped height.
     pub(super) fn natural_at(&self, column: f32, row: f32) -> Vertex {
         let x = self.origin_x + column * self.cell;
         let z = self.origin_z + row * self.cell;
-        let height = self.terrain.natural_height(x, z);
-        let normal = self.terrain.natural_normal(x, z);
+        let height = self.terrain.cover_height(x, z);
+        let normal = self.terrain.cover_normal(x, z);
         let grid = ((x / 8.0).floor() + (z / 8.0).floor()) as i32 & 1;
         let tint = if grid == 0 { 1.0 } else { 0.96 };
         let patch = self.terrain.patchiness(x, z);

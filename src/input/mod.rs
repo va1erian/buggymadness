@@ -64,6 +64,11 @@ pub(crate) enum MenuAction {
     Back,
     /// Clears a binding on the options screen; picks a random seed elsewhere.
     Alternate,
+    /// The title's track picker: the page of seeds before or after.
+    PagePrev,
+    PageNext,
+    /// The title's way into the custom generation screen.
+    Custom,
 }
 
 impl MenuAction {
@@ -77,6 +82,9 @@ impl MenuAction {
             // Android's Back key or gesture reads as Back too.
             MenuAction::Back => &[KeyCode::Escape, KeyCode::Back],
             MenuAction::Alternate => &[KeyCode::Tab],
+            MenuAction::PagePrev => &[KeyCode::PageUp],
+            MenuAction::PageNext => &[KeyCode::PageDown],
+            MenuAction::Custom => &[KeyCode::G],
         }
     }
 
@@ -89,6 +97,9 @@ impl MenuAction {
             MenuAction::Confirm => &[PadInput::South, PadInput::Start],
             MenuAction::Back => &[PadInput::East],
             MenuAction::Alternate => &[PadInput::North],
+            MenuAction::PagePrev => &[PadInput::LeftBumper],
+            MenuAction::PageNext => &[PadInput::RightBumper],
+            MenuAction::Custom => &[PadInput::West],
         }
     }
 
@@ -104,6 +115,9 @@ impl MenuAction {
                 MenuAction::Confirm => "ENTER",
                 MenuAction::Back => "ESC",
                 MenuAction::Alternate => "TAB",
+                MenuAction::PagePrev => "PG UP",
+                MenuAction::PageNext => "PG DN",
+                MenuAction::Custom => "G",
             },
         }
     }
@@ -222,6 +236,12 @@ impl Input {
         })
     }
 
+    /// A sideways swipe that ended this frame: 1 for a finger moving left
+    /// (on to what lies to the right), -1 for one moving right.
+    pub(crate) fn swiped(&self) -> Option<i32> {
+        self.touch.swipe()
+    }
+
     /// The fingers on the screen, for drawing the driving pad.
     pub(crate) fn touch(&self) -> &Touch {
         &self.touch
@@ -241,6 +261,12 @@ impl Input {
     /// The next pad connection or disconnection not yet announced.
     pub(crate) fn take_event(&mut self) -> Option<PadEvent> {
         self.events.pop_front()
+    }
+
+    /// Acts as if `device` was the last used - for a tool screenshotting
+    /// another device's layout. It holds until another device is used.
+    pub(crate) fn assume_device(&mut self, device: Device) {
+        self.device = device;
     }
 
     /// The device the player last pressed something on - always the

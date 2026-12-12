@@ -35,6 +35,7 @@ mod tests {
         for (packed, path) in [
             (embedded!("buggy.model"), "assets/models/buggy.model"),
             (embedded!("ground.recipe"), "assets/textures/ground.recipe"),
+            (embedded!("cave.recipe"), "assets/textures/cave.recipe"),
         ] {
             let original = std::fs::read_to_string(path).unwrap();
             assert_eq!(packed.text(), original, "{path}");

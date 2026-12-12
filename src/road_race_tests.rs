@@ -37,7 +37,7 @@ fn drive_lap(seed: u64, seconds: f32) -> (usize, usize, usize, f32) {
 /// minutes.
 #[test]
 fn the_autopilot_can_lap_the_road() {
-    for seed in [42, 4, 8] {
+    for seed in [7, 4, 8] {
         let (taken, total, recoveries, clock) = drive_lap(seed, 300.0);
         assert_eq!(
             taken, total,

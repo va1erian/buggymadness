@@ -6,6 +6,7 @@ use crate::world::OverlayCell;
 
 mod colour;
 mod shading;
+mod sketch;
 
 /// A grid of points spanning several hill wavelengths, used wherever a
 /// test wants "somewhere on the map" rather than one specific spot.
@@ -109,7 +110,9 @@ fn height_only_departs_from_analytic_by_the_alpine_ridge_term_once_residual_is_z
 fn writing_the_residual_changes_height_by_exactly_that_much() {
     let mut terrain = Terrain::new(7);
     zero_residual(&mut terrain);
-    let (x, z) = (12.0, -6.0);
+    let (lo, hi) = terrain.field().bounds();
+    let centre = (lo + hi) * 0.5;
+    let (x, z) = (centre.x + 12.0, centre.y - 6.0);
     let before = terrain.height(x, z);
 
     // Stamp a uniform 2 m rise across the whole grid rather than one cell,

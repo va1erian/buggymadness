@@ -11,7 +11,7 @@ const EDGE: Color = Color::new(1.0, 1.0, 1.0, 0.45);
 
 /// The largest size [`warm_font`] rasterised that is no bigger than `size`,
 /// so a label scaled to the screen does not stall a frame building glyphs.
-fn snap_size(size: f32) -> f32 {
+pub(super) fn snap_size(size: f32) -> f32 {
     FONT_SIZES
         .iter()
         .map(|&s| s as f32)

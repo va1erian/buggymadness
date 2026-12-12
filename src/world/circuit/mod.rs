@@ -9,11 +9,17 @@
 //!
 //! 1. **Shape.** Candidate loops are star-shaped blobs - a circle whose radius
 //!    wobbles with a couple of low harmonics, so no two are the same shape and
-//!    none crosses itself - dropped at seeded spots across the arena.
+//!    none crosses itself - dropped at seeded spots across a 4 km arena. Some
+//!    seeds lay out figure eights instead ([`figure_eight`]), which cross
+//!    themselves exactly once, on a bridge.
 //! 2. **Pre-score.** Each candidate's outline is sampled for what a lap round
 //!    it would cross: open water (bad), steep ground (bad), and how many
 //!    different biome provinces it passes through (good - a lap should be a
-//!    tour, not a few kilometres of one kind of country).
+//!    tour, not a few kilometres of one kind of country). This happens twice:
+//!    first on the analytic terrain and the Worley provinces, before any
+//!    ground is baked, to choose the country the lap will run in ([`scout`]);
+//!    then on the ground baked round it, for that candidate and a few
+//!    variations on it.
 //! 3. **Route.** The best few are routed for real: control points round the
 //!    outline are nudged onto dry, gentle ground and joined in order by the
 //!    same A* solver the network uses, with the ground earlier legs took made
@@ -30,9 +36,8 @@
 use macroquad::math::Vec2;
 
 use super::biomes::ARCHETYPES;
-use super::roads::{
-    self, RoadProfile, RouteCells, EDGE_MARGIN_CELLS, ROUTE_RESOLUTION, ROUTE_SPACING,
-};
+use super::roads::{self, RoadProfile, RouteCells, RouteGrid, EDGE_MARGIN_CELLS, ROUTE_SPACING};
+use super::{Area, GenParams};
 use crate::config::WATER_LEVEL;
 use crate::noise::Rng;
 use crate::route::Route;
@@ -40,10 +45,13 @@ use crate::terrain::Terrain;
 
 mod dirt;
 pub(crate) mod features;
+pub(crate) mod figure_eight;
 mod routing;
+mod scout;
 pub(crate) use dirt::*;
 pub(crate) use features::Zone;
 use routing::*;
+pub(crate) use scout::{scout, Country, Ground};
 
 /// Routing profile for the circuit: the graded road's width and curvature,
 /// with a steeper aversion to grade, since every climb is driven flat out.
@@ -62,12 +70,11 @@ pub(crate) const RACE: RoadProfile = RoadProfile {
 const CANDIDATES: usize = 48;
 /// How many of the best pre-scored candidates are routed for real.
 const ROUTED: usize = 6;
-/// Range of a candidate's base radius, in metres.
+/// Range of a candidate's base radius, in metres, for the default lap
+/// length: scaled by [`GenParams::lap_scale`].
 const RADIUS: (f32, f32) = (340.0, 520.0);
 /// Spacing of a candidate's control points along its outline, in metres.
 const CONTROL_SPACING: f32 = 230.0;
-/// Lap length the scoring prefers, in metres.
-const TARGET_LENGTH: f32 = 3000.0;
 /// How far a control point may move to find better ground, in metres.
 const SNAP_RADIUS: f32 = 64.0;
 /// Ground an earlier leg took is this expensive per metre to a later leg...
@@ -100,9 +107,21 @@ const SKIP_PENALTY: f32 = 4.0;
 
 const SALT: u64 = 0xC1C0_17A0_5EED_0001;
 
+/// How far inside the baked area's edge the built lap must stay, in metres:
+/// clear of the field's fade, where the baked ground gives way to the plain
+/// analytic terrain.
+const LAP_MARGIN: f32 = super::EDGE_FADE + 20.0;
+/// What a step of a leg into [`LAP_MARGIN`] costs per metre: enough that
+/// no leg takes it while any other way round exists.
+const MARGIN_COST: f32 = 400.0;
+
+/// How far inside the baked area's edge a candidate's outline must stay, in
+/// metres: clear of the field's fade, with room for the controls to snap.
+const OUTLINE_MARGIN: f32 = (EDGE_MARGIN_CELLS as f32 + 4.0) * ROUTE_SPACING;
+
 /// A candidate loop's outline: centre plus a radius per angle.
 #[derive(Clone)]
-struct Shape {
+pub(crate) struct Shape {
     centre: Vec2,
     radius: f32,
     /// `(amplitude, harmonic, phase)` terms added to the unit radius.
@@ -146,7 +165,7 @@ pub(crate) fn dominant_biome(terrain: &Terrain, p: Vec2) -> usize {
 /// How many distinct biome provinces a closed polyline passes through, each
 /// counted only if the loop stays in it for at least `min_run` metres at a
 /// stretch. Returned with the number of province *changes* along it.
-pub(crate) fn biome_tour(terrain: &Terrain, points: &[Vec2], min_run: f32) -> (usize, usize) {
+pub(crate) fn biome_tour(ground: &dyn Ground, points: &[Vec2], min_run: f32) -> (usize, usize) {
     let step = 10.0;
     let route = match Route::new(points.to_vec(), true) {
         Some(r) => r,
@@ -155,7 +174,7 @@ pub(crate) fn biome_tour(terrain: &Terrain, points: &[Vec2], min_run: f32) -> (u
     let samples: Vec<usize> = (0..)
         .map(|i| i as f32 * step)
         .take_while(|&s| s < route.length())
-        .map(|s| dominant_biome(terrain, route.at(s).0))
+        .map(|s| ground.biome(route.at(s).0))
         .collect();
     // Run-length encode, cyclically.
     let mut runs: Vec<(usize, f32)> = Vec::new();
@@ -180,30 +199,35 @@ pub(crate) fn biome_tour(terrain: &Terrain, points: &[Vec2], min_run: f32) -> (u
     (seen.iter().filter(|&&s| s).count(), changes)
 }
 
-/// Cheap score of a candidate's outline - higher is better. `None` if it
-/// strays outside the area the routing grid can reach.
-fn prescore(terrain: &Terrain, shape: &Shape) -> Option<f32> {
-    let half = (ROUTE_RESOLUTION as f32 / 2.0 - EDGE_MARGIN_CELLS as f32 - 4.0) * ROUTE_SPACING;
-    let outline = shape.outline(240);
+/// Cheap score of a candidate's outline over `ground` - higher is better.
+/// `None` if it strays outside the part of `area` the routing grid can reach.
+fn prescore(ground: &dyn Ground, area: Area, shape: &Shape) -> Option<f32> {
+    prescore_outline(ground, area, &shape.outline(240))
+}
+
+/// [`prescore`], of any closed outline.
+fn prescore_outline(ground: &dyn Ground, area: Area, outline: &[Vec2]) -> Option<f32> {
+    let half = area.half_extent - OUTLINE_MARGIN;
     let mut wet = 0usize;
     let mut steep = 0.0f32;
     let mut mountain = 0.0f32;
-    for p in &outline {
-        if p.x.abs() > half || p.y.abs() > half {
+    for &p in outline {
+        let d = (p - area.centre).abs();
+        if d.x > half || d.y > half {
             return None;
         }
-        if terrain.height(p.x, p.y) < WATER_LEVEL + 0.5 {
+        if ground.height(p) < WATER_LEVEL + 0.5 {
             wet += 1;
         }
-        steep += terrain.steepness(p.x, p.y);
-        mountain += terrain.field().massif_at(p.x, p.y);
+        steep += ground.steepness(p);
+        mountain += ground.massif(p);
     }
     let wet = wet as f32 / outline.len() as f32;
     let steep = steep / outline.len() as f32;
     // A lap over a massif cannot hold the race grade, and the outline's own
     // slope samples miss it on the gentle uplift below the ridges.
     let mountain = mountain / outline.len() as f32;
-    let (biomes, changes) = biome_tour(terrain, &outline, 120.0);
+    let (biomes, changes) = biome_tour(ground, outline, 120.0);
     Some(
         biomes as f32 * 3.0 + changes.min(8) as f32 * 0.5
             - wet * 40.0
@@ -212,11 +236,19 @@ fn prescore(terrain: &Terrain, shape: &Shape) -> Option<f32> {
     )
 }
 
-fn random_shape(rng: &mut Rng) -> Shape {
-    let radius = rng.range(RADIUS.0, RADIUS.1);
-    let reach = (ROUTE_RESOLUTION as f32 / 2.0 - EDGE_MARGIN_CELLS as f32 - 8.0) * ROUTE_SPACING
+/// A seeded candidate somewhere in the 4 km arena round the origin the
+/// circuit is scouted over, sized `lap_scale` times the default.
+fn random_shape(rng: &mut Rng, lap_scale: f32) -> Shape {
+    let radius = rng.range(RADIUS.0 * lap_scale, RADIUS.1 * lap_scale);
+    let reach = Area::DEFAULT.half_extent
+        - (EDGE_MARGIN_CELLS as f32 + 8.0) * ROUTE_SPACING
         - radius * 1.45;
     let centre = Vec2::new(rng.range(-reach, reach), rng.range(-reach, reach));
+    random_outline(rng, centre, radius)
+}
+
+/// A seeded outline of `radius` round `centre`.
+fn random_outline(rng: &mut Rng, centre: Vec2, radius: f32) -> Shape {
     // Keep the summed wobble under ~0.45 so the radius never collapses and
     // the outline stays star-shaped (cannot cross itself).
     let wobble = [
@@ -250,6 +282,11 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
     let Some(route) = Route::new(points.to_vec(), true) else {
         return f32::NEG_INFINITY;
     };
+    score_lap(terrain, points, &route, route.closest_approach())
+}
+
+/// [`final_score`], given how close two separate stretches of it come.
+fn score_lap(terrain: &Terrain, points: &[Vec2], route: &Route, approach: f32) -> f32 {
     let length = route.length();
     let (biomes, changes) = biome_tour(terrain, points, TOUR_MIN_RUN);
     let mut wet = 0.0;
@@ -261,7 +298,6 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
         }
         s += 5.0;
     }
-    let approach = route.closest_approach();
     let mut score = biomes as f32 * 3.0 + changes.min(10) as f32 * 0.4;
     // A lap is meant to be a tour. Provinces kilometres across make one
     // that stays in a single country far easier to find, so touring three
@@ -269,9 +305,11 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
     if biomes >= TOUR_BIOMES {
         score += TOUR_BONUS;
     }
-    score -= (length - TARGET_LENGTH).abs() / 400.0;
-    // A lap much past 4 km is a slog, whatever it passes through.
-    score -= ((length - 4000.0).max(0.0) / 250.0).powi(2);
+    // The lap length the params ask for; and a lap much past 4 km (at the
+    // default length) is a slog, whatever it passes through.
+    let params = terrain.generation();
+    score -= (length - params.lap_length).abs() / 400.0;
+    score -= ((length - 4000.0 * params.lap_scale()).max(0.0) / 250.0).powi(2);
     score -= wet / 25.0;
     if approach < 60.0 {
         score -= (60.0 - approach) * 0.4;
@@ -283,12 +321,20 @@ pub(crate) fn final_score(terrain: &Terrain, points: &[Vec2]) -> f32 {
 }
 
 /// The circuit's centreline as an unclosed loop of points (the last joins
-/// back to the first), or `None` if no candidate could be routed.
-pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
-    let mut rng = Rng::new(terrain.seed ^ SALT);
-    let mut shapes: Vec<(f32, Shape)> = (0..CANDIDATES)
-        .map(|_| random_shape(&mut rng))
-        .filter_map(|shape| prescore(terrain, &shape).map(|s| (s, shape)))
+/// back to the first), or `None` if no candidate could be routed: the best of
+/// `country`'s candidates that fit in the baked area, judged on the ground
+/// baked there. A country scouted for a figure eight routes only its eights
+/// ([`figure_eight`]): should none build, the seed moves on to the countries
+/// scouted for blobs, as one that never drew an eight would.
+pub(crate) fn generate(terrain: &Terrain, country: &Country) -> Option<Vec<Vec2>> {
+    if !country.eights.is_empty() {
+        return figure_eight::generate(terrain, &country.eights);
+    }
+    let area = terrain.field().area();
+    let mut shapes: Vec<(f32, Shape)> = country
+        .shapes
+        .iter()
+        .filter_map(|shape| prescore(terrain, area, shape).map(|s| (s, shape.clone())))
         .collect();
     shapes.sort_by(|a, b| b.0.total_cmp(&a.0));
 
@@ -301,16 +347,24 @@ pub(crate) fn generate(terrain: &Terrain) -> Option<Vec<Vec2>> {
     let cells = &cells;
     let mut best: Option<Routed> = None;
     for (round, batch) in shapes.chunks(ROUTED).enumerate() {
-        let scored: Vec<Option<Routed>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|(_, shape)| scope.spawn(move || route_and_score(terrain, cells, shape)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().expect("circuit routing thread panicked"))
-                .collect()
-        });
+        let threads = crate::world::generation_threads();
+        let scored: Vec<Option<Routed>> = batch
+            .chunks(threads)
+            .flat_map(|part| {
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = part
+                        .iter()
+                        .map(|(_, shape)| {
+                            scope.spawn(move || route_and_score(terrain, cells, shape))
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().expect("circuit routing thread panicked"))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
         for routed in scored.into_iter().flatten() {
             if best.as_ref().is_none_or(|b| routed.score > b.score) {
                 best = Some(routed);
@@ -345,6 +399,12 @@ fn route_and_score(terrain: &Terrain, cells: &RouteCells, shape: &Shape) -> Opti
         .iter()
         .map(|s| s.pos)
         .collect();
+    if built
+        .iter()
+        .any(|&p| !terrain.field().inside(p, LAP_MARGIN))
+    {
+        return None;
+    }
     let approach = Route::new(built.clone(), true)?.closest_approach();
     if approach < MIN_APPROACH || sharpest_turn(&built) > RACE.max_curvature * MAX_KINK {
         return None;

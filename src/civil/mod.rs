@@ -16,11 +16,14 @@ use crate::townscape::Batcher;
 use crate::world::road_geometry::CrossSection;
 
 mod bridge;
+mod cave;
 mod closure;
 mod jump;
 #[cfg(test)]
 mod tests;
 mod tunnel;
+
+pub(crate) use cave::budget as cave_budget;
 
 const CONCRETE: Vec3 = Vec3::new(0.60, 0.58, 0.55);
 const STONE: Vec3 = Vec3::new(0.52, 0.49, 0.44);
@@ -34,8 +37,14 @@ const AMBER: Vec3 = Vec3::new(1.0, 0.62, 0.12);
 pub(crate) fn build(batch: &mut Batcher, terrain: &Terrain) {
     let structures = terrain.structures();
     for structure in &structures.list {
+        if structure.is_underpass() {
+            // Its deck and piers are its overpass's.
+            continue;
+        }
         if structure.is_tunnel() {
             tunnel::build(batch, terrain, structure);
+            batch.flush();
+            cave::build(batch, structure);
         } else if structure.is_jump() {
             jump::build(batch, terrain, structure);
         } else {

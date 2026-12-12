@@ -114,9 +114,12 @@ impl ChaseCamera {
         self.position = damp(self.position, target_position, 6.0, dt);
         self.look_at = damp(self.look_at, target_look, 12.0, dt);
 
-        // Never let the ground clip through the lens.
+        // Never let the ground clip through the lens - the ground on the
+        // car's own level, so a lens swung up under a deck the car drives
+        // beneath is not lifted onto the deck.
         let (x, z) = (self.position.x, self.position.z);
-        let floor = terrain.ground(x, z, self.position.y) + 1.2;
+        let level = self.position.y.min(vehicle.pos.y + 2.0);
+        let floor = terrain.ground(x, z, level) + 1.2;
         if self.position.y < floor {
             self.position.y = floor;
         }
@@ -133,6 +136,10 @@ impl ChaseCamera {
             self.position.x = inside.x;
             self.position.z = inside.y;
             self.position.y = self.position.y.min(crown - 1.0).max(floor);
+        }
+        // Nor, under a deck, the slab.
+        if let Some(soffit) = terrain.structures().under_deck(at, vehicle.pos.y) {
+            self.position.y = self.position.y.min(soffit - 0.8).max(floor);
         }
 
         let speed_factor = (vehicle.speed() / 45.0).clamp(0.0, 1.0);

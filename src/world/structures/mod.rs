@@ -45,6 +45,9 @@ use super::road_geometry::CrossSection;
 use crate::config::WATER_LEVEL;
 use crate::terrain::Terrain;
 
+mod crossing;
+#[cfg(test)]
+mod crossing_tests;
 pub(crate) mod forks;
 mod plan;
 #[cfg(test)]
@@ -55,8 +58,9 @@ mod structure;
 mod tests;
 mod walls;
 
+pub(crate) use crossing::LowerGround;
 pub(crate) use forks::Fork;
-pub(crate) use plan::{plan, JUMP_MAX_GAP};
+pub(crate) use plan::{plan, JUMP_MAX_GAP, START_CLEAR};
 pub(crate) use structure::Structure;
 pub(crate) use walls::{Wall, Walls};
 
@@ -89,6 +93,12 @@ pub(crate) enum Kind {
     },
     /// Over a narrow river: ramps either side of an open gap.
     Jump,
+    /// Where the lap crosses itself: the deck carrying the upper stretch
+    /// over the lower ([`crossing`]).
+    Overpass,
+    /// The lower stretch's ramps down under an [`Kind::Overpass`]: nothing is
+    /// built on it, but nothing else either.
+    Underpass,
 }
 
 /// Everything built along the circuit besides the road itself.
@@ -114,9 +124,10 @@ impl Structures {
     pub(crate) fn build_walls(&mut self) {
         let mut walls = Walls::default();
         for structure in &self.list {
-            if structure.is_jump() {
+            if structure.is_jump() || structure.is_underpass() {
                 // Open to the air either side: the ramps' faces stop
-                // nothing that is not already falling into the river.
+                // nothing that is not already falling into the river, and
+                // an underpass's walls are its overpass's piers.
                 continue;
             }
             let (rise, below) = if structure.is_tunnel() {
@@ -124,7 +135,18 @@ impl Structures {
             } else {
                 (1.2, DECK_DEPTH + 1.0)
             };
-            for pair in structure.sections.windows(2) {
+            // A rock bore's walls are its own; the lining's stand only in
+            // its stubs.
+            let lined = crate::world::caves::lined_strips(structure);
+            for &wall in structure.cave.iter().flat_map(|c| &c.walls) {
+                walls.push(wall);
+            }
+            for (pair, _) in structure
+                .sections
+                .windows(2)
+                .zip(&lined)
+                .filter(|(_, &l)| l)
+            {
                 let (a, b) = (&pair[0], &pair[1]);
                 for side in [-1.0f32, 1.0] {
                     walls.push(Wall {
@@ -167,6 +189,7 @@ impl Structures {
                 }
             }
         }
+        self.pier_walls(&mut walls);
         for fork in self.closures() {
             let c = fork.closure();
             // Out across the verges, which may fall or climb as steeply as
@@ -239,7 +262,14 @@ impl Structures {
             }
             let limit = HALF_WIDTH - inset;
             let pull = at.lateral - at.lateral.clamp(-limit, limit);
-            return Some((at.height + TUNNEL_CLEAR, p - at.normal * pull));
+            let clear = tunnel.cave.as_ref().map_or(TUNNEL_CLEAR, |c| {
+                if c.inside(at.s) > 0.0 {
+                    c.clear_at(at.s)
+                } else {
+                    TUNNEL_CLEAR
+                }
+            });
+            return Some((at.height + clear, p - at.normal * pull));
         }
         None
     }
@@ -249,7 +279,22 @@ impl Structures {
     /// so there are two to stand on - the bore's floor and the hill over it,
     /// the deck and the valley floor under it.
     pub(crate) fn footprint(&self, p: Vec2) -> Option<&Structure> {
-        self.list.iter().find(|s| s.footprint(p).is_some())
+        // An underpass is the one stamped ground there: its overpass's
+        // footprint is where the two levels are.
+        self.list
+            .iter()
+            .find(|s| !s.is_underpass() && s.footprint(p).is_some())
+    }
+
+    /// Whether `p` is on a cave's floor beside its road, where the ground
+    /// stamped is the cavern's floor under the hill - drawn by
+    /// [`crate::civil`], not the terrain.
+    pub(crate) fn cave_floor(&self, p: Vec2) -> bool {
+        self.list.iter().any(|s| {
+            s.cave.is_some()
+                && s.footprint(p)
+                    .is_some_and(|at| at.lateral.abs() > at.extent - 0.5)
+        })
     }
 
     /// Whether `p`, a point on the circuit, is on a tunnel or a bridge (or

@@ -13,6 +13,8 @@
 //!   Worley F1 with a shade per stone), `a` cracks (Worley F2 - F1 edges).
 //! - **rock** - `r` horizontal strata, `g` asphalt aggregate, `b` sand ripples,
 //!   `a` large stains.
+//! - **cave** - miniscent's own rock, for cave walls: `r` its height (which
+//!   its colour follows), `g` broad lumps, `b` fine grain, `a` ridges.
 //!
 //! Each texture is a plain-text recipe, as in miniscent, in
 //! `assets/textures/*.recipe` - see [`recipe`] for the language. The recipes
@@ -144,9 +146,10 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// The recipes built into the executable, compressed, by name.
-const BUILT_IN: [(&str, Embedded); 2] = [
+const BUILT_IN: [(&str, Embedded); 3] = [
     ("ground", embedded!("ground.recipe")),
     ("rock", embedded!("rock.recipe")),
+    ("cave", embedded!("cave.recipe")),
 ];
 
 /// The recipe called `name`: `assets/textures/<name>.recipe` from the
@@ -216,6 +219,7 @@ fn bake(recipe: &Recipe) -> Vec<u8> {
 pub struct DetailTextures {
     pub ground: Texture2D,
     pub rock: Texture2D,
+    pub cave: Texture2D,
 }
 
 /// Uploads RGBA8 `bytes`, `size` texels square, as a mipmapped, repeating
@@ -244,11 +248,11 @@ fn upload(bytes: &[u8], size: usize) -> Texture2D {
 
 impl DetailTextures {
     pub fn bake() -> Self {
-        let [ground, rock] = ["ground", "rock"].map(|name| {
+        let [ground, rock, cave] = ["ground", "rock", "cave"].map(|name| {
             let recipe = load(name);
             upload(&bake(&recipe), recipe.size)
         });
-        Self { ground, rock }
+        Self { ground, rock, cave }
     }
 }
 

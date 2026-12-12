@@ -242,6 +242,7 @@ impl Renderer {
         world.set_texture("shadow_map", self.shadow_map.texture.clone());
         world.set_texture("ground_tex", self.detail.ground.clone());
         world.set_texture("rock_tex", self.detail.rock.clone());
+        world.set_texture("cave_tex", self.detail.cave.clone());
         world.set_uniform("track_start", self.track_start);
         world.set_uniform("track_grid", self.track_grid);
         world.set_uniform("far_cut", Vec4::ZERO);

@@ -31,13 +31,15 @@ that matters:
   [miniscent](https://github.com/va1erian/miniscent) texture generator:
   each texture is a plain-text recipe
   ([`assets/textures/ground.recipe`](../assets/textures/ground.recipe),
-  [`rock.recipe`](../assets/textures/rock.recipe)) that stacks tiling
+  [`rock.recipe`](../assets/textures/rock.recipe),
+  [`cave.recipe`](../assets/textures/cave.recipe)) that stacks tiling
   operators (gradient fBm, ridged and stretched noise, Worley F1, cell edges
   and per-cell shade, warps, remaps and merges), interpreted by
   [`src/texgen/recipe.rs`](../src/texgen/recipe.rs), whose module doc lists
   the language. They bake into two 256x256 RGBA textures at start-up - *ground* (soil grain, grass tufts,
   pebbles, dried-mud cracks) and *rock* (strata, asphalt aggregate, sand
-  ripples, stains) - uploaded mipmapped with repeat wrapping. The world shader
+  ripples, stains) - and a 128x128 *cave* one (see "Caves and rock bores"),
+  uploaded mipmapped with repeat wrapping. The world shader
   mixes channels per material: grass, bare earth, sand (the dune archetype's
   weight rides in the vertex's material code), rock strata projected from the
   side on steep faces, gravel on network roads, the circuit's asphalt grain
@@ -320,6 +322,15 @@ that matters:
   water streaks downstream where the river runs fast or falls, and laps at
   its banks; the strip fades out where a river meets a lake or the river it
   joins, whose own surface carries on.
+
+  A cave's **underground pool** (`gfx::pools`) is drawn by the same shader,
+  batched in with the river tiles: a grid over its basin at the water's
+  level, with the basin's floor baked into each vertex as a river's bed is.
+  Its vertices set `normal.y` (zero on a river) as an underground flag: the
+  shader then reflects no sky, takes no sun glint and almost no foam, runs
+  its ripples on a clock about a tenth as fast, darkens the water's body and
+  draws it near opaque - a still black pool, not a mirror of a sky nobody
+  can see.
 - **Depth** - the scene target's depth buffer is 24-bit on desktop
   (`gfx::targets::deepen_scene_depth`). macroquad makes a 16-bit one, which
   between a 1 m near plane and a far plane kilometres out resolves only
@@ -340,6 +351,58 @@ Terrain is that same layered function everywhere - analytic base, baked
 residual, ridge term (see [World generation](world-generation.md)) - never a
 stored heightmap. The physics samples exactly what the renderer tessellates, so
 what you drive on is exactly what you see.
+
+## Caves and rock bores
+
+A rock bore or a cave ([`src/civil/cave/`](../src/civil/cave/)) is meshed
+from its density field (see [World generation](world-generation.md)) by
+**surface nets** on a grid that follows the tunnel - 3 m along, 2.5 m across
+and up, mapped through the tunnel's own sections, so a curving bore needs no
+world-aligned box round it. Each cell the surface crosses gets one vertex
+(the mean of its edge crossings) with the field's gradient as a smooth
+normal, and each crossed grid edge one quad, turned to face the open. It is
+emitted in slabs of ten cells along, so a long cave never outgrows a mesh's
+`u16` indices, and batched with the other civil works (`townscape::Batcher`),
+so it is culled and drawn with them: a cave on seeds 1-24 is 7-10k
+triangles with its fittings, in one mesh (one draw call); `--structure-stats`
+prints each one's count. `VSYNC=0 PERF_LOG=1` standing in a middle chamber
+(seed 16's, before staged generation changed every seed's world): draw
+1.32 ms against 1.09 ms for
+the build before caves at the same spot (inside the hill then), about 400
+against 475 fps; `--render-bench` on seeds 1000 and 16, whose stops see no
+cave, is unchanged (2.1-2.3 ms either build, alternated twice).
+
+There are no dynamic lights, so the light is baked. Lamp posts, floodlights
+and crystal clusters (glowing boxes) each count as a light; every vertex of
+the rock sums their colour over `1 + (d / reach)^2`, compresses the total
+(`1 - e^-x`, so a wall a dozen crystals reach is lit, not blown out) and
+carries it as a part-emissive colour: `normal.w` between 0 and 1 is how much
+of a vertex's own colour the world shader mixes over its lit one, the same
+flag a fully emissive lamp sets to 1. Its baked sky is 0.08 inside and 0.4 in
+the lined stubs (the lining's own), and its sun 0, so no daylight reaches in;
+the road through it keeps the tunnel's shade by arc length as before.
+
+The rock - walls, floor, pillars - is textured with miniscent's own rock
+material, the one its voxel caves are carved in (`assets/textures/rock.mst`
+there), ported to a recipe here as
+[`cave.recipe`](../assets/textures/cave.recipe): two scales of noise and
+ridges through them make a height, which its colour follows (miniscent's
+`0.3..0.65` grey ramp, warmed). miniscent lights it through a normal map;
+the light baked in a cave has no direction, so the recipe bakes relief
+instead: the broad lumps (three octaves, not the ridges' creases or the
+finest octaves, which lit only hatched it like fur) lit from above, by
+`warp`ing two texels up. Surface nets have no UVs, so `shaders::cave`
+projects the texture along the three world axes (4.5 m a tile) and blends
+them by the normal, sharpened - in world space, so slabs meet with no seam.
+Up a wall, the texture's `v` is world up, so the relief there reads as lit
+from above; floors and roofs take the height's shading alone. Its factor,
+about 1 on average, multiplies both the rock's colour and the lamp light
+baked into it (otherwise the emissive mix would show the flat vertex colour
+wherever a lamp reaches). The rock asks for it with a baked sun visibility
+of -1, which the shader reads back as 0. Three taps per rock pixel: standing
+in seed 19's middle chamber, `VSYNC=0 PERF_LOG=1`, five pairs alternated,
+the median frame was 2.21 ms before and 2.27 ms after, inside the 1.9-2.4 ms
+the runs spread over (one run with it hit 2.9 ms).
 
 ## The second screen's course map
 

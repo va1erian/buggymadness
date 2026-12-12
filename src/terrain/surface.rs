@@ -247,7 +247,7 @@ impl Terrain {
     /// lookups per vertex to buy that same smoothness here.
     ///
     /// The third element fades from `1.0` deep inside the grid to `0.0` at
-    /// its edge (see [`edge_fade`]) rather than jumping straight from "full
+    /// its edge (see [`crate::world::edge_fade`]) rather than jumping straight from "full
     /// tint" to `None` the instant `index_at` runs out of grid - the same
     /// reasoning as [`Self::alpine_ridge_term`]'s fade, for the same reason:
     /// nothing rendered far enough to see that jump before the far terrain
@@ -273,7 +273,7 @@ impl Terrain {
         color /= total_weight;
         moisture /= total_weight;
 
-        let fade = edge_fade(biome.half_extent(), x, z);
+        let fade = biome.fade(x, z);
         Some((color, moisture, fade))
     }
 }

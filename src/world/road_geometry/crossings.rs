@@ -82,7 +82,8 @@ pub(crate) fn river_crossings(terrain: &Terrain, xz: &[Vec2]) -> Vec<Crossing> {
         i += 1;
         let span = |a: usize, b: usize| ((b + n - a) % n) as f32 * RESAMPLE_STEP;
         // Not where a river meets a lake: its water spreads there.
-        let jumpable = span(first, last) + 2.0 * WET_MARGIN <= JUMP_MAX_GAP - 5.0
+        let jumpable = terrain.generation().jumps
+            && span(first, last) + 2.0 * WET_MARGIN <= JUMP_MAX_GAP - 5.0
             && highest > crate::config::WATER_LEVEL + 0.5
             && straight(xz, first, last);
         let clearance = if jumpable {

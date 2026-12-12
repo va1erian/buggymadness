@@ -18,6 +18,10 @@ pub(crate) fn geom_stats(seed: u64) {
     let terrain = Terrain::new(seed);
     let sun = gfx::sun_direction(34.0, 63.0);
     let tuning = Tuning::load();
+    // Centred on the baked area, which holds the lap.
+    let (lo, hi) = terrain.field().bounds();
+    let centre = (lo + hi) * 0.5;
+    let centre = Vec3::new(centre.x, 0.0, centre.y);
 
     let near_spec = ChunkSpec::lod0_tuned(
         tuning.near_view_radius.round() as i32,
@@ -25,7 +29,7 @@ pub(crate) fn geom_stats(seed: u64) {
     )
     .with_trees(tuning.tree_radius());
     let mut near = ChunkCache::with_spec(terrain.seed, sun, near_spec);
-    near.prime(&terrain, Vec3::ZERO, sun);
+    near.prime(&terrain, centre, sun);
 
     let far_spec = ChunkSpec::lod1_tuned(
         tuning.far_view_radius.round() as i32,
@@ -35,7 +39,7 @@ pub(crate) fn geom_stats(seed: u64) {
     )
     .with_trees(tuning.tree_radius());
     let mut far = ChunkCache::with_spec(terrain.seed, sun, far_spec);
-    far.prime(&terrain, Vec3::ZERO, sun);
+    far.prime(&terrain, centre, sun);
 
     println!("geometry stats for seed {seed}");
     // Per-LOD level, not just a combined total: the near and far rings carry

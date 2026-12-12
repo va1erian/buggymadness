@@ -125,6 +125,21 @@ pub(crate) struct Touch {
     /// Fingers that came down this frame.
     fresh: Vec<Point>,
     stick: Option<Stick>,
+    /// Where each finger on the glass came down.
+    starts: Vec<(u64, Vec2)>,
+    /// A sideways swipe finished this frame - see [`swipe_of`].
+    swipe: Option<i32>,
+}
+
+/// A swipe this far sideways, in 720-line pixels (see [`ui_scale`]), pages.
+const SWIPE_MIN: f32 = 90.0;
+
+/// Whether a finger that came down at `from` and lifted at `to` swiped
+/// sideways: at least `min` across and mostly across rather than down.
+/// 1 for a finger moving left - on to what lies to the right - -1 for right.
+pub(crate) fn swipe_of(from: Vec2, to: Vec2, min: f32) -> Option<i32> {
+    let d = to - from;
+    (d.x.abs() >= min && d.x.abs() > d.y.abs() * 2.0).then_some(if d.x < 0.0 { 1 } else { -1 })
 }
 
 /// Whether a touch is still on the glass.
@@ -152,12 +167,35 @@ impl Touch {
         let points = touches();
         self.fresh = new_touches(&self.points, &points);
         self.points = points;
+        for t in &self.fresh {
+            self.starts.retain(|(id, _)| *id != t.id);
+            self.starts.push((t.id, t.position));
+        }
+        let min = SWIPE_MIN * ui_scale(macroquad::window::screen_height());
+        self.swipe = None;
+        let points = &self.points;
+        let mut swipe = None;
+        self.starts
+            .retain(|&(id, from)| match points.iter().find(|t| t.id == id) {
+                Some(t) if is_down(t) => true,
+                Some(t) => {
+                    swipe = swipe.or(swipe_of(from, t.position, min));
+                    false
+                }
+                None => false,
+            });
+        self.swipe = swipe;
         if let Some(stick) = &mut self.stick {
             match self.points.iter().find(|t| t.id == stick.id) {
                 Some(t) if is_down(t) => stick.at = t.position,
                 _ => self.stick = None,
             }
         }
+    }
+
+    /// The sideways swipe that ended this frame, if one did.
+    pub(crate) fn swipe(&self) -> Option<i32> {
+        self.swipe
     }
 
     /// Whether any finger came down this frame - the cue to show the touch
@@ -260,6 +298,16 @@ mod tests {
             new_touches(&lifted, &[point(0, TouchPhase::Moved)]).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_long_sideways_drag_is_a_swipe_and_a_tap_is_not() {
+        let at = |x: f32, y: f32| Vec2::new(x, y);
+        assert_eq!(swipe_of(at(500.0, 300.0), at(300.0, 320.0), 90.0), Some(1));
+        assert_eq!(swipe_of(at(300.0, 300.0), at(500.0, 280.0), 90.0), Some(-1));
+        assert_eq!(swipe_of(at(300.0, 300.0), at(305.0, 302.0), 90.0), None);
+        // Mostly down is a scroll, not a page.
+        assert_eq!(swipe_of(at(300.0, 300.0), at(400.0, 500.0), 90.0), None);
     }
 
     #[test]

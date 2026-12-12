@@ -42,6 +42,7 @@ impl Game {
             Screen::Racing => self.update_race(dt),
             Screen::Results => self.update_results(),
             Screen::Options => self.update_options(),
+            Screen::Generation => self.update_generation(),
         }
 
         // The camera and the dust keep living even when the race does not. Both
@@ -375,7 +376,7 @@ impl Game {
         self.final_position = self.race_position().filter(|&(_, field)| field > 1);
         self.new_record = self
             .records
-            .submit(self.seed, self.terrain.scale(), self.clock);
+            .submit(self.seed, &self.terrain.spec(), self.clock);
         self.screen = Screen::Results;
     }
 
