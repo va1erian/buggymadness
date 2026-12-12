@@ -9,6 +9,7 @@
 //! the circuit's edge across the side road's mouth.
 
 use super::*;
+use crate::props::Shape;
 use crate::world::structures::{Fork, HALF_WIDTH};
 
 /// Barrier boards across the carriageway, and the width of each.
@@ -22,6 +23,12 @@ const PLANKS: [f32; 2] = [0.55, 1.0];
 const SIGN_LEAD: f32 = 3.5;
 const CONE: Vec3 = Vec3::new(0.96, 0.38, 0.06);
 const PLATE: Vec3 = Vec3::new(0.45, 0.46, 0.47);
+/// A traffic cone: its weighted base, and a box round its body.
+const CONE_MASS: f32 = 4.0;
+const CONE_SHAPE: [Shape; 2] = [
+    Shape::new(Vec3::new(0.0, 0.03, 0.0), Vec3::new(0.22, 0.03, 0.22)),
+    Shape::new(Vec3::new(0.0, 0.38, 0.0), Vec3::new(0.11, 0.34, 0.11)),
+];
 
 pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, fork: &Fork) {
     let c = fork.closure();
@@ -147,21 +154,29 @@ pub(super) fn build(batch: &mut Batcher, terrain: &Terrain, fork: &Fork) {
     // Cones across the mouth.
     for &p in &fork.cones {
         let y = ground(p);
-        let builder = batch.next(lift(p, y));
-        oriented_box(
-            builder,
-            lift(p, y + 0.02),
-            facing,
-            Vec3::new(0.22, 0.02, 0.22),
-            Vec3::splat(0.08),
-        );
-        builder.limb(lift(p, y + 0.04), lift(p, y + 0.74), 0.17, 0.03, CONE);
-        builder.limb(
-            lift(p, y + 0.33),
-            lift(p, y + 0.47),
-            0.118,
-            0.092,
-            SIGN_WHITE,
+        // A car knocks it flying - see `crate::props`.
+        batch.props.add(
+            lift(p, y),
+            Quat::IDENTITY,
+            CONE_MASS,
+            &CONE_SHAPE,
+            |builder| {
+                oriented_box(
+                    builder,
+                    lift(p, y + 0.02),
+                    facing,
+                    Vec3::new(0.22, 0.02, 0.22),
+                    Vec3::splat(0.08),
+                );
+                builder.limb(lift(p, y + 0.04), lift(p, y + 0.74), 0.17, 0.03, CONE);
+                builder.limb(
+                    lift(p, y + 0.33),
+                    lift(p, y + 0.47),
+                    0.118,
+                    0.092,
+                    SIGN_WHITE,
+                );
+            },
         );
     }
 }

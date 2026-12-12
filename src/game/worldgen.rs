@@ -11,6 +11,7 @@ use crate::effects::Dust;
 use crate::hud::Fonts;
 use crate::input::{Bindings, Input};
 use crate::loading::Progress;
+use crate::props::Props;
 use crate::records::Records;
 use crate::terrain::Terrain;
 use crate::tuning::Tuning;
@@ -27,6 +28,7 @@ pub(crate) struct World {
     course: Course,
     trackside: trackside::Trackside,
     townscape: townscape::Townscape,
+    props: Props,
     near: ChunkCache,
     far: ChunkCache,
 }
@@ -87,8 +89,13 @@ fn finish_world(
     let progress = loading::Screen;
     progress.stage(loading::COURSE);
     let course = Course::generate(&terrain);
-    let trackside = trackside::Trackside::build(&course, &terrain);
-    let townscape = townscape::Townscape::build(&terrain);
+    let mut trackside = trackside::Trackside::build(&course, &terrain);
+    let mut townscape = townscape::Townscape::build(&terrain);
+    let props = Props::new(
+        townscape.take_props(),
+        trackside.take_props(),
+        townscape.lights().to_vec(),
+    );
     progress.stage(loading::MESHING);
     near.prime_with(&terrain, course.start, sun, &|f| progress.within(f * 0.8));
     far.prime_with(&terrain, course.start, sun, &|f| {
@@ -100,6 +107,7 @@ fn finish_world(
         course,
         trackside,
         townscape,
+        props,
         near,
         far,
     }
@@ -160,6 +168,7 @@ impl Game {
             course,
             trackside,
             townscape,
+            props,
             near: mut chunks,
             far: mut chunks_far,
         } = world;
@@ -180,6 +189,7 @@ impl Game {
             chunks,
             trackside,
             townscape,
+            props,
             in_town: None,
             chunks_far,
             dust: Dust::new(),
@@ -238,6 +248,7 @@ impl Game {
         if seed == self.seed && self.terrain.spec() == spec {
             self.course = Course::generate(&self.terrain);
             self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
+            self.props.replace_trackside(self.trackside.take_props());
             self.prime_start();
             self.begin_race(preview);
             return;
@@ -293,6 +304,7 @@ impl Game {
         self.course = world.course;
         self.trackside = world.trackside;
         self.townscape = world.townscape;
+        self.props = world.props;
         self.renderer.forget_lamps();
         self.chunks = world.near;
         self.chunks.enable_gpu();
@@ -309,6 +321,7 @@ impl Game {
         self.vehicle = Vehicle::new(self.course.start, self.course.start_heading);
         self.camera.snap(&self.vehicle);
         self.dust.clear();
+        self.props.reset();
         self.cpu_drivers.clear();
         self.sync_cpu_drivers();
         self.paint_track();

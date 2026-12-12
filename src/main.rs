@@ -40,6 +40,7 @@ mod noise;
 mod perf;
 mod picker;
 mod pregen;
+mod props;
 mod racesim;
 mod records;
 mod render;

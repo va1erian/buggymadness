@@ -69,6 +69,9 @@ pub(crate) struct Game {
     /// Every building and street of the towns the circuit runs through -
     /// see [`townscape`].
     townscape: townscape::Townscape,
+    /// The posts, tyre walls, billboards, lamps and cones a car can knock
+    /// flying - see [`crate::props`].
+    props: crate::props::Props,
     /// The town the player was last in, by index into `Terrain::towns`, for
     /// the banner on the way in.
     in_town: Option<usize>,

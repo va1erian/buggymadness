@@ -21,6 +21,7 @@
 | `trackside` | Race furniture along the circuit: gantry, grandstand, posts, tyre walls, billboards | [Rendering](rendering.md) |
 | `townscape` | The towns along the circuit as meshes: buildings, pavements, kerbs, lamps, crossings | [World generation](world-generation.md) |
 | `civil` | The circuit's tunnels, bridges and closed side roads as meshes, batched with the towns' | [World generation](world-generation.md) |
+| `props` | The posts, tyre walls, billboards, street lamps and cones a car knocks flying: simple rigid bodies until they come to rest | [Physics](physics.md) |
 | `tuning` | Live physics values and the F2 panel | [Physics](physics.md) |
 | `effects` | Wheel dust | |
 | `camera` | Damped chase camera | |

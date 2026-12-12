@@ -116,7 +116,7 @@ impl Game {
         let beams = self.headlights(sky.lamps_on.max(cover), slots);
         self.renderer.set_beams(crate::lights::Beams::pack(&beams));
         perf::time("lamps", || {
-            let lights = self.townscape.lights();
+            let lights = self.props.lights();
             self.renderer.place_lamps(lights, camera3d.position)
         });
         // Every car is built once a frame and shared by all three passes.
@@ -230,6 +230,7 @@ impl Game {
             self.trackside
                 .meshes_near(focus)
                 .chain(self.townscape.meshes_within(focus, extent))
+                .chain(self.props.meshes_within(focus, extent))
         });
         let casters = ground
             .into_iter()
@@ -246,11 +247,13 @@ impl Game {
                 .gpu_shadow(focus, extent, Vec2::new(sun.x, sun.z), SHADOW_SUN_REACH);
         retained_ground.extend(self.trackside.gpu_within(focus, extent * 2.0));
         retained_ground.extend(self.townscape.gpu_within(focus, extent));
+        retained_ground.extend(self.props.gpu_within(focus, extent));
         retained_ground.extend(buggies.flexing(true, true));
         perf::add("k.shadow", || {
             GpuMesh::thousand_triangles(retained_ground.iter())
         });
-        let placed = buggies.placed(self.buggy_models.as_ref(), true);
+        let mut placed = buggies.placed(self.buggy_models.as_ref(), true);
+        placed.extend(self.props.placed());
         self.renderer
             .shadow_pass(focus, casters, &retained_ground, &placed, sun, extent);
     }
@@ -376,7 +379,7 @@ impl Game {
         // but still write depth there, hiding whatever came after. Larger
         // without the bloom, which spreads a desktop's further.
         let basis = (right, right.cross(forward));
-        let lights = self.townscape.lights();
+        let lights = self.props.lights();
         let boost = if gfx::tier().bloom() { 1.0 } else { 1.5 };
         if let Some(mesh) = crate::lights::halos(lights, eye, forward, basis, sky.lamps_on, boost) {
             self.renderer

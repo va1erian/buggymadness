@@ -16,6 +16,7 @@ use macroquad::prelude::*;
 use crate::gpu::GpuMesh;
 use crate::lights::Light;
 use crate::mesh::MeshBuilder;
+use crate::props::{PropDef, PropSink};
 use crate::terrain::Terrain;
 
 mod building;
@@ -47,6 +48,8 @@ pub(crate) struct Batcher {
     points: Vec<Vec3>,
     /// The lamps among what has been added.
     lights: Vec<Light>,
+    /// What a car can knock over: the street lamps, the cones.
+    pub(crate) props: PropSink,
 }
 
 impl Batcher {
@@ -56,6 +59,7 @@ impl Batcher {
             builder: MeshBuilder::new(),
             points: Vec::new(),
             lights: Vec::new(),
+            props: PropSink::default(),
         }
     }
 
@@ -110,18 +114,20 @@ impl Batcher {
             + self.builder.vertices.len()
     }
 
-    fn finish(mut self) -> (Vec<Section>, Vec<Light>) {
+    fn finish(mut self) -> (Vec<Section>, Vec<Light>, Vec<PropDef>) {
         self.flush();
-        (self.done, self.lights)
+        (self.done, self.lights, self.props.take())
     }
 }
 
 /// Every town's meshes.
 pub struct Townscape {
     sections: Vec<Section>,
-    /// Every street and tunnel lamp.
+    /// Every tunnel lamp - the street lamps are props, which can fall.
     lights: Vec<Light>,
     uploaded: bool,
+    /// The street lamps and cones, until [`Self::take_props`] hands them on.
+    props: Vec<PropDef>,
 }
 
 impl Townscape {
@@ -145,17 +151,23 @@ impl Townscape {
         // The circuit's tunnels, bridges and closed side roads are drawn the
         // same way: plain lit surfaces, no facade codes.
         crate::civil::build(&mut batch, terrain);
-        let (sections, lights) = batch.finish();
+        let (sections, lights, props) = batch.finish();
         Self {
             sections,
             lights,
             uploaded: false,
+            props,
         }
     }
 
-    /// Every street and tunnel lamp.
+    /// Every lamp that cannot be knocked over: the tunnels' and the caves'.
     pub fn lights(&self) -> &[Light] {
         &self.lights
+    }
+
+    /// The knockable furniture, for [`crate::props::Props`]; empty after.
+    pub fn take_props(&mut self) -> Vec<PropDef> {
+        std::mem::take(&mut self.props)
     }
 
     /// Puts every mesh on the GPU, once: they never change, so drawing them
