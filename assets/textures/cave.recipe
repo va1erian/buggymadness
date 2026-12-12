@@ -45,30 +45,18 @@ store name=height
 # b - relief: miniscent draws this rock with a normal map from its height
 # (normal strength 7); a cave's baked lamp light has no direction to light
 # one with, so the relief is baked here instead, as the height lit from
-# above - the same height a texel and a half further along v (up a wall, as
-# the shader lays it), less the height here.
+# above: its shape two texels further along v (up a wall, as the shader
+# lays it), less its shape here. The shape is the broad lumps alone, three
+# octaves deep: lit, the ridges' creases and the finest octaves (two texels
+# a cell) only hatched the rock like fur.
+noise freq_x=4 freq_y=4 octaves=3 persistence=0.55 seed=11
+store name=shape
 flat value=1
 store name=one
-warp v=one amount=0.0117
-noise freq_x=4 freq_y=4 octaves=5 persistence=0.55 seed=11
-range in_low=0.255 in_high=0.748
-clamp
-store name=broad_up
-noise freq_x=16 freq_y=16 octaves=3 persistence=0.5 seed=12
-range in_low=0.171 in_high=0.828
-clamp
-mad mul=0.15
-merge mode=add with=broad_up amount=0.85
-mad mul=0.6
-store name=base_up
-noise freq_x=4 freq_y=4 octaves=5 persistence=0.55 ridged=1 seed=13
-range in_low=0.345 in_high=1
-clamp
-mad mul=0.4
-merge mode=add with=base_up
-clamp
+warp v=one amount=0.0156
+noise freq_x=4 freq_y=4 octaves=3 persistence=0.55 seed=11
 unwarp
-merge mode=subtract with=height
+merge mode=subtract with=shape
 mad mul=-6 add=0.5
 clamp
 store name=relief

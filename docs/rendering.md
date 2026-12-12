@@ -388,19 +388,21 @@ there), ported to a recipe here as
 [`cave.recipe`](../assets/textures/cave.recipe): two scales of noise and
 ridges through them make a height, which its colour follows (miniscent's
 `0.3..0.65` grey ramp, warmed). miniscent lights it through a normal map;
-the light baked in a cave has no direction, so the recipe bakes the relief
-instead, as the height lit from above (`warp` reads the height a texel and a
-half up). Surface nets have no UVs, so `shaders::cave` projects the texture
-along the three world axes (4.5 m a tile) and blends them by the normal,
-sharpened - in world space, so slabs meet with no seam. Up a wall, the
-texture's `v` is world up, so the relief reads as lit from above. Its
-factor, about 1 on average, multiplies both the rock's colour and the
-lamp light baked into it (otherwise the emissive mix would show the flat
-vertex colour wherever a lamp reaches). The rock asks for it with a baked
-sun visibility of -1, which the shader reads back as 0. Three taps per
-pixel: standing in seed 389053989's middle chamber, `VSYNC=0 PERF_LOG=1`
-alternated twice, frame time was 1.94-2.07 ms before and 1.99-2.04 ms after,
-CPU draw 1.02-1.05 ms against 1.05 ms.
+the light baked in a cave has no direction, so the recipe bakes relief
+instead: the broad lumps (three octaves, not the ridges' creases or the
+finest octaves, which lit only hatched it like fur) lit from above, by
+`warp`ing two texels up. Surface nets have no UVs, so `shaders::cave`
+projects the texture along the three world axes (4.5 m a tile) and blends
+them by the normal, sharpened - in world space, so slabs meet with no seam.
+Up a wall, the texture's `v` is world up, so the relief there reads as lit
+from above; floors and roofs take the height's shading alone. Its factor,
+about 1 on average, multiplies both the rock's colour and the lamp light
+baked into it (otherwise the emissive mix would show the flat vertex colour
+wherever a lamp reaches). The rock asks for it with a baked sun visibility
+of -1, which the shader reads back as 0. Three taps per rock pixel: standing
+in seed 19's middle chamber, `VSYNC=0 PERF_LOG=1`, five pairs alternated,
+the median frame was 2.21 ms before and 2.27 ms after, inside the 1.9-2.4 ms
+the runs spread over (one run with it hit 2.9 ms).
 
 ## The second screen's course map
 
