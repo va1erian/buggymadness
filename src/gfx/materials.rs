@@ -219,6 +219,7 @@ pub(super) fn build_water_material() -> Option<Material> {
                 UniformDesc::new("grid_box", UniformType::Float3),
                 UniformDesc::new("far_sheet", UniformType::Float1),
                 UniformDesc::new("exposure", UniformType::Float1),
+                UniformDesc::new("light", UniformType::Float1),
             ],
         },
     )

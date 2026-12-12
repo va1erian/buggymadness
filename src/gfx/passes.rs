@@ -353,6 +353,7 @@ impl Renderer {
         water.set_texture("reflection", self.reflection.texture.clone());
         water.set_uniform("grid_box", self.water_box);
         water.set_uniform("exposure", self.exposure);
+        water.set_uniform("light", palette.unlit());
 
         gl_use_material(water);
         // The far sheet first, cut away under the grid, then the grid.

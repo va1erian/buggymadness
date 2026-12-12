@@ -243,6 +243,7 @@ impl Renderer {
             .f1(if self.reflection_ready { 1.0 } else { 0.0 })
             .f1(REFLECTION_REACH)
             .f1(self.exposure)
+            .f1(palette.unlit())
             // The mirrored camera reuses the main camera's projection, so
             // this is the matrix the reflection buffer was drawn with as well.
             .mat4(camera.matrix())
