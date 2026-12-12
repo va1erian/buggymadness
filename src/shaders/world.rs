@@ -36,8 +36,11 @@ void main() {
     v_track = texcoord;
     float track_code = max(-normal.w - 1.0, 0.0);
     float shade_steps = floor(track_code * 0.5 + 0.001);
+    // Deep in a bore the road sees next to no sky: what light it has there
+    // comes from the lamps, and the eye opening up must not turn a sky
+    // left on into a glow.
     float tunnel = shade_steps / 8.0;
-    vec2 track_baked = vec2(1.0 - 0.6 * tunnel, track_code - 2.0 * shade_steps);
+    vec2 track_baked = vec2(1.0 - 0.92 * tunnel, track_code - 2.0 * shade_steps);
     v_baked = mix(texcoord, track_baked, track);
     v_world = world.xyz;
     v_normal = normalize((Model * vec4(normal.xyz, 0.0)).xyz);
