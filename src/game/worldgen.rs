@@ -122,6 +122,9 @@ pub(crate) fn spawn_world(
     far: ChunkCache,
     sun: Vec3,
 ) -> Loading {
+    // From nothing at once, not from whatever the last load left until the
+    // thread gets going.
+    loading::reset();
     let handle = std::thread::Builder::new()
         .name("world-generation".to_owned())
         .spawn(move || build_world(seed, spec, near, far, sun))
@@ -138,6 +141,7 @@ pub(crate) fn spawn_world_from(
     far: ChunkCache,
     sun: Vec3,
 ) -> Loading {
+    loading::reset();
     let handle = std::thread::Builder::new()
         .name("world-generation".to_owned())
         .spawn(move || {
@@ -235,6 +239,9 @@ impl Game {
             minimap_line: Vec::new(),
             minimap_over: Vec::new(),
             loading: None,
+            track: Default::default(),
+            showroom: Default::default(),
+            stage: None,
         }
     }
 
@@ -246,12 +253,18 @@ impl Game {
     pub(crate) fn start_race(&mut self, seed: u64, preview: bool) {
         let spec = self.tuning.world_spec();
         if seed == self.seed && self.terrain.spec() == spec {
+            if preview {
+                self.track.wait(seed);
+            }
             self.course = Course::generate(&self.terrain);
             self.trackside = trackside::Trackside::build(&self.course, &self.terrain);
             self.props.replace_trackside(self.trackside.take_props());
             self.prime_start();
             self.begin_race(preview);
             return;
+        }
+        if preview {
+            self.track.wait(seed);
         }
         self.preview_after_load = preview;
         let (near, far) = ring_caches(&self.tuning, seed);
@@ -280,25 +293,52 @@ impl Game {
         );
     }
 
-    /// Waits on the world being generated, and starts the race once it is.
-    pub(crate) fn update_loading(&mut self) {
-        let Some(loading) = &self.loading else {
+    /// Waits on the world being generated, and starts the race once it is
+    /// - or, for the track screen, shows it.
+    pub(crate) fn update_loading(&mut self, dt: f32) {
+        if self.loading.is_none() {
             self.screen = Screen::Title;
             return;
-        };
-        if !loading.handle.is_finished() {
-            return;
         }
-        let loading = self.loading.take().expect("checked above");
-        self.loading_shown = 0.0;
-        let world = match loading.handle.join() {
-            Ok(world) => world,
-            Err(_) => {
+        if self.preview_after_load {
+            // The track screen's header and seed come in while it waits,
+            // and it can be left.
+            self.track.tick(dt);
+            self.loading_progress();
+            if self.input.menu(crate::input::MenuAction::Back) {
+                self.loading = None;
+                self.loading_shown = 0.0;
+                self.seed_input = self.seed.to_string();
                 self.screen = Screen::Title;
-                self.banner("WORLD GENERATION FAILED", 4.0);
                 return;
             }
-        };
+        }
+        match self.finished_world() {
+            None => {}
+            Some(Ok(world)) => {
+                self.install_world(world);
+                self.begin_race(self.preview_after_load);
+            }
+            Some(Err(())) => {
+                self.screen = Screen::Title;
+                self.banner("WORLD GENERATION FAILED", 4.0);
+            }
+        }
+    }
+
+    /// The world being generated, once it is - taken, so this is `Some`
+    /// once only; `Err` if its thread died.
+    pub(crate) fn finished_world(&mut self) -> Option<Result<World, ()>> {
+        if !self.loading.as_ref()?.handle.is_finished() {
+            return None;
+        }
+        let loading = self.loading.take()?;
+        self.loading_shown = 0.0;
+        Some(loading.handle.join().map_err(|_| ()))
+    }
+
+    /// Puts a world generated on its own thread in place of the one loaded.
+    pub(crate) fn install_world(&mut self, world: World) {
         self.seed = world.seed;
         self.terrain = world.terrain;
         self.course = world.course;
@@ -311,7 +351,6 @@ impl Game {
         self.chunks_far = world.far;
         self.chunks_far.enable_gpu();
         self.water_near = None;
-        self.begin_race(self.preview_after_load);
     }
 
     /// Puts the buggy on the start line of the course already generated -
@@ -335,6 +374,10 @@ impl Game {
         self.minimap_over = self.course.over_lines();
 
         self.preview = preview.then(|| preview::Preview::new(&self.course, &self.terrain));
+        if let Some(fly) = &self.preview {
+            let facts = self.measure_track(fly.line(), fly.length());
+            self.track.arrive(facts);
+        }
         self.screen = if preview {
             Screen::Preview
         } else {

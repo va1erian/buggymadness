@@ -11,7 +11,7 @@ use crate::config::WHEEL_RADIUS;
 fn reach(car: Car) -> (f32, f32, f32) {
     match car {
         Car::Buggy => (1.15, 2.0, 2.7),
-        Car::Stratos => (1.2, 2.5, 1.0),
+        Car::Stratos => (1.2, 2.5, 1.05),
     }
 }
 

@@ -27,13 +27,13 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
     let menu_line = match device {
         Device::Keyboard => format!(
             "{}    [ARROWS] pick    [PG UP / PG DN] page    [0-9] seed    {}    [O] options    {}",
-            menu(device, M::Confirm, "race"),
+            menu(device, M::Confirm, "choose"),
             menu(device, M::Alternate, "random"),
             menu(device, M::Custom, "custom"),
         ),
         Device::Pad => format!(
             "{}    [D-PAD] pick    [{} / {}] page (hold to wind)    {}    {}    {}",
-            menu(device, M::Confirm, "race"),
+            menu(device, M::Confirm, "choose"),
             M::PagePrev.label(device),
             M::PageNext.label(device),
             menu(device, M::Alternate, "random"),
@@ -66,7 +66,6 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
             keys(Action::Boost),
             keys(Action::Handbrake)
         ),
-        "airborne: throttle and brake pitch, steering rolls".to_owned(),
         format!(
             "{}  respawn     {}  camera{extras}",
             keys(Action::Respawn),
@@ -76,15 +75,54 @@ pub(super) fn title(device: Device, bindings: &Bindings) -> Vec<String> {
     ]
 }
 
-/// The track preview's footer.
-pub(super) fn preview(device: Device) -> String {
+/// The car and time screens' footer; `last` on the time screen, whose
+/// confirm races.
+pub(super) fn select(device: Device, last: bool) -> String {
+    use MenuAction as M;
+    // The screen's buttons and arrows say it.
     if device == Device::Touch {
-        return "tap RACE to drive this track".to_owned();
+        return String::new();
     }
+    let choose = match device {
+        Device::Pad => "[D-PAD] choose".to_owned(),
+        _ => format!(
+            "[{} / {}] choose",
+            M::Left.label(device),
+            M::Right.label(device)
+        ),
+    };
     [
-        menu(device, MenuAction::Confirm, "race this track"),
-        menu(device, MenuAction::Alternate, "another seed"),
-        menu(device, MenuAction::Back, "back"),
+        choose,
+        menu(device, M::Confirm, if last { "race" } else { "next" }),
+        menu(device, M::Back, "back"),
+    ]
+    .join("    ")
+}
+
+/// The track screen's footer; only the way back while `waiting` for its
+/// first world.
+pub(super) fn track(device: Device, waiting: bool) -> String {
+    use MenuAction as M;
+    // The screen's buttons and arrows say it.
+    if device == Device::Touch {
+        return String::new();
+    }
+    if waiting {
+        return menu(device, M::Back, "back");
+    }
+    let step = match device {
+        Device::Pad => "[D-PAD] seed".to_owned(),
+        _ => format!(
+            "[{} / {}] seed",
+            M::Left.label(device),
+            M::Right.label(device)
+        ),
+    };
+    [
+        step,
+        menu(device, M::Alternate, "random"),
+        menu(device, M::Confirm, "next"),
+        menu(device, M::Back, "back"),
     ]
     .join("    ")
 }
@@ -184,8 +222,12 @@ mod tests {
     #[test]
     fn prompts_name_the_device_last_used() {
         let bindings = Bindings::default();
-        assert!(preview(Device::Keyboard).contains("[ENTER]"));
-        assert!(preview(Device::Pad).contains("[A]"));
+        assert!(track(Device::Keyboard, false).contains("[ENTER] next"));
+        assert!(track(Device::Keyboard, false).contains("[TAB] random"));
+        assert!(track(Device::Keyboard, false).contains("[LEFT / RIGHT] seed"));
+        assert!(track(Device::Pad, false).contains("[A] next"));
+        assert_eq!(track(Device::Pad, true), "[B] back");
+        assert!(track(Device::Touch, false).is_empty());
         assert!(results(Device::Pad).contains("[Y] new seed"));
         assert!(pause(Device::Pad, &bindings).contains("[B] resume"));
         assert!(pause(Device::Keyboard, &bindings).contains("[R] restart"));
@@ -194,6 +236,10 @@ mod tests {
         assert!(pad_title.contains("RT  throttle"));
         assert!(!pad_title.contains("F12"));
         assert!(!pad_title.contains("mode"), "there is only one race now");
+        assert!(select(Device::Keyboard, false).contains("[ENTER] next"));
+        assert!(select(Device::Pad, true).contains("[A] race"));
+        assert!(select(Device::Pad, false).contains("[B] back"));
+        assert!(select(Device::Touch, true).is_empty());
         let key_title = title(Device::Keyboard, &bindings).join("\n");
         assert!(key_title.contains("W / Z / UP  throttle"));
     }

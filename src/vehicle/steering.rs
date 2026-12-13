@@ -21,6 +21,19 @@ impl Vehicle {
         self.steer_angle += delta;
     }
 
+    /// Eases the throttle in at `throttle_rise` per second and lets it fall away
+    /// at `throttle_fall`, so power builds and drops over a fraction of a second
+    /// instead of snapping. Lifting off or braking cuts it at once.
+    pub(super) fn update_throttle(&mut self, tuning: &Tuning, controls: Controls, dt: f32) {
+        let target = controls.throttle.clamp(0.0, 1.0);
+        let rate = if target > self.throttle {
+            tuning.throttle_rise
+        } else {
+            tuning.throttle_fall
+        };
+        self.throttle += (target - self.throttle).clamp(-rate * dt, rate * dt);
+    }
+
     /// Burns or refills the boost tank.
     ///
     /// Boost only lights with wheels on the ground - it is traction, not a

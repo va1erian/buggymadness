@@ -386,7 +386,6 @@ fn controls_from(value: impl Fn(Action) -> f32) -> Controls {
         steer: (value(Action::SteerRight) - value(Action::SteerLeft)).clamp(-1.0, 1.0),
         handbrake: value(Action::Handbrake) > PRESS_THRESHOLD,
         boost: value(Action::Boost) > PRESS_THRESHOLD,
-        air_pitch: throttle,
     }
 }
 
@@ -403,6 +402,5 @@ pub(crate) fn with_touch(bound: Controls, touch: Option<Controls>) -> Controls {
         steer: (bound.steer + touch.steer).clamp(-1.0, 1.0),
         handbrake: bound.handbrake || touch.handbrake,
         boost: bound.boost || touch.boost,
-        air_pitch: throttle,
     }
 }

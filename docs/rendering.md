@@ -117,8 +117,20 @@ that matters:
   corner. Wheels past 45 m drop their tread blocks and springs. Each lit
   vertex can also carry a gloss in `normal.w` (`mesh::gloss_flag`, `0` to
   `-0.4`), which scales the specular highlight so tyres are matte next to
-  glossy paint. The car is picked on the options screen (CAR) or with
-  `--car`; the fleet races in the same car as the player.
+  glossy paint. Cars are lacquered: drawn with none of the ground's detail
+  texture, a tight sun glint over the broad highlight, the sky mirrored at
+  glancing angles, and fill light that falls off from the roof to the
+  flanks so one-colour panels read apart (`lacquer` in the world shader,
+  switched on by the cars' strong highlight). A model's `livery` line sets
+  the player's paint. The car is picked on the car screen, after the track, or
+  with `--car`; the fleet races in the same car as the player.
+- **Showroom** - the car and time screens (`game::showroom`) draw the car
+  through the race's own pipeline: a turntable and a floor fading into the
+  haze, built once, set kilometres outside any world (so no street lamp
+  reaches it), the cars lacquered as in the race, a shadow pass of their
+  own, the sky and exposure at the hour on screen and the headlights at
+  night. Nothing of the track's world is drawn; it is generated after the
+  last screen, with the hour chosen.
 - **HUD font** - the game ships no font file. At startup it looks for Impact,
   then a couple of plain bold sans-serifs, wherever the host OS keeps its
   fonts, and uses whichever loads first; on a machine with none of them it

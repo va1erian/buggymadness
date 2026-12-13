@@ -246,7 +246,6 @@ impl Touch {
             steer,
             handbrake: self.is_held(&layout.drift),
             boost: self.is_held(&layout.boost),
-            air_pitch: throttle,
         }
     }
 

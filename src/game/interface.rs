@@ -9,8 +9,9 @@ impl Game {
         let fonts = &self.fonts;
         let device = self.input.device();
         match self.screen {
-            Screen::Title | Screen::Loading | Screen::Generation => {}
-            Screen::Preview => self.draw_preview_hud(),
+            // These draw their own interface, with no world behind them.
+            Screen::Title | Screen::Loading | Screen::Generation | Screen::Select(_) => {}
+            Screen::Preview => self.draw_track_hud(true),
             Screen::Options => hud::draw_options(&self.options_view()),
             Screen::Racing => self.draw_race_hud(camera3d),
             Screen::Results => {
@@ -110,34 +111,6 @@ impl Game {
         set_default_camera();
 
         hud::draw_field_view_hud(self.field_view.layer.label(), &self.fonts);
-    }
-
-    fn draw_preview_hud(&self) {
-        let Some(preview) = &self.preview else {
-            return;
-        };
-        hud::draw_preview(&hud::PreviewInfo {
-            seed: self.seed,
-            towns: self
-                .terrain
-                .towns()
-                .iter()
-                .map(|town| town.name.as_str())
-                .collect(),
-            length_m: preview.length(),
-            stops: self.course.flags.len(),
-            target_noun: crate::course::TARGET_NOUN,
-            best: self.records.best(self.seed, &self.terrain.spec()),
-            minimap: hud::Minimap {
-                line: preview.line(),
-                over: &[],
-                player: preview.position(),
-                rivals: Vec::new(),
-                target: None,
-            },
-            help: help::preview(self.input.device()),
-            fonts: &self.fonts,
-        });
     }
 
     /// The "3 / 2 / 1" banner, which takes priority over any other message.

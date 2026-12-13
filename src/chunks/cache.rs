@@ -6,7 +6,7 @@ use super::*;
 /// has turned this far - the cosine of 1.5 degrees. Finer would rebake every
 /// chunk every few seconds of a running day for a change no one can see;
 /// the shadow map and the shading follow the light continuously meanwhile.
-const RELIGHT_COS: f32 = 0.999_66;
+pub(super) const RELIGHT_COS: f32 = 0.999_66;
 
 impl ChunkCache {
     pub(crate) fn with_spec(seed: u64, sun: Vec3, spec: ChunkSpec) -> Self {

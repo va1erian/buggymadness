@@ -23,8 +23,40 @@ consume exactly the grip needed to hold a line.
 Because grip follows live suspension load, weight transfer falls out for free:
 braking loads the front and sharpens turn-in, power unloads it and pushes wide,
 and a wheel in the air contributes nothing. Exceeding the friction circle *is*
-wheelspin and sliding - there is no separate drift mode. The springs are
-deliberately under-damped, which is where the bounce comes from.
+wheelspin and sliding - there is no separate drift mode.
+
+A car cornered hard skids, and the rear tyres are what make it. The fronts
+grip up to their peak and hold it, so the steering never gives up. The rears
+have a little less grip (`rear_grip`) and their own curve (`slide_curve` in
+`vehicle/surface.rs`): as stiff as the fronts at small angles, so the car is
+steady in a straight line, then soft, reaching their peak only at
+`slide_angle` - cornering on the limit carries the tail that far out. Past
+the peak they keep only `tyre_slide` of it, so a slide once started carries
+on; a wheel going mostly sideways ploughs and grips harder again, which
+catches the slide before it is a spin. The surface sets how much of all this
+there is (`slide_for_surface`): tarmac peaks at under half the angle and
+keeps nearly all its grip, a dirt road swings the tail out to about twenty
+degrees. Letting the wheel go straightens the car within a second or two.
+
+None of that works if the body resists turning: spin about the car's
+vertical axis is damped only lightly on the ground (`yaw_damping_ground`),
+separately from roll and pitch. Damped as hard as they are, the front tyres
+spent half their grip fighting the damping, the rears were never asked for
+theirs, and the car cornered as if on rails.
+
+The car is meant to feel like a tonne of rally car: planted, not a toy. That
+comes from five things rather than from the mass figure alone. The suspension
+is properly damped - about 0.7 of critical in bump and 0.95 in rebound, with
+the damper stiffened further on the bump stop, which soaks a hard landing up
+instead of springing back - so the car takes a landing in one motion and does
+not pogo. It has a lot of rotational inertia (`inertia_scale`), so it turns
+deliberately. The rack is slow (`steer_rate`) and gives up most of its lock at
+speed. The throttle builds over about a third of a second
+(`throttle_rise`) instead of snapping on, and the brakes are a little weaker
+than the engine is strong, so momentum has to be managed. And in the air it
+is a heavy object on an arc (below). Spring, damper, bump stop, anti-roll,
+body penalty, engine, brake and water terms all scale with the mass, so
+changing it alone does not change how the car behaves, only how much it weighs.
 
 `mu` and rolling resistance both scale with whatever surface class
 [`Terrain::surface_class`](../src/terrain/) reports under a wheel's own
@@ -57,16 +89,41 @@ separate collision surface to drift out of sync with what is drawn.
 
 One number decides whether hard cornering ends in a slide or on the roof: the
 rollover threshold, half the track width over the height of the centre of mass
-above the contact patch, in g. It has to stay above the tyre's `mu`, or the
-buggy reaches the tipping point before the sliding point. A test pins that
-ordering down, because it is invisible until someone drives it.
+above the point the side force acts at, in g. It has to stay above the grip of
+the *grippiest surface*, not the bare tyre's `mu`: tarmac scales grip by 1.35,
+so the tyres hold 1.45 x 1.35 = 1.96 g there, and the car's own threshold
+(0.95 m over about 0.56 m) is only 1.7 g. The wheel geometry is baked into the
+car models and cannot change, so three things bring the real tipping point
+well clear of the sliding point:
 
-Airborne, the driver keeps real authority: the steering axis becomes roll, the
-throttle axis becomes pitch, and a landing assist blends the chassis towards the
-slope it is about to touch down on. That control ramps in over a third of a
-second rather than switching on, because with a bouncy suspension all four
-wheels leave the ground constantly on rough going, and without the delay every
-one of those moments turns the steering into a roll command.
+- **A roll centre.** Tyre forces are applied to the body not at the contact
+  patch but `roll_centre` of the way up from it to the centre of mass (and,
+  for drive and braking, `pitch_centre`, much lower, so squat and dive stay
+  visible). The force and its friction limit are untouched; only the moment it
+  puts into the body shrinks. At the default 0.75 the effective height is a quarter of
+  the real one and the threshold is about 6.8 g.
+- **Load sensitivity.** Grip follows suspension load, which is what gives
+  weight transfer - but a landing or a lean that drives the outside wheels
+  into their bump stops spikes their load to several times the car's weight,
+  and grip that followed it was several times the car's weight sideways: the
+  force that rolls the car further over, spiking the load again. Past
+  `tyre_load_knee` (1.5 times the static load per wheel) extra load counts for
+  only `tyre_load_rolloff` of its value.
+- **A correct anti-roll bar.** The bar's force used to push the more
+  compressed side *down*, which is a negative roll stiffness; it now resists
+  the lean.
+
+Tests pin all of it: the threshold against the maximum surface grip scale, and
+full-lock steering held at speed - on the throttle, lifting, braking, with the
+handbrake, and flicked left and right - which used to roll the car at 20 m/s.
+
+There is no air control. In the air the driver's inputs do nothing: a jump is a
+heavy object on a ballistic arc, and the spin it left the ground with it keeps,
+bar a gentle damping (`angular_damping_air`). Two passive aids remain, because a
+river jump has to usually end on its wheels without anyone steering it: a
+faint pull towards level, and a landing assist that turns the chassis towards
+the slope it is about to touch down on over the last `landing_assist_height`
+metres of the fall. Neither reads the controls.
 
 An inverted buggy cannot drive out of it, since the suspension rays point at the
 sky, so a recovery timer puts it back on its wheels.
@@ -162,6 +219,10 @@ against generated terrain rather than by driving around and hoping: that a
 submerged buggy floats rather than sinking, that a drowning one is recovered
 onto dry land, that one on its roof rights itself, that the chassis settles on
 its suspension with ground clearance to spare, that steering right yaws right,
-that a bump does not turn the steering into a roll, and that the rollover
-threshold stays above the tyre's grip limit - the geometric property that decides
-whether hard cornering ends in a slide or on the roof.
+that a bump does not turn the steering into a roll, that the rollover
+threshold stays above the grip of the grippiest surface - the geometric
+property that decides whether hard cornering ends in a slide or on the roof -
+and the human cases in `src/vehicle/tests/human.rs`: full lock held at speed
+and flicked left and right without ever tipping the car, crooked landings that
+end on the wheels, a drop that settles in one rebound, and no driver input
+having any effect on the spin in the air.

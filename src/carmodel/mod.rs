@@ -33,6 +33,7 @@
 //! | statement | does |
 //! |---|---|
 //! | `title` *words* | the name the game shows |
+//! | `livery` *colour* | the colour the player's own car is painted, over the game's |
 //! | `palette` *name colour* / `let` *name number* / `point` *name point* | names a value; a name is given once |
 //! | `anchor` *name point* | a point the game reads (below), also usable as a point |
 //! | `suspension rail\|strut damper=`*length* | how the corners are drawn (below) |
@@ -103,6 +104,7 @@ mod place;
 mod prims;
 mod props;
 pub mod shapes;
+mod showcase;
 mod syntax;
 
 #[cfg(test)]
@@ -165,6 +167,8 @@ pub enum Suspension {
 /// A model read and built.
 pub struct Model {
     pub title: String,
+    /// The colour the player's own car is painted; the game's otherwise.
+    pub livery: Option<Vec3>,
     parts: [MeshBuilder; Slot::COUNT],
     anchors: HashMap<String, Vec3>,
     pub suspension: Suspension,
@@ -218,7 +222,7 @@ impl Car {
         }
     }
 
-    /// The car named by `--car`, if one was and the options screen has not
+    /// The car named by `--car`, if one was and the car screen has not
     /// changed it since.
     pub fn chosen() -> Option<Car> {
         *CHOSEN.lock().unwrap_or_else(|e| e.into_inner())
@@ -235,7 +239,7 @@ impl Car {
     }
 
     /// Lets the saved choice decide again, once the player has picked a car
-    /// on the options screen.
+    /// on the car screen.
     pub fn forget_chosen() {
         *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

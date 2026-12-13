@@ -30,13 +30,16 @@ mod picker;
 mod preview;
 mod reflection;
 mod secondscreen;
+mod showroom;
 mod static_geometry;
 mod title;
 mod touch;
+mod track_screen;
 mod update;
 mod worldgen;
 
 pub(crate) use font::load_fonts;
+pub(crate) use showroom::Press;
 pub(crate) use worldgen::{ring_caches, spawn_world, Loading};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -44,8 +47,9 @@ enum Screen {
     Title,
     /// A new world is being generated - see [`Game::start_race`].
     Loading,
-    /// A fly-over of the generated course, before committing to it - see
-    /// [`preview::Preview`].
+    /// The track screen: a fly-over of the generated course and its facts,
+    /// where the seed is chosen before the car and the time - see
+    /// [`track_screen`] and [`preview::Preview`].
     Preview,
     Racing,
     Results,
@@ -53,6 +57,9 @@ enum Screen {
     Options,
     /// The custom generation screen - see [`generation::GenerationMenu`].
     Generation,
+    /// Choosing the car, then the time of day, between the track and the
+    /// race - see [`showroom`].
+    Select(showroom::Step),
 }
 
 pub(crate) struct Game {
@@ -179,6 +186,13 @@ pub(crate) struct Game {
     buggy_models: Option<crate::render::BuggyModels>,
     /// The world being generated for the next race, if one is.
     loading: Option<Loading>,
+    /// The track screen's animation and the track it shows - see
+    /// [`track_screen`].
+    track: track_screen::TrackShow,
+    /// The car and time screens' choices and animation - see [`showroom`].
+    showroom: showroom::Showroom,
+    /// Their scene, built the first time it is shown.
+    stage: Option<showroom::Stage>,
 }
 
 /// One CPU-driven buggy, running the route on its own and tracking its own
@@ -279,11 +293,6 @@ impl Game {
     pub(crate) fn car(&self) -> crate::carmodel::Car {
         crate::carmodel::Car::chosen()
             .unwrap_or_else(|| crate::carmodel::Car::from_index(self.tuning.car.round() as usize))
-    }
-
-    /// The name of the car the race is run in.
-    pub(crate) fn car_title(&self) -> &'static str {
-        crate::render::car_title(self.car())
     }
 
     /// Takes the F9 screenshot request, if one was made this frame - a

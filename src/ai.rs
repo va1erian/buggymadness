@@ -401,8 +401,7 @@ pub fn autopilot_towards(
         lift
     };
 
-    // Airborne, the steering axis becomes roll - so let go of it, or the
-    // autopilot barrel-rolls itself on every jump.
+    // Airborne, hold the wheel straight so the landing starts out true.
     let airborne = vehicle.airborne();
 
     // Boost on the straights: only when pointing more or less at the flag.
@@ -410,7 +409,6 @@ pub fn autopilot_towards(
         throttle,
         steer: if airborne { 0.0 } else { steer },
         handbrake: false,
-        air_pitch: 0.0,
         boost: !airborne && (committed || (!too_fast && error.abs() < 0.4 && lift >= 1.0)),
     }
 }

@@ -81,6 +81,8 @@ impl Part {
 struct Templates {
     /// The name the game shows.
     title: String,
+    /// The player's paint, where the model picks it.
+    livery: Option<Vec3>,
     /// Painted panels, in white.
     paint: Part,
     /// Everything else on the body, in its own colours.
@@ -100,6 +102,7 @@ impl Templates {
         let exhaust = model.anchor("exhaust_tip").zip(model.anchor("exhaust_aim"));
         Self {
             title: model.title.clone(),
+            livery: model.livery,
             paint: model.part(Slot::Paint).into(),
             fixed: model.part(Slot::Body).into(),
             wheel: model.part(Slot::Wheel).into(),
@@ -238,7 +241,7 @@ pub fn buggy(
     retained: bool,
 ) -> Buggy {
     let t = templates(car);
-    let body_colour = body_colour.unwrap_or(BODY_COLOUR);
+    let body_colour = body_colour.or(t.livery).unwrap_or(BODY_COLOUR);
     let mut placed = Vec::new();
     let (pos, rot) = (vehicle.pos, vehicle.rot);
     let near = vehicle.pos.distance(eye) < FAR_DETAIL;

@@ -90,6 +90,17 @@ impl Game {
             self.draw_generation_screen();
             return;
         }
+        if let Screen::Select(step) = self.screen {
+            self.draw_select(step);
+            return;
+        }
+        if self.screen == Screen::Loading && self.preview_after_load {
+            // The track screen, waiting on its first world.
+            clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
+            self.draw_track_hud(false);
+            self.draw_touch();
+            return;
+        }
         if self.screen == Screen::Loading {
             let (stage, fraction) = self.loading_progress();
             let seed = self.loading.as_ref().map_or(self.seed, |l| l.seed);
@@ -335,16 +346,17 @@ impl Game {
         }
 
         // The buggy gets a stronger highlight than the landscape: it is the one
-        // painted, glossy thing in the scene.
+        // painted, glossy thing in the scene - the world shader lacquers
+        // whatever is drawn this shiny - and none of the ground's grain.
         self.renderer
-            .bind_world(eye, 0.85, 0.10, sun, sky, fog_range);
+            .bind_world(eye, 0.85, 0.0, sun, sky, fog_range);
         let with_player =
             self.camera.mode != camera::CameraMode::Cockpit || self.screen == Screen::Preview;
         perf::time("w.cars", || {
             if buggies.uploaded() {
                 let flexing = buggies.flexing(with_player, true);
                 self.renderer
-                    .draw_retained_static(eye, 0.85, 0.10, sun, sky, fog_range, flexing, false);
+                    .draw_retained_static(eye, 0.85, 0.0, sun, sky, fog_range, flexing, false);
             } else {
                 for car in buggies.cars(with_player) {
                     draw_mesh(&car.mesh);
@@ -352,7 +364,7 @@ impl Game {
             }
             let placed = buggies.placed(self.buggy_models.as_ref(), with_player);
             self.renderer
-                .draw_retained_placed(eye, 0.85, 0.10, sun, sky, fog_range, &placed);
+                .draw_retained_placed(eye, 0.85, 0.0, sun, sky, fog_range, &placed);
         });
 
         // Then everything see-through, drawn last so it blends over the world.

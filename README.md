@@ -34,13 +34,14 @@ cargo run --release
 | `--race-sim [n]` | Drive the road race headless with the autopilot on `n` seeds from `--seed`; with `FIELD=5` set, a whole field with traffic |
 | `--race-tour` | Screenshot the road race from a driver's eye all round the lap, then exit |
 | `--buggy-tour` | Screenshot the player's car close up from seven angles, then exit |
-| `--car <name>` | Race in this car (`buggy` or `stratos`) instead of the one chosen on the options screen; models are in `assets/models` |
+| `--car <name>` | Race in this car (`buggy` or `stratos`) instead of the one chosen on the car screen; models are in `assets/models` |
 | `--textures` | Save the baked detail textures' channels as PNGs, then exit |
 | `--world <preset>` | Generate every world at a feature-scale preset (`classic`, `grand`, `epic`) instead of the tuning panel's "World" group |
 | `--world-scale key=value,...` | Override single world-scale knobs, e.g. `mountain=600,lake-size=4`, on top of `--world` |
 | `--gen <preset>` | Build every track from a generation preset (`default`, `set-pieces-galore`, `tunnels-and-caves`, `figure-eights`, `quiet-country`) instead of the custom generation screen's |
 | `--gen-params key=value,...` | Override single generation knobs, e.g. `cave=1,crossing=1,dirt=0`, on top of `--gen` - see [World generation](docs/world-generation.md)'s "Generation parameters" |
-| `--picker-shot` | Screenshot the title screen's track picker filling in and after paging, print how long each page took, then race the selected track; `PICKER_TOUCH=1` shows the touch layout, `PICKER_WORKERS=n` sets the worker count |
+| `--menu-tour` | Screenshot the track, car and time screens - opening, mid-slide, a next seed generating and arriving, confirming, every time of day - into `screenshots/`, and print their frame times, without saving a choice, then exit; `WINDOW=2400x1080` sizes the window, `MENU_TOUCH=1` shows the touch layout |
+| `--picker-shot` | Screenshot the title screen's track picker filling in and after paging, print how long each page took, then open the selected track's fly-over; `PICKER_TOUCH=1` shows the touch layout, `PICKER_WORKERS=n` sets the worker count |
 
 ## Controls
 
@@ -54,7 +55,6 @@ keys work on any layout.
 | `A` / `Q` / `Left`, `D` / `Right` | Steer |
 | `Shift` | Boost - burns a tank that refills when you lift off |
 | `Space` | Handbrake - locks the rear wheels for a drift |
-| Airborne: `W` / `S`, `A` / `D` | Pitch and roll the chassis to line up a landing |
 | `R` | Respawn on the spot |
 | `C` | Cycle chase / wide / cockpit camera |
 | `F1` | Diagnostic overlay: live inputs, grounded wheels, position |
@@ -79,9 +79,39 @@ spinner turns while it is being generated, a few at a time in the background.
 | `Page Up` / `Page Down` | `LB` / `RB` | Previous / next nine seeds - hold to wind through them faster |
 | `0`-`9`, `Backspace` | | Type a seed: the grid starts from it |
 | `Tab` | `Y` | Nine random seeds |
-| `Enter` | `A` | Race the selected track, with its fly-over first |
+| `Enter` | `A` | Choose the selected track: its fly-over, then the car and the time of day |
 | `O` / `Esc` | `B` | Options |
 | `G` | `X` | Custom generation: how long the lap is and how often figure eights, caves, set pieces, towns, tunnels, bridges, jumps, side roads and dirt appear - see [World generation](docs/world-generation.md)'s "Generation parameters". The picker regrows its tiles with them, and its header says so while they are not the default |
+
+Choosing a tile opens **Select track**: a fly-over of the course, its map
+drawing itself along the lap with the camera's dot on it, and its facts
+counting up - length, checkpoints, the towns it runs through, how much is
+dirt, how far it climbs, how twisty it is, its tunnels, bridges and jumps.
+Left and right (or a swipe, or the arrows on a touchscreen) step to the
+previous or next seed and `Tab` / `Y` to a random one: the facts slide out,
+the screen says what is being generated while the new world grows in the
+background, then the new track slides in. `Enter` / `A` goes on, `Esc` /
+`B` back to the grid.
+
+After the track come two showroom screens in the same look, each a carousel
+worked with left and right (or a swipe), `Enter` / `A` to go on and `Esc` /
+`B` to go back a step with what was chosen kept - from the car, to the
+track's fly-over:
+
+- **Select car** - the car on a turntable, its name, a line about it and
+  what its body, engine and suspension are. Every car shares one physics
+  model, so there are no made-up stat bars.
+- **Select time** - Dawn, Morning, Noon, Afternoon (the default), Sunset
+  and Night. The car stands in that light, the clock sweeping to the hour,
+  with its headlights on at night; confirming races the track at that
+  hour.
+
+Both choices are saved and picked again next time. Restarting a race and
+the command-line starts (`--seed`, `--demo`, `--spawn-at` and the tools) skip
+the screens. To add a car: its entry in `Car::ALL` and model in
+`assets/models`, then a line about it in `src/carmodel/showcase.rs`. To add a
+time of day: a `Conditions` entry in `src/conditions.rs`, where weather can
+go later.
 
 The track picked starts straight from the world already grown for its tile
 when that is still held, so only the race and its scenery are built.
@@ -104,7 +134,7 @@ and a village - with no break in the race: the circuit is each one's main
 street, lined with pavements and street lamps, houses and shops either side,
 and in a city cross streets and further rows of taller blocks behind. A
 village has a church. The buildings are solid: hit one and you stop. The
-towns' names come up as you drive in, and the track preview lists them.
+towns' names come up as you drive in, and the track screen lists them.
 
 Where the lap holds its line through a hill it goes through it in a tunnel -
 lined, lit, with a stone portal at each end - and where it crosses a deep
@@ -130,8 +160,9 @@ The same game builds as an Android app (arm64 phones, and the x86_64
 emulator) - see [`android/README.md`](android/README.md). On a touchscreen
 the title screen's tiles are big enough to tap - a tap selects - and along
 the bottom are page buttons (or swipe sideways), random, custom, options, race and a
-keypad for the seed. On a handheld with a second screen, the selected
-track's map shows there, large. The picker grows one track at a time on a
+keypad for the seed; the car and time screens have big arrows to tap
+either side of the car, or swipe, with back and next buttons below. On a handheld with a second screen, the selected
+track's map shows there, large, until the race starts. The picker grows one track at a time on a
 phone, three on a desktop; in the race a stick under the left thumb
 steers, gas, brake, boost and drift sit under the right, and camera, pause
 and reset run along the top. Every menu has buttons standing in for its keys.

@@ -1,4 +1,4 @@
-//! Body forces: chassis collision, aerodynamic drag and air control.
+//! Body forces: chassis collision, aerodynamic drag and passive air stability.
 
 use super::*;
 
@@ -100,17 +100,20 @@ impl Vehicle {
             * ((flow * tuning.water_drag_quadratic + tuning.water_drag_linear) * self.submersion);
     }
 
-    /// Mid-air attitude control, the Motocross Madness trick: with no wheels on
-    /// the ground the driver can still pitch and roll to line up a landing.
+    /// Passive stability in the air. There is no driver control up here: a jump
+    /// is a heavy object on a ballistic arc, and whatever spin it left the
+    /// ground with it keeps, bar a gentle damping (`angular_damping_air`).
     ///
-    /// Three things happen here, in increasing order of how much they help:
-    /// direct torque from the sticks, passive self-righting towards level, and a
-    /// landing assist that aims the chassis at the slope it is about to hit.
-    pub(super) fn apply_air_control(
+    /// All that is added is a landing assist - a soft torque that turns the
+    /// chassis towards the slope it is about to touch down on, ramping up
+    /// over the last `landing_assist_height` metres of the fall - and a faint
+    /// pull towards level. Both need no input, and both are modest: they are
+    /// there so that a river jump usually ends on its wheels, not to make the
+    /// car twist about in mid-air.
+    pub(super) fn apply_air_stability(
         &mut self,
         terrain: &Terrain,
         tuning: &Tuning,
-        controls: Controls,
         torque: &mut Vec3,
     ) {
         // The assist runs with a single wheel down as well as with none: a car
@@ -121,27 +124,6 @@ impl Vehicle {
             return;
         }
         let scale = Self::inertia(tuning);
-
-        // Direct stick torque only once the car is properly off the ground, so
-        // it cannot be used to lever against a wheel that still has grip.
-        let mut steering = 0.0;
-        if self.airborne() {
-            // Torque, not a direct rotation, so the body keeps the spin it had.
-            // Signs follow from -Z forward: nose up is a positive rotation about
-            // the right axis, banking right is positive about the forward axis,
-            // and yawing right is negative about up.
-            *torque += self.right() * (controls.air_pitch * tuning.air_pitch * scale.x);
-            *torque += self.forward() * (controls.steer * tuning.air_roll * scale.z);
-            *torque += self.up() * (-controls.steer * tuning.air_yaw * scale.y);
-            steering = controls.air_pitch.abs().max(controls.steer.abs());
-        }
-
-        if steering > 0.05 {
-            // Damp harder while the driver is on the controls, so an input
-            // produces a rotation that stops when they let go rather than a
-            // spin that keeps winding up.
-            self.ang_vel *= 1.0 - (tuning.air_input_damping * steering * PHYSICS_DT).min(0.5);
-        }
 
         // What the chassis should be lined up with: level, or - once the ground
         // is close - the slope about to be landed on.
@@ -157,17 +139,10 @@ impl Vehicle {
             (Vec3::Y, tuning.air_self_right)
         };
 
-        // Assist, do not fight: back right off while the driver is steering.
-        let authority = if steering > 0.05 {
-            tuning.air_self_right_with_input
-        } else {
-            1.0
-        };
-
         // The cross product of current and target up is an axis-angle rotation
         // straight to the target, which is exactly the torque wanted.
         let correction = self.up().cross(target_up);
-        *torque += correction * (strength * authority * scale.length() / 3.0);
+        *torque += correction * (strength * scale.length() / 3.0);
 
         // Bleed off the rotation as the attitude comes good, so the assist
         // settles the car rather than swinging it past level and back.

@@ -34,12 +34,12 @@ fn title_buttons(width: f32, height: f32) -> Vec<TouchButton> {
             ("RANDOM".into(), Tap::Menu(MenuAction::Alternate)),
             ("CUSTOM".into(), Tap::Menu(MenuAction::Custom)),
             ("OPTIONS".into(), Tap::Menu(MenuAction::Back)),
-            ("RACE".into(), Tap::Menu(MenuAction::Confirm)),
+            ("NEXT".into(), Tap::Menu(MenuAction::Confirm)),
             (">".into(), Tap::Menu(MenuAction::PageNext)),
         ],
     );
-    if let Some(race) = actions.get_mut(4) {
-        race.primary = true;
+    if let Some(next) = actions.get_mut(4) {
+        next.primary = true;
     }
     all.extend(actions);
     let digits: Vec<(String, Tap)> = "1234567890"
@@ -94,20 +94,13 @@ impl Game {
     /// The touch buttons on the screen showing now.
     pub(super) fn touch_buttons(&self) -> Vec<TouchButton> {
         let (width, height) = (screen_width(), screen_height());
-        let u = ui_scale(height);
         match self.screen {
             Screen::Title => title_buttons(width, height),
+            Screen::Loading if self.preview_after_load => {
+                super::track_screen::touch_buttons(width, height, true)
+            }
             Screen::Loading => Vec::new(),
-            Screen::Preview => menu_row(
-                width,
-                height,
-                height - 56.0 - 100.0 * u,
-                vec![
-                    ("RACE", Tap::Menu(MenuAction::Confirm)),
-                    ("ANOTHER SEED", Tap::Menu(MenuAction::Alternate)),
-                    ("BACK", Tap::Menu(MenuAction::Back)),
-                ],
-            ),
+            Screen::Preview => super::track_screen::touch_buttons(width, height, false),
             Screen::Racing if self.paused => menu_row(
                 width,
                 height,
@@ -132,6 +125,7 @@ impl Game {
             ),
             Screen::Options => options_buttons(width, height, "CLEAR"),
             Screen::Generation => options_buttons(width, height, "DEFAULT"),
+            Screen::Select(step) => super::showroom::touch_buttons(step, width, height),
         }
     }
 
@@ -154,9 +148,13 @@ impl Game {
             hud::draw_drive_pad(&pad, &self.fonts);
         }
         let mut buttons = self.touch_buttons();
-        if self.screen == Screen::Title {
+        match self.screen {
             // The picker draws its own tiles.
-            buttons.retain(|b| !matches!(b.tap, Tap::Item(_)));
+            Screen::Title => buttons.retain(|b| !matches!(b.tap, Tap::Item(_))),
+            // And the track, car and time screens their own arrows.
+            Screen::Select(_) | Screen::Preview | Screen::Loading => buttons
+                .retain(|b| !matches!(b.tap, Tap::Menu(MenuAction::Left | MenuAction::Right))),
+            _ => {}
         }
         hud::draw_touch_buttons(&buttons, &self.fonts);
     }
