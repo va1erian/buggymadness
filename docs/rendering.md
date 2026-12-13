@@ -78,7 +78,12 @@ that matters:
   frame and glazing bars, curtains in some, and a Fresnel reflection of a
   faked environment - sky, cloud, and a dark skyline of hills and roofs
   that cuts across each pane at its own height as the view moves. The fine
-  patterns fade to their average with distance before they could shimmer.
+  patterns - and the circuit's kerbs, lines and chequers - are averaged
+  over each pixel's footprint on the surface (`shaders/filter.rs`, from
+  `fwidth` where `GL_OES_standard_derivatives` is there and a depth and
+  angle estimate where not), so each settles to its mean tone as it gets
+  too small to draw instead of beating into moire: what a mipmap does for
+  the baked textures, done by hand for what is computed per fragment.
   Pavements follow the ground in strips across their width and never climb
   a bank: where the ground rises above the road they run into it, so the
   only solid-looking thing beside the street is the ground the buggy
