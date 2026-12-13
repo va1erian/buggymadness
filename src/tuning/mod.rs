@@ -82,17 +82,21 @@ tuning! {
         /// Deliberately stronger than Earth: the classic arcade trick for
         /// keeping jumps snappy without making the car float.
         gravity = 19.0, 9.0, 30.0, "gravity";
-        mass = 800.0, 400.0, 1600.0, "mass kg";
+        mass = 1000.0, 400.0, 1600.0, "mass kg";
         /// Resistance to being spun about any axis, over the bare box figure.
         /// The failure it prevents is tripping over the nose on a landing, and
         /// it turned out to be the single most effective value in the fleet
         /// benchmark - a car that resists starting a tumble mostly does not
         /// finish one.
-        inertia_scale = 2.40, 0.8, 3.5, "inertia";
+        inertia_scale = 2.80, 0.8, 3.5, "inertia";
         /// Quadratic aerodynamic drag, `F = -drag * v * |v|`.
-        drag = 0.75, 0.0, 3.0, "aero drag";
+        drag = 0.94, 0.0, 3.0, "aero drag";
         angular_damping_ground = 2.2, 0.0, 8.0, "damp: ground";
-        angular_damping_air = 3.0, 0.0, 6.0, "damp: air";
+        /// The same for spin about the car's own vertical axis, with wheels
+        /// down. Low, so the tyres alone decide how the car rotates: raise
+        /// it and the car resists turning, and stops sliding its tail.
+        yaw_damping_ground = 0.5, 0.0, 8.0, "damp: yaw";
+        angular_damping_air = 0.2, 0.0, 6.0, "damp: air";
     }
 
     "Suspension" {
@@ -101,19 +105,24 @@ tuning! {
         /// Travel is bounded by ground clearance: the tyre has to reach further
         /// down than the floor pan does, or the buggy beaches itself.
         suspension_travel = 0.40, 0.15, 0.60, "travel m";
-        suspension_stiffness = 46_000.0, 10_000.0, 120_000.0, "spring N/m";
-        /// Under-damped on purpose - this is where the bounce comes from.
-        suspension_damp_bump = 5_000.0, 200.0, 12_000.0, "bump";
-        /// Higher than bump, so the wheels do not fly off crests.
-        suspension_damp_rebound = 4_100.0, 200.0, 14_000.0, "rebound";
-        bump_stop_stiffness = 260_000.0, 50_000.0, 600_000.0, "bump stop";
-        /// Couples the wheels on an axle. Without it a soft spring rate lets
-        /// the body flop over in corners - but too stiff is worse than too
-        /// soft, because a bar that is too strong transfers load onto the
-        /// outside pair and levers the inside wheels off the ground. The fleet
-        /// benchmark is clear about this: doubling this value from here roughly
-        /// triples the crash rate.
-        anti_roll = 15_000.0, 0.0, 60_000.0, "anti-roll";
+        suspension_stiffness = 57_500.0, 10_000.0, 120_000.0, "spring N/m";
+        /// About 0.7 of critical for the heave mode at the default mass:
+        /// firm enough that the car takes a landing in one motion.
+        suspension_damp_bump = 5_200.0, 200.0, 12_000.0, "bump";
+        /// Higher than bump (about 0.95 of critical), so the car settles after
+        /// a landing without a second bounce and the wheels do not fly off
+        /// crests.
+        suspension_damp_rebound = 7_000.0, 200.0, 14_000.0, "rebound";
+        /// Multiplies the bump damping while on the bump stop, so a hard
+        /// landing is absorbed there instead of springing back.
+        bump_stop_damping = 3.0, 1.0, 8.0, "stop damping x";
+        bump_stop_stiffness = 325_000.0, 50_000.0, 600_000.0, "bump stop";
+        /// Couples the wheels on an axle, so the body resists leaning. Too
+        /// stiff is worse than soft: a strong bar transfers load onto the
+        /// outside pair faster and snaps the weight across in a flick. (Its
+        /// force once pushed the wrong way, which made it a negative roll
+        /// stiffness; the old, lower value was tuned around that bug.)
+        anti_roll = 6_000.0, 0.0, 60_000.0, "anti-roll";
     }
 
     "Tyres" {
@@ -125,6 +134,18 @@ tuning! {
         /// how hard the tyre bites as it starts to slide - and at the default it
         /// reaches full grip at about seven degrees of slip, like a real tyre.
         cornering_stiffness = 18.0, 2.0, 30.0, "cornering stiff";
+        /// Slip angle, in degrees, at which a rear tyre on a loose surface
+        /// gives its best (tarmac peaks at about half that). Cornering on
+        /// the limit carries the tail this far out: it is how sideways the
+        /// car goes when it is driven hard.
+        slide_angle = 20.0, 4.0, 30.0, "slide angle";
+        /// Share of its peak grip a rear tyre keeps once it is past that
+        /// angle. At 1 a slide stops growing by itself; lower, and it carries
+        /// on until the driver catches it or the wheels dig in.
+        tyre_slide = 0.78, 0.4, 1.0, "sliding grip";
+        /// Grip of the rear tyres against the fronts. Below 1 the tail lets
+        /// go first and the car steps out when pushed; at 1 it ploughs.
+        rear_grip = 0.85, 0.6, 1.1, "rear grip";
         /// Share of the friction circle lateral grip may claim before any is
         /// left for drive or braking. Splitting the circle evenly instead lets a
         /// bootful of throttle eat the grip the tyre needs to hold its line.
@@ -132,6 +153,21 @@ tuning! {
         /// Below walking pace slip angle is meaningless, and the tyre simply
         /// cancels sideways velocity instead. This is how hard it does that.
         lateral_stiffness = 0.75, 0.2, 1.5, "low-speed grip";
+        /// How far up from the road, towards the centre of mass, the tyres'
+        /// side force acts, 0 to 1 - the arcade roll centre. At 0 the side
+        /// force levers the body over from road level, and the car tips well
+        /// below the grip it has; towards 1 cornering puts no roll into the
+        /// body at all. It sets the rollover threshold: see `raised_arm`.
+        roll_centre = 0.75, 0.0, 0.95, "roll centre";
+        /// The same for drive and braking force, which squats and dives the
+        /// car. Kept lower than the roll centre so weight transfer under power
+        /// and braking stays visible.
+        pitch_centre = 0.2, 0.0, 0.95, "pitch centre";
+        /// Wheel load, in multiples of the car's static share per wheel, past
+        /// which extra load buys little extra grip. See `apply_tyres`.
+        tyre_load_knee = 1.5, 1.0, 4.0, "load knee";
+        /// How much of the load beyond the knee still counts towards grip.
+        tyre_load_rolloff = 0.25, 0.0, 1.0, "load rolloff";
         water_grip_scale = 0.35, 0.05, 1.0, "grip: water";
     }
 
@@ -140,11 +176,16 @@ tuning! {
         /// Total rather than per wheel so the number keeps its meaning however
         /// the drive is split. Sized against the strong gravity: too little and
         /// hills become dead ends.
-        engine_force = 15_000.0, 2_000.0, 40_000.0, "drive N (total)";
+        engine_force = 18_000.0, 2_000.0, 40_000.0, "drive N (total)";
+        /// Throttle units per second the engine takes the pedal in at: power
+        /// builds over about a third of a second instead of snapping on.
+        throttle_rise = 3.5, 1.0, 20.0, "throttle rise /s";
+        /// And how fast it falls away when the pedal is eased off.
+        throttle_fall = 9.0, 1.0, 30.0, "throttle fall /s";
         top_speed = 46.0, 15.0, 90.0, "top speed";
-        reverse_force = 1_200.0, 200.0, 6_000.0, "reverse N";
-        brake_force = 6_500.0, 1_000.0, 20_000.0, "brake N";
-        rolling_resistance = 220.0, 0.0, 1_500.0, "roll. resist";
+        reverse_force = 1_500.0, 200.0, 6_000.0, "reverse N";
+        brake_force = 7_500.0, 1_000.0, 20_000.0, "brake N";
+        rolling_resistance = 275.0, 0.0, 1_500.0, "roll. resist";
     }
 
     "Boost" {
@@ -161,39 +202,23 @@ tuning! {
         max_steer = 0.50, 0.15, 1.2, "max lock";
         /// Fraction of full lock still available at top speed. Full lock at
         /// 40 m/s would be an instant spin.
-        steer_speed_falloff = 0.32, 0.05, 1.0, "lock at Vmax";
+        steer_speed_falloff = 0.28, 0.05, 1.0, "lock at Vmax";
         /// Radians per second the rack can move. This is steering weight.
-        steer_rate = 3.6, 0.5, 12.0, "rack rate";
+        steer_rate = 2.6, 0.5, 12.0, "rack rate";
     }
 
     "Airborne" {
-        /// Generous on purpose: a jump you cannot correct is a jump you crash.
-        air_pitch = 11.0, 0.0, 30.0, "pitch auth";
-        air_roll = 12.0, 0.0, 30.0, "roll auth";
-        air_yaw = 2.0, 0.0, 15.0, "yaw auth";
-        /// Seconds off the ground before the driver gets attitude control.
-        ///
-        /// Not zero, and this matters more than it looks: with a deliberately
-        /// bouncy suspension all four wheels leave the ground constantly on
-        /// rough going, and without a delay every one of those moments turns the
-        /// steering into a roll command. The car then lands sideways. Long
-        /// enough to ignore bumps, short enough to catch a real jump.
-        air_control_delay = 0.35, 0.0, 1.5, "control delay s";
-        /// Passive righting towards level with no input at all.
-        air_self_right = 3.4, 0.0, 12.0, "self-right";
-        /// Self-righting is scaled to this while the driver is on the controls,
-        /// so it assists rather than fights them.
-        air_self_right_with_input = 0.30, 0.0, 1.0, "sr w/ input";
-        /// Aims the chassis at the slope it is about to land on.
-        landing_assist = 7.0, 0.0, 20.0, "land assist";
+        // No driver control in the air: only these passive aids.
+        /// Faint pull towards level with no input at all.
+        air_self_right = 0.5, 0.0, 12.0, "self-right";
+        /// Turns the chassis towards the slope it is about to land on.
+        landing_assist = 9.0, 0.0, 20.0, "land assist";
         landing_assist_height = 12.0, 0.0, 40.0, "assist range";
-        /// Stops an input winding up a spin that outlives it.
-        air_input_damping = 2.6, 0.0, 10.0, "input damp";
     }
 
     "Body contact" {
-        body_collision_stiffness = 220_000.0, 50_000.0, 600_000.0, "penalty k";
-        body_collision_damping = 9_000.0, 0.0, 30_000.0, "penalty c";
+        body_collision_stiffness = 275_000.0, 50_000.0, 600_000.0, "penalty k";
+        body_collision_damping = 11_250.0, 0.0, 30_000.0, "penalty c";
         /// Low on purpose: a high value plants the nose on touchdown and levers
         /// the whole car over it.
         body_collision_friction = 0.26, 0.0, 1.5, "scrape mu";
@@ -204,8 +229,13 @@ tuning! {
         /// its own random colour. Rounded to the nearest whole car.
         cpu_driver_count = 5.0, 0.0, 12.0, "CPU drivers";
         /// Which car the race is run in, the player's and the fleet's alike:
-        /// an index into `carmodel::Car::ALL`, chosen on the options screen.
-        car = 0.0, 0.0, 1.0, "car";
+        /// an index into `carmodel::Car::ALL`, chosen on the car screen.
+        car = 0.0, 0.0, (crate::carmodel::Car::ALL.len() - 1) as f32, "car";
+        /// The conditions last chosen on the time screen, offered first
+        /// next time: an index into `conditions::PRESETS`. Choosing one sets
+        /// the hour below (`Conditions::apply`).
+        conditions = crate::conditions::DEFAULT as f32, 0.0,
+            (crate::conditions::PRESETS.len() - 1) as f32, "conditions";
     }
 
     "Sky" {
@@ -223,11 +253,11 @@ tuning! {
         /// Above 1, so a submerged buggy rises and floats where it can still be
         /// driven. Below 1 it sinks and stays there.
         water_buoyancy = 1.45, 0.5, 3.0, "buoyancy x";
-        water_drag_linear = 260.0, 0.0, 3_000.0, "drag linear";
-        water_drag_quadratic = 45.0, 0.0, 400.0, "drag quad";
+        water_drag_linear = 325.0, 0.0, 3_000.0, "drag linear";
+        water_drag_quadratic = 56.0, 0.0, 400.0, "drag quad";
         /// Vertical only. Buoyancy is a stiff spring, and without this the
         /// buggy bobs like a cork for the best part of a minute.
-        water_heave_damping = 4_500.0, 0.0, 20_000.0, "heave damp";
+        water_heave_damping = 5_600.0, 0.0, 20_000.0, "heave damp";
     }
 
     "World (next world)" {

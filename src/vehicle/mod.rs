@@ -110,11 +110,10 @@ pub struct Controls {
     /// -1 (left) to 1 (right).
     pub steer: f32,
     pub handbrake: bool,
-    /// Nose up/down request while airborne, -1 to 1.
-    pub air_pitch: f32,
     pub boost: bool,
 }
 
+#[derive(Clone)]
 pub struct Vehicle {
     pub pos: Vec3,
     pub vel: Vec3,
@@ -124,11 +123,11 @@ pub struct Vehicle {
     pub wheels: [Wheel; 4],
     /// Smoothed steering rack angle, radians.
     pub steer_angle: f32,
+    /// The throttle the engine is actually delivering, 0 to 1: the pedal
+    /// eased in, so power arrives as a surge rather than a snap.
+    throttle: f32,
     /// Seconds spent upside down or wedged, used to trigger a recovery.
     stuck_for: f32,
-    /// Seconds since the last wheel left the ground, used to hold off air
-    /// control until the buggy is genuinely airborne rather than merely bouncing.
-    airborne_for: f32,
     /// Largest impact this step, in m/s. Read by the HUD and effects.
     pub last_impact: f32,
     /// Set for one step when the vehicle auto-recovered.
@@ -156,11 +155,12 @@ pub struct Vehicle {
 impl Vehicle {
     pub fn new(pos: Vec3, heading: f32) -> Self {
         let wheelbase = 1.42;
-        // Half-track and mount height together set the rollover threshold:
-        // `track / (height of the centre of mass above the contact patch)`, in
-        // g. That has to stay above the tyre's mu or the buggy tips before it
-        // slides, and every hard corner ends on its roof. At these values the
-        // threshold is about 1.7 g against a grip limit of 1.45.
+        // Half-track and mount height together set the car's own rollover
+        // threshold: `track / (height of the centre of mass above the contact
+        // patch)`, about 1.7 g, which is below what tarmac's tyres hold (1.45 x
+        // 1.35 = 1.96 g). Hence `Tuning::roll_centre`: the tyres' side force
+        // acts part-way up to the centre of mass, which lifts the threshold to
+        // about 6.8 g. The wheel geometry itself is baked into the car models.
         let track = 0.95;
         let mount_y = 0.38;
         let specs = [
@@ -195,8 +195,8 @@ impl Vehicle {
             ang_vel: Vec3::ZERO,
             wheels: specs.map(Wheel::new),
             steer_angle: 0.0,
+            throttle: 0.0,
             stuck_for: 0.0,
-            airborne_for: 0.0,
             last_impact: 0.0,
             recovered: false,
             safe_spot: None,
@@ -307,7 +307,6 @@ impl Vehicle {
         self.vel = Vec3::ZERO;
         self.ang_vel = Vec3::ZERO;
         self.stuck_for = 0.0;
-        self.airborne_for = 0.0;
         self.submerged_for = 0.0;
         for wheel in &mut self.wheels {
             wheel.suspension_length = Tuning::default().suspension_rest;
@@ -321,13 +320,8 @@ impl Vehicle {
         self.recovered = false;
         self.last_impact = 0.0;
 
-        self.airborne_for = if self.airborne() {
-            self.airborne_for + dt
-        } else {
-            0.0
-        };
-
         self.update_steering(tuning, controls, dt);
+        self.update_throttle(tuning, controls, dt);
         self.update_boost(tuning, controls, dt);
 
         let mut force = Vec3::new(0.0, -tuning.gravity * tuning.mass, 0.0);
@@ -338,7 +332,7 @@ impl Vehicle {
         self.apply_tyres(tuning, controls, dt, &mut force, &mut torque);
         self.apply_body_collision(terrain, tuning, &mut force, &mut torque);
         self.apply_drag(terrain, tuning, &mut force);
-        self.apply_air_control(terrain, tuning, controls, &mut torque);
+        self.apply_air_stability(terrain, tuning, &mut torque);
 
         self.integrate(tuning, force, torque, dt);
         self.collide_buildings(terrain);

@@ -1,5 +1,6 @@
 //! [`ChunkCache`]'s per-frame streaming: synchronous and worker-thread updates, priming.
 
+use super::cache::RELIGHT_COS;
 use super::*;
 
 impl ChunkCache {
@@ -148,6 +149,15 @@ impl ChunkCache {
         progress: &(dyn Fn(f32) + Sync),
     ) {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        // Under a sun that has moved - another time of day picked for the
+        // same world - everything is built again, not relit: priming builds
+        // it all at once anyway, and a relight only redoes the sun's term,
+        // which leaves the kerbs' stripes and the picture's brightness wrong
+        // until streaming has replaced each tile.
+        if self.seed == terrain.seed && self.sun.dot(sun) < RELIGHT_COS {
+            self.clear();
+            self.sun = sun;
+        }
         self.settle(terrain.seed, centre, sun);
         // Start the streaming threads now, behind the loading screen: started
         // with the first chunk to stream, eight threads attaching to the

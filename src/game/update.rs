@@ -39,12 +39,13 @@ impl Game {
         }
         match self.screen {
             Screen::Title => self.update_title(dt),
-            Screen::Loading => self.update_loading(),
+            Screen::Loading => self.update_loading(dt),
             Screen::Preview => self.update_preview(dt),
             Screen::Racing => self.update_race(dt),
             Screen::Results => self.update_results(),
             Screen::Options => self.update_options(),
             Screen::Generation => self.update_generation(),
+            Screen::Select(step) => self.update_select(step, dt),
         }
 
         // The camera and the dust keep living even when the race does not. Both
@@ -65,39 +66,8 @@ impl Game {
         }
     }
 
-    /// The fly-over before a race: commit to the seed, pick another, or go
-    /// back to the title.
-    fn update_preview(&mut self, dt: f32) {
-        if self.input.menu(MenuAction::Confirm) {
-            self.prime_start();
-            self.begin_race(false);
-            return;
-        }
-        if self.input.menu(MenuAction::Back) {
-            // The title draws the world from the start line too.
-            self.prime_start();
-            self.seed_input = self.seed.to_string();
-            self.preview = None;
-            self.screen = Screen::Title;
-            return;
-        }
-        if self.input.menu(MenuAction::Alternate) {
-            let seed = Rng::from_clock().next_u64() % 1_000_000_000;
-            self.seed_input = seed.to_string();
-            self.start_race(seed, true);
-            return;
-        }
-        let Some(preview) = &mut self.preview else {
-            self.screen = Screen::Title;
-            return;
-        };
-        preview.update(&self.terrain, dt);
-        let eye = preview.camera3d(1.0).position;
-        self.stream_around(eye);
-    }
-
     /// Streams both chunk rings in round `centre`, wherever the view is.
-    fn stream_around(&mut self, centre: Vec3) {
+    pub(super) fn stream_around(&mut self, centre: Vec3) {
         perf::time("stream", || {
             let sun = self.sun();
             self.chunks.set_spec(self.near_spec());

@@ -24,6 +24,37 @@ const VERSIONS: &[(&str, &[&str])] = &[
         "# buggymadness tuning v3",
         &["far_height_bias", "far_height_bias_steep"],
     ),
+    // The car was made heavier and planted, and lost its air control: every
+    // value that sets how it drives was retuned together, so an older file's
+    // lighter springs and dampers must not be paired with the new mass.
+    (
+        "# buggymadness tuning v4",
+        &[
+            "mass",
+            "inertia_scale",
+            "drag",
+            "angular_damping_air",
+            "angular_damping_ground",
+            "suspension_stiffness",
+            "suspension_damp_bump",
+            "suspension_damp_rebound",
+            "bump_stop_stiffness",
+            "anti_roll",
+            "engine_force",
+            "reverse_force",
+            "brake_force",
+            "rolling_resistance",
+            "steer_rate",
+            "steer_speed_falloff",
+            "body_collision_stiffness",
+            "body_collision_damping",
+            "water_drag_linear",
+            "water_drag_quadratic",
+            "water_heave_damping",
+            "landing_assist",
+            "air_self_right",
+        ],
+    ),
 ];
 /// First line of a file saved now.
 const HEADER: &str = VERSIONS[VERSIONS.len() - 1].0;
@@ -64,7 +95,7 @@ impl Tuning {
 
     /// Takes the values a saved file holds, bar any retuned since it was
     /// written.
-    fn apply_saved(&mut self, text: &str) {
+    pub(super) fn apply_saved(&mut self, text: &str) {
         let saved: Vec<(String, f32)> = text
             .lines()
             .filter_map(|line| {

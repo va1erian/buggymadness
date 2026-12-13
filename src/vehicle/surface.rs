@@ -35,6 +35,68 @@ pub(super) fn grip_scale_for_surface(surface: u8) -> f32 {
     }
 }
 
+/// How a rear tyre lets go on `surface`: a multiplier on
+/// [`crate::tuning::Tuning::slide_angle`], the slip angle at which it peaks,
+/// and one on [`crate::tuning::Tuning::tyre_slide`], the share of that peak
+/// it keeps once past it. Tarmac bites early and holds on to most of its
+/// grip, so the car stays tidy unless provoked; a dirt road is marbles over
+/// hardpack, where the tail has to swing well out before the tyres give
+/// their best, and gives way further once they are past it.
+pub(super) fn slide_for_surface(surface: u8) -> (f32, f32) {
+    match road_geometry::pavement(surface) {
+        Some(Pavement::Tarmac | Pavement::Street) => (0.45, 1.18),
+        Some(Pavement::Dirt) => (1.0, 1.0),
+        None if surface == WETLAND_SURFACE_CLASS => (1.0, 0.95),
+        None => (0.9, 1.0),
+    }
+}
+
+/// The sideways force of a rear tyre as a share of its peak, at a slip angle
+/// of `angle` radians which a tyre that never let go would answer with
+/// `demand` times the peak. It peaks at `peak_angle` and holds `held` of
+/// that once it is sliding.
+///
+/// The curve has four parts. It follows the demand at first, as stiff as a
+/// front tyre, so the car is as steady in a straight line as it ever was.
+/// From [`BITE`] of the peak it goes soft, and only reaches the peak at
+/// `peak_angle`: cornering on the limit therefore carries the tail that far
+/// out, which is the skid. Past the peak it sinks to `held`. Further round
+/// still, a wheel going mostly sideways ploughs and banks up whatever it is
+/// sliding on, and the force climbs past the peak - which is what catches a
+/// slide before it is a spin.
+pub(super) fn slide_curve(demand: f32, angle: f32, peak_angle: f32, held: f32) -> f32 {
+    /// Share of the peak up to which the tyre is still simply gripping.
+    const BITE: f32 = 0.55;
+    /// Slip angles, in radians, between which a ploughing tyre digs in, and
+    /// the share of the peak it then makes.
+    const PLOUGH: (f32, f32, f32) = (0.5, 1.0, 1.2);
+    if demand <= BITE {
+        return demand;
+    }
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    // The angle at which the demand reached `BITE`.
+    let bite_angle = angle * BITE / demand;
+    let peak_angle = peak_angle.max(bite_angle / BITE);
+    let sliding = if angle < peak_angle {
+        let t = (angle - bite_angle) / (peak_angle - bite_angle).max(1e-4);
+        BITE + (1.0 - BITE) * (1.0 - (1.0 - t) * (1.0 - t))
+    } else {
+        1.0 + (held - 1.0) * smooth(((angle - peak_angle) / peak_angle).clamp(0.0, 1.0))
+    };
+    let plough = smooth(((angle - PLOUGH.0) / (PLOUGH.1 - PLOUGH.0)).clamp(0.0, 1.0));
+    sliding + (PLOUGH.2 - sliding).max(0.0) * plough
+}
+
+/// The largest [`grip_scale_for_surface`] of any surface class: what the
+/// rollover threshold has to beat, since the grippiest road is where the car
+/// corners hardest.
+#[cfg(test)]
+pub(super) fn max_grip_scale() -> f32 {
+    (0..=u8::MAX)
+        .map(grip_scale_for_surface)
+        .fold(0.0, f32::max)
+}
+
 /// Multiplier on [`crate::tuning::Tuning::rolling_resistance`] for the surface
 /// under a wheel - a sealed road drags least, a packed dirt one somewhat more
 /// (loose stuff on top, and the bumps soak up energy), open ground more again.

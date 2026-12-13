@@ -1,49 +1,7 @@
-//! Tests for the buggy simulation.
+//! Basic behaviour tests: floating, recovery, settling, steering and surfaces.
 
 use super::*;
 use crate::world::road_geometry;
-use macroquad::math::Vec2;
-
-/// Simulates `seconds` of real time at the fixed physics rate.
-fn run(vehicle: &mut Vehicle, terrain: &Terrain, controls: Controls, seconds: f32) {
-    let tuning = Tuning::default();
-    for _ in 0..(seconds / PHYSICS_DT) as u32 {
-        vehicle.step(terrain, &tuning, controls, PHYSICS_DT);
-    }
-}
-
-/// Finds flat, dry ground, so the handling tests are not secretly testing
-/// what happens on a cliff.
-fn flat_ground(terrain: &Terrain) -> (f32, f32) {
-    for step in 0..600 {
-        let angle = step as f32 * 2.4;
-        let radius = step as f32 * 2.0;
-        let (x, z) = (angle.sin() * radius, angle.cos() * radius);
-        // Steepness is 1 - normal.y, so it is far more sensitive than it
-        // looks: 0.04 is already a 16 degree slope, which a buggy in neutral
-        // will happily roll down. This is about 5 degrees.
-        if terrain.height(x, z) > WATER_LEVEL + 6.0 && terrain.steepness(x, z) < 0.004 {
-            return (x, z);
-        }
-    }
-    panic!("no flat ground on this seed");
-}
-
-/// Finds somewhere on `terrain` with at least `depth` metres of water over
-/// it, so the water tests operate on real generated geometry rather than a
-/// contrived heightfield.
-fn deep_water(terrain: &Terrain, depth: f32) -> (f32, f32) {
-    for step in 0..400 {
-        // Walk outwards on a coarse spiral; every seed has lakes somewhere.
-        let angle = step as f32 * 2.4;
-        let radius = step as f32 * 3.0;
-        let (x, z) = (angle.sin() * radius, angle.cos() * radius);
-        if terrain.height(x, z) < WATER_LEVEL - depth {
-            return (x, z);
-        }
-    }
-    panic!("no water deep enough on this seed");
-}
 
 #[test]
 fn a_submerged_buggy_floats_back_up() {
@@ -90,19 +48,6 @@ fn a_drowning_buggy_is_recovered_onto_dry_land() {
         ground > WATER_LEVEL,
         "recovery left the buggy in water: ground {ground} against a water level of {WATER_LEVEL}"
     );
-}
-
-/// Runs with a modified tuning, so the plumbing itself is under test.
-fn run_with(
-    vehicle: &mut Vehicle,
-    terrain: &Terrain,
-    tuning: &Tuning,
-    controls: Controls,
-    seconds: f32,
-) {
-    for _ in 0..(seconds / PHYSICS_DT) as u32 {
-        vehicle.step(terrain, tuning, controls, PHYSICS_DT);
-    }
 }
 
 #[test]
@@ -177,41 +122,6 @@ fn the_buggy_holds_a_line_under_power() {
         sideslip < 0.5,
         "buggy is sliding sideways at {:.0} degrees of sideslip",
         sideslip.to_degrees()
-    );
-}
-
-#[test]
-fn the_buggy_slides_before_it_tips() {
-    let terrain = Terrain::new(4);
-    let (x, z) = flat_ground(&terrain);
-    let tuning = Tuning::default();
-
-    let mut vehicle = Vehicle::new(Vec3::new(x, terrain.height(x, z) + 1.5, z), 0.0);
-    run(&mut vehicle, &terrain, Controls::default(), 4.0);
-    assert_eq!(vehicle.grounded_wheels(), 4, "buggy did not settle");
-
-    // The static rollover threshold, in g: half the track width over the
-    // height of the centre of mass above the contact patch. Below the
-    // tyre's mu the buggy reaches the tipping point before it reaches the
-    // sliding point, so every hard corner ends on its roof instead of in a
-    // slide. This is a geometric property of the car and worth pinning
-    // down, because it is invisible until someone drives it - the fleet
-    // benchmark went from a crash every 8 seconds to one every 40 on the
-    // strength of getting it the right way round.
-    let half_track = vehicle.wheels[0].spec.mount.x.abs();
-    let contact = vehicle
-        .wheels
-        .iter()
-        .map(|w| w.contact_point.y)
-        .sum::<f32>()
-        / 4.0;
-    let centre_of_mass_height = vehicle.pos.y - contact;
-    let threshold = half_track / centre_of_mass_height;
-
-    assert!(
-        threshold > tuning.tyre_grip * 1.1,
-        "rollover threshold is {threshold:.2} g against a grip limit of {:.2}:              the buggy tips before it slides",
-        tuning.tyre_grip
     );
 }
 

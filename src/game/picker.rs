@@ -55,8 +55,8 @@ impl Game {
         self.picker.update(dt, &spec);
     }
 
-    /// Races the selected tile, fly-over first: the world already loaded if
-    /// it is that one, the picker's own if it holds it, or grown afresh.
+    /// Opens the track screen on the selected tile: the world already loaded
+    /// if it is that one, the picker's own if it holds it, or grown afresh.
     pub(super) fn race_picked(&mut self) {
         let seed = self.picker.selected_seed();
         let spec = self.tuning.world_spec();
@@ -65,6 +65,7 @@ impl Game {
         let loaded = seed == self.seed && self.terrain.spec() == spec;
         match keep {
             Some(keep) if !loaded => {
+                self.track.wait(seed);
                 self.preview_after_load = true;
                 let (near, far) = ring_caches(&self.tuning, seed);
                 self.loading = Some(worldgen::spawn_world_from(
@@ -189,6 +190,13 @@ impl Game {
         if let Some((label, remaining)) = &self.message {
             hud::draw_banner(label, *remaining, &self.fonts);
         }
+        self.show_track_still();
+    }
+
+    /// The selected track's picture on a handheld's second screen, while
+    /// the track, the car and the time are being chosen.
+    pub(super) fn show_track_still(&mut self) {
+        let spec = self.tuning.world_spec();
         if let Some(summary) = self.picker.selected_summary() {
             let t = &summary.thumbnail;
             let id = summary.seed ^ (u64::from(spec.fingerprint()) << 40);

@@ -62,10 +62,10 @@ impl Action {
     /// What the options screen calls it.
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Action::Throttle => "THROTTLE / PITCH UP",
-            Action::Brake => "BRAKE / PITCH DOWN",
-            Action::SteerLeft => "STEER / ROLL LEFT",
-            Action::SteerRight => "STEER / ROLL RIGHT",
+            Action::Throttle => "THROTTLE",
+            Action::Brake => "BRAKE / REVERSE",
+            Action::SteerLeft => "STEER LEFT",
+            Action::SteerRight => "STEER RIGHT",
             Action::Handbrake => "HANDBRAKE",
             Action::Boost => "BOOST",
             Action::Respawn => "RESPAWN",

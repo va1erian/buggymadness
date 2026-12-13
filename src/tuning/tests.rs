@@ -88,3 +88,19 @@ fn far_trees_are_off_unless_they_reach_past_the_near_ring() {
     tuning.near_view_radius = 10.0;
     assert_eq!(tuning.tree_radius(), 0.0);
 }
+
+/// A file saved by an older build still loads: the air control values it holds
+/// no longer exist and are ignored, and values retuned since keep today's
+/// defaults rather than the old ones.
+#[test]
+fn a_file_with_removed_and_retuned_names_still_loads() {
+    let mut tuning = Tuning::default();
+    tuning.apply_saved(
+        "# buggymadness tuning v3\nair_pitch 11\nair_roll 12\nair_control_delay 0.35\n\
+         mass 800\nsuspension_damp_bump 5000\nfar_view_radius 9\n",
+    );
+    let defaults = Tuning::default();
+    assert_eq!(tuning.mass, defaults.mass);
+    assert_eq!(tuning.suspension_damp_bump, defaults.suspension_damp_bump);
+    assert_eq!(tuning.far_view_radius, 9.0);
+}

@@ -195,6 +195,7 @@ impl Interp {
         }
         Ok(Model {
             title: self.title.ok_or("the model has no `title` line")?,
+            livery: self.livery,
             parts: self.parts,
             anchors: self.anchors,
             suspension,

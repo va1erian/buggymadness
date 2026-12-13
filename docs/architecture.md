@@ -3,7 +3,7 @@
 | Module | Role | See also |
 | --- | --- | --- |
 | `main` | Module declarations, shared constants, `main` | |
-| `game` | The `Game` state: world loading, per-frame update, physics stepping, draw passes | |
+| `game` | The `Game` state: world loading, per-frame update, physics stepping, draw passes; the menu flow's track screen (`game::track_screen`, the fly-over where the seed is chosen and the next one generated in the background) and car and time screens (`game::showroom`), each a pure, tested state machine on its own clocks | |
 | `ai`, `input` | The autopilot and CPU drivers' pace; keyboard, gamepad (gilrs, or the Android JNI bridge) and touchscreen controls | |
 | `cli`, `tools` | Command-line options; the benchmarks, tours and stats tools they start | [Performance](performance.md) |
 | `noise`, `terrain` | The seeded heightfield everything else sits on | [World generation](world-generation.md) |
@@ -23,12 +23,13 @@
 | `civil` | The circuit's tunnels, bridges and closed side roads as meshes, batched with the towns' | [World generation](world-generation.md) |
 | `props` | The posts, tyre walls, billboards, street lamps and cones a car knocks flying: simple rigid bodies until they come to rest | [Physics](physics.md) |
 | `tuning` | Live physics values and the F2 panel | [Physics](physics.md) |
+| `conditions` | The time-of-day presets the time screen offers (`Conditions`: a name, a line, an hour), with room for weather | |
 | `effects` | Wheel dust | |
 | `camera` | Damped chase camera | |
 | `course`, `records` | Checkpoints along the race route, timing, personal bests | |
 | `route` | The race's line: the race circuit, or failing that a lap (or there-and-back) out of the road network | [World generation](world-generation.md) |
 | `racesim`, `map` | `--race-sim` headless laps (one car or a whole field) and `--map` top-down pictures, for judging generated tracks | |
-| `hud` | HUD and menus | |
+| `hud` | HUD and menus, among them the track, car and time screens' interface (`hud::showroom`, sharing one frame: header, steps, arrows, help) | |
 | `debugview` | `F4` field inspector - a raw top-down view of `world`'s layers | [World generation](world-generation.md) |
 | `pregen` | `--pregen-bench` per-phase pregeneration timing | [World generation](world-generation.md) |
 

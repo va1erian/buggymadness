@@ -19,12 +19,18 @@ impl Vehicle {
         let body_alpha = body_torque / Self::inertia(tuning);
         self.ang_vel += self.rot * body_alpha * dt;
 
-        let damping = if self.airborne() {
-            tuning.angular_damping_air
+        // On the ground, roll and pitch are damped hard but yaw only
+        // lightly: yaw damping is a torque the front tyres have to fight in
+        // every corner, which leaves the rears half idle - they can then
+        // never be made to slide, and the car corners as if on rails.
+        if self.airborne() {
+            self.ang_vel *= (-tuning.angular_damping_air * dt).exp();
         } else {
-            tuning.angular_damping_ground
-        };
-        self.ang_vel *= (-damping * dt).exp();
+            let up = self.up();
+            let yaw = up * self.ang_vel.dot(up);
+            self.ang_vel = (self.ang_vel - yaw) * (-tuning.angular_damping_ground * dt).exp()
+                + yaw * (-tuning.yaw_damping_ground * dt).exp();
+        }
 
         // Quaternion derivative: dq/dt = 1/2 * omega * q.
         let spin = Quat::from_xyzw(self.ang_vel.x, self.ang_vel.y, self.ang_vel.z, 0.0);

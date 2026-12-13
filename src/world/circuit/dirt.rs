@@ -110,6 +110,15 @@ impl DirtSectors {
             .fold(0.0, f32::max)
     }
 
+    /// The share of the lap that is dirt, `0..1`.
+    pub(crate) fn share(&self) -> f32 {
+        if self.length <= 0.0 {
+            return 0.0;
+        }
+        let dirt: f32 = self.sectors.iter().map(|&(start, end)| end - start).sum();
+        (dirt / self.length).clamp(0.0, 1.0)
+    }
+
     /// What the carriageway is made of at arc length `s`.
     pub(crate) fn pavement_at(&self, s: f32) -> Pavement {
         if self.dirtiness(s) >= 0.5 {
@@ -175,6 +184,8 @@ mod tests {
         assert_eq!(dirt.pavement_at(910.0), Pavement::Tarmac);
         // Wraps round the lap.
         assert_eq!(dirt.dirtiness(2700.0), 1.0);
+        assert!((dirt.share() - 0.2).abs() < 1e-6);
+        assert_eq!(DirtSectors::default().share(), 0.0);
     }
 
     #[test]

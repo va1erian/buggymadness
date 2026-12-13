@@ -57,6 +57,9 @@ pub(crate) struct Options {
     /// Screenshot the title screen's track picker filling in and after
     /// paging, print how long each page took, then exit.
     pub(crate) picker_shot: bool,
+    /// Screenshot the car and time screens - opening, mid-slide, every
+    /// time of day - without saving a choice, then exit.
+    pub(crate) menu_tour: bool,
     /// Save a top-down PNG map of the world and course, then exit.
     pub(crate) map: bool,
     /// Drive the road race headless with the autopilot on this many seeds.
@@ -104,6 +107,7 @@ pub(crate) fn parse_args() -> Options {
         spawn_at: None,
         shot: false,
         picker_shot: false,
+        menu_tour: false,
         map: false,
         race_sim: None,
         race_tour: false,
@@ -140,6 +144,7 @@ pub(crate) fn parse_args() -> Options {
             "--no-ribbon" => options.no_ribbon = true,
             "--shot" => options.shot = true,
             "--picker-shot" => options.picker_shot = true,
+            "--menu-tour" => options.menu_tour = true,
             "--map" => options.map = true,
             "--race-tour" => options.race_tour = true,
             "--textures" => options.textures = true,

@@ -20,6 +20,7 @@ mod chunks;
 mod civil;
 mod cli;
 mod clip;
+mod conditions;
 mod config;
 mod course;
 mod debugview;
@@ -69,8 +70,8 @@ use crate::tuning::Tuning;
 use cli::parse_args;
 use game::{load_fonts, ring_caches, spawn_world, Game};
 use tools::{
-    biome_tour, buggy_tour, geom_stats, inspect, picker_shot, race_tour, render_bench, road_flight,
-    road_stats, road_tour, save_screenshot, settlement_stats, structure_stats,
+    biome_tour, buggy_tour, geom_stats, inspect, menu_tour, picker_shot, race_tour, render_bench,
+    road_flight, road_stats, road_tour, save_screenshot, settlement_stats, structure_stats,
 };
 
 pub use ai::{autopilot, autopilot_towards, collide_cars, cool_down, cpu_pace, Pace};
@@ -310,6 +311,10 @@ async fn main() {
     }
     if options.picker_shot {
         picker_shot(game).await;
+        return;
+    }
+    if options.menu_tour {
+        menu_tour(game).await;
         return;
     }
     if options.demo || option_env!("BM_DEMO").is_some() || devprops::flag("demo") {

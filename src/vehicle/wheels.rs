@@ -76,7 +76,15 @@ impl Vehicle {
             // change, which already folds in both body motion and terrain shape.
             let velocity = (previous_length - length) / dt;
             let damping = if velocity > 0.0 {
-                tuning.suspension_damp_bump
+                // On the bump stop the rubber is squashing, not springing:
+                // it soaks the landing up rather than handing it back, which
+                // is what stops a hard touchdown throwing the car up again
+                // with whatever spin the impact gave it.
+                if compression > bump_stop_start {
+                    tuning.suspension_damp_bump * tuning.bump_stop_damping
+                } else {
+                    tuning.suspension_damp_bump
+                }
             } else {
                 tuning.suspension_damp_rebound
             };
@@ -104,10 +112,12 @@ impl Vehicle {
             if difference.abs() < 1e-4 {
                 continue;
             }
+            // The side that is more compressed is pushed back up, the other
+            // pulled down: the bar resists the body leaning.
             let magnitude = difference * tuning.anti_roll;
             let up = self.up();
 
-            for (index, sign) in [(left, -1.0f32), (right, 1.0f32)] {
+            for (index, sign) in [(left, 1.0f32), (right, -1.0f32)] {
                 if !self.wheels[index].grounded {
                     continue;
                 }
@@ -122,6 +132,23 @@ impl Vehicle {
     // -----------------------------------------------------------------------
     // Tyres
     // -----------------------------------------------------------------------
+
+    /// The lever arm a tyre force acts through, from the centre of mass: the
+    /// contact patch's own arm, with `fraction` of its height below the centre
+    /// of mass taken out.
+    ///
+    /// A tyre really pushes at the road, a long way under the centre of mass,
+    /// and that lever is what rolls a car over in a corner - and, for the
+    /// pitching version, what dives and squats it. A real car's body is
+    /// tied to the road through suspension links that act far higher than the
+    /// tyre does (the roll centre); this is the arcade version of the same
+    /// trick, applying the force `fraction` of the way up from the road to the
+    /// centre of mass. The force itself, and the friction limit on it, are
+    /// untouched: only the moment it puts into the body changes.
+    pub(super) fn raised_arm(&self, arm: Vec3, fraction: f32) -> Vec3 {
+        let up = self.up();
+        arm - up * (arm.dot(up) * fraction)
+    }
 
     pub(super) fn apply_tyres(
         &mut self,
@@ -143,7 +170,7 @@ impl Vehicle {
         // Throttle above zero drives; below zero it brakes until stopped, then
         // becomes reverse - the familiar single-axis arcade control.
         let (throttle, brake) = if controls.throttle >= 0.0 {
-            (controls.throttle, 0.0)
+            (self.throttle, 0.0)
         } else if forward_speed > 1.0 {
             (0.0, -controls.throttle)
         } else {
@@ -178,6 +205,18 @@ impl Vehicle {
 
             // Effective mass this tyre is holding up, straight from its load.
             let share = (wheel.load / tuning.gravity).max(1.0);
+
+            // The load that counts towards grip. A real tyre's grip rises less
+            // than in proportion to load, and here it has to: a landing or a
+            // lean that drives the outside wheels into their bump stops spikes
+            // their load to several times the car's weight, and grip that
+            // followed it would be several times the car's weight sideways -
+            // exactly the force that rolls the car further over, which spikes
+            // the load again. Past the knee, extra load counts for only a
+            // fraction.
+            let knee = tuning.tyre_load_knee * tuning.mass * tuning.gravity / 4.0;
+            let grip_load =
+                wheel.load.min(knee) + (wheel.load - knee).max(0.0) * tuning.tyre_load_rolloff;
 
             // --- Longitudinal ---------------------------------------------
             let drive = if !wheel.spec.driven {
@@ -228,10 +267,8 @@ impl Vehicle {
             // velocity outright. That is what stops a parked car creeping.
             let reference_speed = v_forward.abs().max(SLIP_REFERENCE_SPEED);
             let slip_angle = (v_lateral / reference_speed).atan();
-            let by_slip_angle = -slip_angle * tuning.cornering_stiffness * wheel.load;
             let by_cancellation = -v_lateral * share / dt * tuning.lateral_stiffness;
             let blend = (v_forward.abs() / SLIP_BLEND_SPEED).clamp(0.0, 1.0);
-            let f_lat = by_slip_angle * blend + by_cancellation * (1.0 - blend);
 
             // --- Friction circle -------------------------------------------
             let mut mu = tuning.tyre_grip;
@@ -239,11 +276,38 @@ impl Vehicle {
                 mu *= tuning.water_grip_scale;
             }
             mu *= grip_scale_for_surface(wheel.surface);
+            if !wheel.spec.steered {
+                // The tail lets go a little before the nose, so a car pushed
+                // past the limit steps out rather than ploughing straight on.
+                mu *= tuning.rear_grip;
+            }
             if handbrake_here {
                 // Locked rears break traction sideways: that is the drift.
                 mu *= 0.55;
             }
-            let limit = mu * wheel.load;
+            let limit = mu * grip_load;
+
+            // The front tyres grip up to their peak and hold it. The rears
+            // let go progressively and lose some of their grip once sliding,
+            // the more so on loose ground - see `slide_curve`. (Front tyres
+            // that gave up past their peak would take the steering with
+            // them, and the car would plough.)
+            let peak_force = limit * tuning.lateral_priority;
+            let demand =
+                slip_angle.abs() * tuning.cornering_stiffness * grip_load / peak_force.max(1e-3);
+            let share = if wheel.spec.steered {
+                demand.min(1.0)
+            } else {
+                let (angle_scale, held_scale) = slide_for_surface(wheel.surface);
+                slide_curve(
+                    demand,
+                    slip_angle.abs(),
+                    tuning.slide_angle.to_radians() * angle_scale,
+                    (tuning.tyre_slide * held_scale).min(1.0),
+                )
+            };
+            let by_slip_angle = -slip_angle.signum() * peak_force * share;
+            let f_lat = by_slip_angle * blend + by_cancellation * (1.0 - blend);
 
             // Lateral gets first call on the circle, up to its priority share;
             // drive and braking take what is left. Scaling both in proportion
@@ -251,13 +315,17 @@ impl Vehicle {
             // means a bootful of throttle consumes exactly the grip the tyre
             // needs to hold its line, so the car spins the moment it is asked to
             // both accelerate and turn.
-            let lateral_cap = limit * tuning.lateral_priority;
+            // A ploughing rear tyre may pass its peak, but never the circle.
+            let lateral_cap = limit;
             let f_lat_final = f_lat.clamp(-lateral_cap, lateral_cap);
             let longitudinal_cap = (limit * limit - f_lat_final * f_lat_final).max(0.0).sqrt();
             let f_long_final = f_long.clamp(-longitudinal_cap, longitudinal_cap);
 
             // How much of what the tyre was asked for it could not deliver.
-            let demand = (f_long * f_long + f_lat * f_lat).sqrt();
+            // Asked, sideways, is what a tyre that never let go would give,
+            // so a skidding wheel throws dust though its curve is not clipped.
+            let asked_lat = peak_force * demand * blend + by_cancellation.abs() * (1.0 - blend);
+            let demand = (f_long * f_long + asked_lat * asked_lat).sqrt();
             let delivered = (f_long_final * f_long_final + f_lat_final * f_lat_final).sqrt();
             self.wheels[i].slip = if demand > 1e-3 {
                 (1.0 - delivered / demand).clamp(0.0, 1.0)
@@ -266,9 +334,13 @@ impl Vehicle {
             };
             let (f_long, f_lat) = (f_long_final, f_lat_final);
 
-            let applied = forward * f_long + right * f_lat;
-            *force += applied;
-            *torque += arm.cross(applied);
+            // Side force acts through the roll centre, drive and braking through
+            // the (lower) pitch centre - see `raised_arm`.
+            let side = right * f_lat;
+            let along = forward * f_long;
+            *force += side + along;
+            *torque += self.raised_arm(arm, tuning.roll_centre).cross(side)
+                + self.raised_arm(arm, tuning.pitch_centre).cross(along);
         }
     }
 }

@@ -427,8 +427,18 @@ void main() {{{discards}
     // Hemisphere ambient: sky above, warm bounce off the ground below, scaled
     // by how much sky this point can actually see.
     vec3 ambient = mix(ground_ambient, sky_ambient, normal.y * 0.5 + 0.5) * sky_visibility;
+    // A car - the one pass drawn with a strong highlight - is lacquered. Its
+    // panels are all one colour, so the fill light is made to fall off harder
+    // from the top of the body to its flanks and underside, and from the
+    // sunward side to the far one, or its shape would not read in the shade.
+    float lacquer = step(0.5, specular_strength);
+    float skyward = normal.y * 0.5 + 0.5;
+    float sunward = dot(normal, sun_direction) * 0.5 + 0.5;
+    ambient *= mix(1.0, mix(0.42, 1.0, skyward * skyward) * mix(0.7, 1.15, sunward), lacquer);
 
     float lambert = max(dot(normal, sun_direction), 0.0);
+    // Sunlit, a panel turned a little from the sun is told from one square to it.
+    lambert = mix(lambert, lambert * lambert, lacquer * 0.7);
     // Two shadow sources: the map, for the buggy and the scenery, and the baked
     // horizon march, for the hills. Whichever occludes more wins.
     float shadow = min(shadow_factor(normal), sun_visibility);
@@ -441,6 +451,19 @@ void main() {{{discards}
 
     vec3 lit = albedo * (ambient + sun_color * lambert * shadow + beam_light(v_world, normal) + grid_light(v_world, normal))
              + sun_color * specular * shadow;
+
+    // The lacquer itself: a tight glint of the sun over the broad one, and
+    // the sky mirrored in the paint and glass, faintly face on and strongly
+    // at a glancing angle.
+    float coat = lacquer * v_gloss;
+    if (coat > 0.0) {{
+        float glint = pow(max(dot(normal, half_vector), 0.0), 320.0) * 2.5 * step(0.001, lambert);
+        vec3 bounce = reflect(-view, normal);
+        vec3 mirrored = mix(fog_color.rgb, sky_ambient, clamp(bounce.y * 1.5, 0.0, 1.0));
+        mirrored = mix(mirrored, ground_ambient * 0.5, clamp(-bounce.y * 4.0, 0.0, 1.0));
+        float fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+        lit += (sun_color * glint * shadow + mirrored * fresnel * sky_visibility) * coat;
+    }}
 
     // Window glass reflecting the sky, brighter where the sun reaches it.
     lit += facade_glow * mix(0.6, 1.0, shadow);

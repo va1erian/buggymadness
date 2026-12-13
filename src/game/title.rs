@@ -71,6 +71,8 @@ impl Game {
             if self.seed_typed.is_some() {
                 self.apply_typed_seed();
             }
+            // On to the track screen's fly-over, then the car and the time of
+            // day; the last of those races it.
             self.race_picked();
             return;
         }

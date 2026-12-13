@@ -168,6 +168,5 @@ fn touch_controls_add_to_the_bound_ones() {
     assert_eq!(both.throttle, 1.0);
     assert_eq!(both.steer, -0.25);
     assert!(both.boost && !both.handbrake);
-    assert_eq!(both.air_pitch, 1.0);
     assert_eq!(with_touch(bound, None).steer, -0.5);
 }

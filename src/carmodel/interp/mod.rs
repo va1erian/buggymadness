@@ -56,6 +56,8 @@ struct Interp {
     capturing: Option<(Capture, usize, Vec<Statement>, usize)>,
     anchors: HashMap<String, Vec3>,
     title: Option<String>,
+    /// The colour the player's own car is painted, if the model says.
+    livery: Option<Vec3>,
     suspension: Option<(Suspension, f32)>,
     depth: usize,
     /// The line of the top-level statement being run.
@@ -86,6 +88,7 @@ impl Interp {
             capturing: None,
             anchors: HashMap::new(),
             title: None,
+            livery: None,
             suspension: None,
             depth: 0,
             line: 0,
@@ -123,6 +126,15 @@ impl Interp {
                 self.title = Some(args.positional().join(" "));
             }
             "palette" | "let" | "point" | "anchor" => self.name(keyword, &mut args)?,
+            "livery" if self.kind != Kind::Vehicle => {
+                return Err("only a car has a `livery`".to_owned())
+            }
+            "livery" => {
+                let [colour] = args.positional()[..] else {
+                    return Err("`livery` takes one colour".to_owned());
+                };
+                self.livery = Some(self.env.colour(colour)?);
+            }
             "suspension" if self.kind != Kind::Vehicle => {
                 return Err("only a car has a `suspension`".to_owned())
             }
