@@ -17,9 +17,9 @@
 /// window's own `0..1` in `texcoord`, with a per-window seed riding in whole
 /// steps of two on top of `x`; it frames and splits the pane.
 ///
-/// Fine patterns - mortar, tile lips, glazing bars - fade to their average
-/// with distance, before they could shimmer: GLSL ES 1.00 has no `fwidth`
-/// to filter them with.
+/// Fine patterns - mortar, tile lips, glazing bars - are averaged over the
+/// pixel's footprint on the face (see `filter`), so each fades to its own
+/// mean tone as it gets too small to draw rather than beating into moire.
 pub(super) const FACADE: &str = r#"
 /// The world as a window sees it along `dir`, faked rather than rendered:
 /// haze at the horizon deepening to blue overhead with drifting cloud, a
@@ -50,7 +50,6 @@ vec3 facade_environment(vec3 dir) {
 float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
                    inout vec3 normal, out vec3 glow) {
     glow = vec3(0.0);
-    float fade = 1.0 - smoothstep(30.0, 120.0, v_depth);
     vec2 across = normal.xz;
     float sideways = length(across);
     // Face-plane coordinates: `u` along the face, `v` up it (up the slope on
@@ -60,6 +59,8 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         vec2 t = vec2(-across.y, across.x) / sideways;
         face = vec2(dot(v_world.xz, t), v_world.y / sideways);
     }
+    // How far a pixel reaches along and up the face.
+    vec2 fw = FOOTPRINT(face);
     vec4 grain = texture2D(ground_tex, face * (1.0 / 2.3));
     vec4 stain = texture2D(rock_tex, vec2(face.x / 7.0, face.y / 26.0) + vec2(0.37, 0.12));
     float weather = mix(0.88, 1.05, stain.a);
@@ -68,9 +69,10 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         // Sheet metal: corrugations running up the face, each crest lit and
         // each trough in shade, streaked by the weather.
         float phase = face.x * (6.2832 / 0.2);
-        albedo *= mix(1.0, 0.92 + 0.1 * sin(phase), fade) * mix(0.92, 1.05, grain.r) * weather;
+        float ridged = keep(0.2, fw.x);
+        albedo *= (0.92 + 0.1 * sin(phase) * ridged) * mix(0.92, 1.05, grain.r) * weather;
         vec3 tangent = sideways > 0.2 ? vec3(-normal.z, 0.0, normal.x) / sideways : vec3(1.0, 0.0, 0.0);
-        normal = normalize(normal + tangent * cos(phase) * 0.3 * fade);
+        normal = normalize(normal + tangent * cos(phase) * 0.3 * ridged);
         return 0.0;
     }
     if (code < 3.5) {
@@ -78,7 +80,7 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         // primer here and there and dulled by grime.
         float chip = smoothstep(0.74, 0.84, texture2D(rock_tex, face * (1.0 / 0.8) + vec2(0.31, 0.57)).g);
         albedo *= mix(0.95, 1.04, grain.g) * mix(1.0, weather, 0.6);
-        albedo = mix(albedo, vec3(0.28, 0.27, 0.26), chip * 0.7 * fade);
+        albedo = mix(albedo, vec3(0.28, 0.27, 0.26), chip * 0.7);
         return 0.0;
     }
     if (code < 4.5) {
@@ -92,29 +94,32 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         // next, a grid of tie holes, and each pour a slightly other grey.
         vec2 cell = face / vec2(2.4, 1.2);
         vec2 f = fract(cell);
-        float d = min(min(f.x, 1.0 - f.x) * 2.4, min(f.y, 1.0 - f.y) * 1.2);
-        float seam = 1.0 - smoothstep(0.01, 0.03, d);
-        float hole = 1.0 - smoothstep(0.025, 0.04, length(fract(face / 0.6) - 0.5));
-        float pour = mix(0.9, 1.06, hash21(floor(cell)));
+        float seam = max(seam_aa(min(f.x, 1.0 - f.x) * 2.4, 0.01, 0.03, 2.4, fw.x),
+                         seam_aa(min(f.y, 1.0 - f.y) * 1.2, 0.01, 0.03, 1.2, fw.y));
+        // A tie hole spreads to the pixel and thins, as a seam does.
+        float hw = max(fw.x, fw.y) / 0.6;
+        float hole = (1.0 - smoothstep(0.025, 0.04 + hw, length(fract(face / 0.6) - 0.5)))
+                   * (0.0016 / ((0.04 + hw) * (0.04 + hw))) * keep(1.0, hw);
+        float pour = mix(0.98, mix(0.9, 1.06, hash21(floor(cell))), keep(2.4, fw.x) * keep(1.2, fw.y));
         albedo *= pour * mix(0.9, 1.06, grain.r) * weather;
-        albedo *= 1.0 - (seam * 0.25 + hole * 0.3) * fade;
+        albedo *= 1.0 - (seam * 0.25 + hole * 0.3);
         return 0.0;
     }
     if (code < 6.5) {
         // Timber: vertical boards with dark joints and a stretched grain.
         float board = face.x / 0.16;
-        float joint = 1.0 - smoothstep(0.03, 0.09, min(fract(board), 1.0 - fract(board)));
+        float joint = seam_aa(min(fract(board), 1.0 - fract(board)), 0.03, 0.09, 1.0, fw.x / 0.16);
         vec4 g = texture2D(rock_tex, vec2(face.x / 1.1, face.y / 9.0));
-        float shade = mix(0.86, 1.12, hash21(vec2(floor(board), 3.0)));
-        albedo *= mix(1.0, shade * mix(0.82, 1.1, g.r), 0.4 + 0.6 * fade);
-        albedo *= 1.0 - joint * 0.45 * fade;
+        float shade = mix(0.99, mix(0.86, 1.12, hash21(vec2(floor(board), 3.0))), keep(0.16, fw.x));
+        albedo *= shade * mix(0.82, 1.1, g.r);
+        albedo *= 1.0 - joint * 0.45;
         return 0.0;
     }
     if (code < 7.5) {
         // Canvas: stripes along the face, every other one bleached pale,
         // and the weave over all of it.
-        float stripe = step(0.5, fract(face.x / 0.6));
-        albedo = mix(albedo, mix(albedo, vec3(0.92, 0.90, 0.85), 0.75), stripe * mix(0.5, 1.0, fade));
+        float stripe = stripe_aa(face.x / 0.6, fw.x / 0.6);
+        albedo = mix(albedo, mix(albedo, vec3(0.92, 0.90, 0.85), 0.75), stripe);
         albedo *= mix(0.93, 1.05, texture2D(ground_tex, face * (1.0 / 0.35)).g) * weather;
         return 0.0;
     }
@@ -124,19 +129,21 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         vec2 uv = vec2(tex.x - seed * 2.0, tex.y);
         float h = hash21(vec2(seed, 7.3));
         float edge = min(min(uv.x, 1.0 - uv.x) * 1.25, min(uv.y, 1.0 - uv.y) * 1.6);
-        float frame = 1.0 - smoothstep(0.05, 0.075, edge);
-        float bars = 1.0 - smoothstep(0.018, 0.03, abs(uv.x - 0.5));
-        bars = max(bars, 1.0 - smoothstep(0.018, 0.03, abs(uv.y - 0.7)));
-        float wood = mix(frame, max(frame, bars), fade);
-        // Distant windows keep a hint of their frames rather than none.
-        wood = mix(0.18, wood, fade);
+        // The window's own footprint: a distant one keeps the share of it
+        // that is frame, rather than a frame that flickers in and out.
+        vec2 uw = FOOTPRINT(tex);
+        float ew = 0.5 * max(uw.x * 1.25, uw.y * 1.6);
+        float frame = 1.0 - smoothstep(0.05 - ew, 0.075 + ew, edge);
+        float bars = (1.0 - smoothstep(0.018, 0.03 + uw.x, abs(uv.x - 0.5))) * 0.048 / (0.048 + uw.x);
+        bars = max(bars, (1.0 - smoothstep(0.018, 0.03 + uw.y, abs(uv.y - 0.7))) * 0.048 / (0.048 + uw.y));
+        float wood = max(frame, bars);
         vec3 frame_colour = h > 0.55 ? vec3(0.86, 0.85, 0.81) : vec3(0.36, 0.25, 0.17);
 
         // Behind the glass: a dark room, or drawn curtains in a few.
         vec3 room = albedo * mix(0.55, 1.0, uv.y);
         if (h < 0.3) {
             room = mix(vec3(0.62, 0.55, 0.42), vec3(0.55, 0.30, 0.25), fract(h * 9.7))
-                 * (0.82 + 0.18 * sin(uv.x * 40.0 + h * 17.0));
+                 * (0.82 + 0.18 * sin(uv.x * 40.0 + h * 17.0) * keep(0.157, uw.x));
         }
         albedo = mix(room, frame_colour, wood);
 
@@ -164,7 +171,7 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         // darker.
         vec4 streak = texture2D(rock_tex, vec2(face.x / 0.25, face.y / 2.5));
         float stalk = hash21(vec2(floor(face.x / 0.035), floor(face.y / 0.45)));
-        albedo *= mix(0.8, 1.15, streak.r) * mix(1.0, mix(0.84, 1.1, stalk), fade);
+        albedo *= mix(0.8, 1.15, streak.r) * mix(0.97, mix(0.84, 1.1, stalk), keep(0.035, fw.x) * keep(0.45, fw.y));
         return 0.0;
     }
     if (code < 10.5) {
@@ -175,13 +182,15 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         float r = fract(course);
         float column = face.x / 0.27 + 0.5 * mod(row, 2.0);
         float side = min(fract(column), 1.0 - fract(column));
-        float shade = mix(0.84, 1.14, hash21(vec2(floor(column), row)));
-        float lip = mix(1.1, 0.68, smoothstep(0.6, 1.0, r));
-        float gap = 1.0 - smoothstep(0.02, 0.06, side);
-        float pattern = shade * lip * (1.0 - gap * 0.35);
-        albedo *= mix(1.0, pattern, 0.3 + 0.7 * fade) * weather;
+        // Courses too fine to draw take the columns' stagger with them.
+        float courses = keep(0.32, fw.y);
+        float columns = keep(0.27, fw.x) * courses;
+        float shade = mix(0.99, mix(0.84, 1.14, hash21(vec2(floor(column), row))), columns);
+        float lip = mix(1.016, mix(1.1, 0.68, smoothstep(0.6, 1.0, r)), courses);
+        float gap = mix(0.08, seam_aa(side, 0.02, 0.06, 1.0, fw.x / 0.27), courses);
+        albedo *= shade * lip * (1.0 - gap * 0.35) * weather;
         // Each course tilts a little further out at its foot.
-        normal = normalize(normal + vec3(0.0, -0.25, 0.0) * (r - 0.5) * fade);
+        normal = normalize(normal + vec3(0.0, -0.25, 0.0) * (r - 0.5) * courses);
         return 0.0;
     }
     if (code < 11.5) {
@@ -196,7 +205,7 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
     if (code > 12.5 && code < 13.5) {
         // Rubber: dull, scuffed, with fine grooves round it.
         float groove = 1.0 - smoothstep(0.2, 0.5, abs(fract(face.y / 0.06) - 0.5) * 2.0);
-        albedo *= mix(0.85, 1.12, grain.g) * (1.0 - groove * 0.3 * fade);
+        albedo *= mix(0.85, 1.12, grain.g) * (1.0 - mix(0.35, groove, keep(0.06, fw.y)) * 0.3);
         return 0.0;
     }
     if (code < 14.5) {
@@ -207,13 +216,16 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         float row = floor(face.y / unit.y);
         float column = face.x / unit.x + 0.5 * mod(row, 2.0);
         vec2 f = vec2(fract(column) * unit.x, fract(face.y / unit.y) * unit.y);
-        float d = min(min(f.x, unit.x - f.x), min(f.y, unit.y - f.y));
-        float mortar = 1.0 - smoothstep(0.012, 0.026, d);
-        float shade = mix(0.8, 1.16, hash21(vec2(floor(column), row)));
+        // Courses too fine to draw take the upright joints' stagger with them.
+        float courses = keep(unit.y, fw.y);
+        float upright = seam_aa(min(f.x, unit.x - f.x), 0.012, 0.026, unit.x, fw.x);
+        float mortar = min(mix(0.038 / unit.x, upright, courses)
+                         + seam_aa(min(f.y, unit.y - f.y), 0.012, 0.026, unit.y, fw.y), 1.0);
+        float shade = mix(0.98, mix(0.8, 1.16, hash21(vec2(floor(column), row))), keep(unit.x, fw.x) * courses);
         vec3 block = albedo * shade * mix(0.9, 1.06, grain.r);
         vec3 joint = brick ? vec3(0.62, 0.60, 0.56) : albedo * 0.72;
         vec3 laid = mix(block, joint, mortar);
-        albedo = mix(albedo * mix(0.95, 1.03, grain.r), laid, fade) * weather;
+        albedo = laid * weather;
         return 0.0;
     }
     if (code < 16.5) {
@@ -221,7 +233,7 @@ float facade_shade(float code, vec2 tex, vec3 view, inout vec3 albedo,
         float streak = texture2D(rock_tex, vec2(face.x / 2.6, face.y / 30.0)).a;
         albedo *= mix(0.92, 1.05, grain.r) * mix(0.9, 1.04, streak) * weather;
         if (sideways > 0.2) {
-            vec2 bump = vec2(grain.g - 0.5, grain.b - 0.5) * 0.12 * fade;
+            vec2 bump = vec2(grain.g - 0.5, grain.b - 0.5) * 0.12;
             vec3 tangent = vec3(-normal.z, 0.0, normal.x) / sideways;
             normal = normalize(normal + tangent * bump.x + vec3(0.0, bump.y, 0.0));
         }

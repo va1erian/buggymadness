@@ -102,6 +102,7 @@ fn fragment(discards: &str) -> String {
     let lamps = beams(tier.beam_slots()) + &lamp_grid(tier.grid_slots());
     format!(
         r#"#version 100
+{DERIVATIVES}
 precision highp float;
 
 varying highp vec3 v_world;
@@ -147,6 +148,7 @@ uniform float lamps_on;
 
 {PACK}
 {NOISE}
+{FILTER}
 {AERIAL}
 {FACADE}
 {CAVE}
@@ -248,6 +250,7 @@ void main() {{{discards}
             float lat = v_track.x;
             float s = v_track.y;
             float alat = abs(lat);
+            vec2 tw = FOOTPRINT(v_track);
             vec2 asphalt_bump;
             float grain = asphalt_grain(p, bump_fade > 0.0, asphalt_bump);
             vec3 c = vec3(0.17, 0.17, 0.18) * grain * macro;
@@ -276,19 +279,20 @@ void main() {{{discards}
             c = mix(c, earth, dirt);
             float paint = 1.0 - dirt;
 
-            float edge = smoothstep(7.42, 7.48, alat) * (1.0 - smoothstep(7.78, 7.84, alat));
+            float edge = band_aa(alat, 7.45, 7.81, max(tw.x, 0.06));
             c = mix(c, vec3(0.82, 0.82, 0.80), edge * paint);
 
             float curvature = (v_color.g - 0.5) / 12.0;
             float bend = smoothstep(1.0 / 105.0, 1.0 / 80.0, abs(curvature));
-            float kerb = smoothstep(7.95, 8.0, alat) * (1.0 - smoothstep(8.94, 8.99, alat));
-            float stripe = step(0.5, fract(s / 2.4));
+            float kerb = band_aa(alat, 7.975, 8.965, max(tw.x, 0.05));
+            float stripe = stripe_aa(s / 2.4, tw.y / 2.4);
             vec3 kerb_colour = mix(vec3(0.72, 0.07, 0.05), vec3(0.86, 0.86, 0.84), stripe);
             c = mix(c, kerb_colour, kerb * bend * paint);
 
             // Start and finish line.
             float ds = s - track_start;
-            float chequer = mod(floor(ds / 0.75) + floor((lat + 9.0) / 0.75), 2.0);
+            float chequer = 0.5 - 0.5 * (1.0 - 2.0 * stripe_aa(ds / 1.5, tw.y / 1.5))
+                                    * (1.0 - 2.0 * stripe_aa((lat + 9.0) / 1.5, tw.x / 1.5));
             float on_line = step(abs(ds), 1.5) * step(alat, 7.45);
             c = mix(c, mix(vec3(0.06), vec3(0.9), chequer), on_line);
 
@@ -298,8 +302,8 @@ void main() {{{discards}
                 float slot = floor(back + 0.5);
                 float local = (slot - back) * track_grid.y;
                 float lane = abs(alat - track_grid.z);
-                float bar = step(abs(local - 1.9), 0.11) * step(lane, 1.25);
-                float sides = step(abs(lane - 1.25), 0.07) * step(0.4, local) * step(local, 2.0);
+                float bar = band_aa(local, 1.79, 2.01, tw.y) * step(lane, 1.25);
+                float sides = band_aa(lane, 1.18, 1.32, tw.x) * step(0.4, local) * step(local, 2.0);
                 c = mix(c, vec3(0.85), max(bar, sides));
             }}
             albedo = c;

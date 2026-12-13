@@ -190,6 +190,10 @@ scene pass), shadow 1.2, reflect 1.2 - and ~4 ms in the swap. Terrain is about
 - `texture2D` inside a branch has undefined derivatives in ES 1.00. The new
   guards all sit where the branched weight is already ~0, so mip selection does
   not show, but look at sand and rock edges if you add more.
+- The same goes for `fwidth` (`FOOTPRINT` in `shaders/filter.rs`), which the
+  track paint and `facade_shade` call inside branches. It filters cleanly on
+  desktop; it has not been run on the Duo. If kerbs or brickwork show seams
+  or noise there, turn the `#if` in `filter.rs` to `#if 0` for the estimate.
 - `adb shell`/`pull` paths need `MSYS_NO_PATHCONV=1` in Git Bash; `android/build.sh`
   must run without it.
 - `android/build.sh` still honours `BM_SEED`/`PERF_LOG`/`PERF_SYNC` at compile
